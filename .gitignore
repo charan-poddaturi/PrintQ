@@ -1,0 +1,38 @@
+# Python / venv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+agent/config.ini
+
+# Databases & local state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Runtime uploads, cache & logs
+backend/uploads/
+backend/test_uploads/
+uploads/
+agent/cache/
+*.log
+
+# Packaging outputs
+agent/build/
+agent/dist/
+*.spec
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

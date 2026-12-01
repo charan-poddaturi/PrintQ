@@ -1,0 +1,584 @@
+"""
+Integration tests for PrintQ API.
+Uses a live uvicorn server started in a background thread.
+Run: pytest tests/test_api.py -v
+"""
+import asyncio
+import os
+import secrets
+import shutil
+import sys
+import threading
+import time
+
+import pytest
+import requests
+
+# Windows: use SelectorEventLoop
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_printq_live.db")
+os.environ.setdefault("SECRET_KEY", "test-secret-key")
+os.environ.setdefault("UPLOAD_DIR", "./test_uploads")
+
+TEST_API_KEY = secrets.token_hex(32)
+BASE = "http://127.0.0.1:8765"
+
+# ---------------------------------------------------------------------------
+# Seed the test DB (file-based so the live server can read it)
+# ---------------------------------------------------------------------------
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app.database import Base
+from app.models import Shop, User, PricingRule
+from app.auth import hash_password
+
+_engine = create_engine(
+    os.environ["DATABASE_URL"],
+    connect_args={"check_same_thread": False},
+)
+_Session = sessionmaker(bind=_engine)
+
+
+def _seed():
+    Base.metadata.drop_all(bind=_engine)   # fresh schema every run
+    Base.metadata.create_all(bind=_engine)
+    db = _Session()
+    # Wipe existing test data
+    db.query(PricingRule).delete()
+    db.query(User).delete()
+    db.query(Shop).delete()
+    db.commit()
+
+    shop = Shop(
+        name="Test Print Shop",
+        slug="test-shop",
+        owner_email="admin@printq.local",
+        api_key=TEST_API_KEY,
+        is_active=True,
+        commission_pct=5.0,
+    )
+    db.add(shop)
+    db.flush()
+    db.add(User(
+        email="admin@printq.local",
+        hashed_password=hash_password("admin123"),
+        role="admin",
+        shop_id=shop.id,
+        is_active=True,
+    ))
+    for cm, si, pr in [("bw","single",1.5),("bw","double",2.5),
+                        ("color","single",8.0),("color","double",15.0)]:
+        db.add(PricingRule(shop_id=shop.id, color_mode=cm,
+                           sides=si, paper_size="A4",
+                           price_per_page=pr, is_active=True))
+    db.commit()
+    db.close()
+
+
+# ---------------------------------------------------------------------------
+# Start uvicorn in a daemon thread
+# ---------------------------------------------------------------------------
+def _start_server():
+    import uvicorn
+    from app.main import app
+    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="error")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def live_server():
+    os.makedirs("./test_uploads", exist_ok=True)
+    _seed()
+
+    t = threading.Thread(target=_start_server, daemon=True)
+    t.start()
+
+    # Wait until server is ready (max 10s)
+    for _ in range(40):
+        try:
+            requests.get(f"{BASE}/health", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.25)
+
+    yield
+
+    # Cleanup
+    _engine.dispose()
+    for f in ["./test_printq_live.db"]:
+        if os.path.exists(f):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
+    shutil.rmtree("./test_uploads", ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_health():
+    r = requests.get(f"{BASE}/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+def test_shop_public_404():
+    r = requests.get(f"{BASE}/s/nonexistent-xyz/config")
+    assert r.status_code == 404
+
+
+def test_shop_config():
+    r = requests.get(f"{BASE}/s/test-shop/config")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["name"] == "Test Print Shop"
+    assert "paper_sizes" in d
+    assert "binding_options" in d
+
+
+def test_price_preview_bw_single():
+    r = requests.post(f"{BASE}/s/test-shop/price-preview", json={
+        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
+                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+    })
+    assert r.status_code == 200
+    assert r.json()["total_price"] == pytest.approx(15.0)
+    assert r.json()["breakdown"][0]["effective_pages"] == 10
+
+
+def test_price_preview_color():
+    r = requests.post(f"{BASE}/s/test-shop/price-preview", json={
+        "files": [{"page_count":5,"color_mode":"color","sides":"single",
+                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+    })
+    assert r.status_code == 200
+    assert r.json()["total_price"] == pytest.approx(40.0)
+
+
+def test_price_preview_copies():
+    r = requests.post(f"{BASE}/s/test-shop/price-preview", json={
+        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
+                   "paper_size":"A4","copies":3,"pages_per_sheet":1}]
+    })
+    assert r.status_code == 200
+    assert r.json()["total_price"] == pytest.approx(45.0)
+
+
+def test_price_preview_pages_per_sheet():
+    r = requests.post(f"{BASE}/s/test-shop/price-preview", json={
+        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
+                   "paper_size":"A4","copies":1,"pages_per_sheet":2}]
+    })
+    assert r.status_code == 200
+    assert r.json()["total_price"] == pytest.approx(7.50)
+    assert r.json()["breakdown"][0]["effective_pages"] == 5
+
+
+def test_create_job():
+    r = requests.post(f"{BASE}/s/test-shop/jobs", json={
+        "customer_name": "Test Customer",
+        "customer_phone": "9876543210",
+        "payment_method": "counter",
+        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
+                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+    })
+    assert r.status_code == 200
+    d = r.json()
+    assert len(d["token"]) > 0
+    assert d["total_price"] == pytest.approx(15.0)
+    assert d["status"] == "queued"
+
+
+def test_job_status_after_create():
+    # Create job first
+    r = requests.post(f"{BASE}/s/test-shop/jobs", json={
+        "customer_name": "Status Tester",
+        "customer_phone": "9876543211",
+        "payment_method": "counter",
+        "files": [{"page_count":5,"color_mode":"bw","sides":"single",
+                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+    })
+    token = r.json()["token"]
+    r2 = requests.get(f"{BASE}/s/test-shop/jobs/{token}/status")
+    assert r2.status_code == 200
+    d = r2.json()
+    assert d["token"] == token
+    assert "queue_position" in d
+
+
+def test_job_status_404():
+    r = requests.get(f"{BASE}/s/test-shop/jobs/Z-999/status")
+    assert r.status_code == 404
+
+
+def test_heartbeat_no_key():
+    r = requests.post(f"{BASE}/api/jobs/heartbeat",
+                      json={"printer_names": []})
+    assert r.status_code in (401, 422)
+
+
+def test_heartbeat_bad_key():
+    r = requests.post(f"{BASE}/api/jobs/heartbeat",
+                      json={"printer_names": []},
+                      headers={"X-Api-Key": "bad-key"})
+    assert r.status_code == 401
+
+
+def test_heartbeat_valid():
+    r = requests.post(f"{BASE}/api/jobs/heartbeat",
+                      json={"version": "1.0.0",
+                            "printer_names": ["Microsoft Print to PDF"]},
+                      headers={"X-Api-Key": TEST_API_KEY})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert "pending_jobs" in r.json()
+
+
+def test_jobs_list_no_key():
+    r = requests.get(f"{BASE}/api/jobs")
+    assert r.status_code in (401, 422)
+
+
+def test_jobs_list_valid():
+    r = requests.get(f"{BASE}/api/jobs",
+                     headers={"X-Api-Key": TEST_API_KEY})
+    assert r.status_code == 200
+    assert isinstance(r.json(), list)
+
+
+def test_full_upload_price_job_agent_dashboard_qr_flow():
+    # 1. Create a tiny valid PNG via Pillow in memory and upload it
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (100, 100), color="white").save(buf, format="PNG")
+    buf.seek(0)
+
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("sample.png", buf, "image/png")},
+    )
+    assert up.status_code == 200
+    jf_id = up.json()["job_file_id"]
+
+    # 2. Poll file processing until ready (background task converts PNG -> 1-page PDF)
+    file_info = None
+    for _ in range(20):
+        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}")
+        assert st.status_code == 200
+        file_info = st.json()
+        if file_info["upload_status"] == "ready":
+            break
+        time.sleep(0.25)
+    assert file_info["upload_status"] == "ready"
+    assert file_info["page_count"] == 1
+
+    # 3. Price preview using job_file_id (color double A4 -> Rs.15)
+    prev = requests.post(
+        f"{BASE}/s/test-shop/price-preview",
+        json={"files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}]},
+    )
+    assert prev.status_code == 200
+    assert prev.json()["total_price"] == pytest.approx(30.0)
+
+    # 4. Submit UPI job using job_file_id -> awaits payment, then verify demo payment -> queued
+    created = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "E2E User",
+            "customer_phone": "9988776655",
+            "payment_method": "upi",
+            "files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
+        },
+    )
+    assert created.status_code == 200
+    c_data = created.json()
+    assert c_data["status"] == "awaiting_payment"
+    assert c_data["total_price"] == pytest.approx(30.0)
+
+    ord_res = requests.post(
+        f"{BASE}/api/payments/create-order",
+        json={"job_id": c_data["job_id"], "shop_slug": "test-shop"},
+    )
+    assert ord_res.status_code == 200
+    ord_data = ord_res.json()
+    assert ord_data["demo_mode"] is True
+
+    ver_res = requests.post(
+        f"{BASE}/api/payments/verify",
+        json={
+            "razorpay_order_id": ord_data["order_id"],
+            "razorpay_payment_id": "pay_demo_1",
+            "razorpay_signature": "demo",
+            "job_id": c_data["job_id"],
+        },
+    )
+    assert ver_res.status_code == 200
+    assert ver_res.json()["status"] == "queued"
+
+    # 5. Agent sees queued job with token_number & nested options and downloads PDF
+    agent_jobs = requests.get(f"{BASE}/api/jobs", params={"status": "queued"}, headers={"X-Api-Key": TEST_API_KEY})
+    assert agent_jobs.status_code == 200
+    matched = [j for j in agent_jobs.json() if j["id"] == c_data["job_id"]]
+    assert len(matched) == 1
+    assert matched[0]["token_number"] == c_data["token"]
+    assert matched[0]["files"][0]["options"]["color_mode"] == "color"
+    assert matched[0]["files"][0]["options"]["copies"] == 2
+
+    pdf_res = requests.get(
+        f"{BASE}/api/jobs/{c_data['job_id']}/files/{jf_id}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY},
+    )
+    assert pdf_res.status_code == 200
+    assert pdf_res.content.startswith(b"%PDF")
+
+    # 6. Dashboard staff/admin login -> queue, status update to ready, settings, QR
+    login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "admin@printq.local", "password": "admin123"},
+    )
+    assert login.status_code == 200
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert login.json()["shop_name"] == "Test Print Shop"
+
+    q_res = requests.get(f"{BASE}/api/dashboard/queue", headers=dash_h)
+    assert q_res.status_code == 200
+    assert all(j["customer_name"] != "__upload__" for j in q_res.json()["jobs"])
+
+    st_res = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/status",
+        headers=dash_h,
+        json={"status": "ready"},
+    )
+    assert st_res.status_code == 200
+    assert st_res.json()["status"] == "ready"
+
+    qr_data = requests.get(f"{BASE}/api/dashboard/shop/qr-data", headers=dash_h)
+    assert qr_data.status_code == 200
+    assert qr_data.json()["qr_image_url"] == "/api/shop/test-shop/qr.png"
+
+    qr_png = requests.get(f"{BASE}/api/shop/test-shop/qr.png")
+    assert qr_png.status_code == 200
+    assert qr_png.content.startswith(b"\x89PNG")
+
+    # 7. Public /uploads mount must be disabled; thumbnails require signature; dashboard PDF requires JWT
+    pub_up = requests.get(f"{BASE}/uploads/does-not-matter.pdf")
+    assert pub_up.status_code == 404
+
+    sig_thumb = requests.get(f"{BASE}{file_info['thumbnail_url']}")
+    assert sig_thumb.status_code == 200
+    assert sig_thumb.content.startswith(b"\x89PNG")
+
+    bad_thumb = requests.get(f"{BASE}/s/test-shop/files/{jf_id}/thumbnail?sig=bad&exp=9999999999")
+    assert bad_thumb.status_code == 403
+
+    dash_pdf = requests.get(f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/files/{jf_id}/pdf", headers=dash_h)
+    assert dash_pdf.status_code == 200
+    assert dash_pdf.content.startswith(b"%PDF")
+
+    # 8. Server-authoritative page count: client spoofing page_count=1 still charges real 1p,
+    #    and client cannot spoof smaller price when job_file_id has detected pages
+    spoof = requests.post(
+        f"{BASE}/s/test-shop/price-preview",
+        json={"files": [{"job_file_id": jf_id, "page_count": 999, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert spoof.status_code == 200
+    assert spoof.json()["total_price"] == pytest.approx(1.5)
+
+    # 9. Dashboard commission summary + reprint + auto_print gating
+    comm = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
+    assert comm.status_code == 200
+    assert comm.json()["total_gross"] >= 30.0
+    assert comm.json()["net_payout"] == pytest.approx(comm.json()["total_gross"] - comm.json()["total_commission"], abs=0.02)
+
+    reprint = requests.post(f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/reprint", headers=dash_h)
+    assert reprint.status_code == 200
+    assert reprint.json()["print_attempt"] == 2
+    assert reprint.json()["status"] == "queued"
+
+    # Toggle auto_print off -> agent_poll only returns manual_print_approved jobs
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=dash_h, json={"auto_print": False})
+    unapproved = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Manual Gate",
+            "customer_phone": "9000011111",
+            "payment_method": "counter",
+            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    ).json()
+    polled = requests.get(f"{BASE}/api/jobs", params={"status": "queued", "agent_poll": "true"}, headers={"X-Api-Key": TEST_API_KEY}).json()
+    assert all(j["id"] != unapproved["job_id"] for j in polled)
+
+    requests.post(f"{BASE}/api/dashboard/jobs/{unapproved['job_id']}/print", headers=dash_h)
+    polled2 = requests.get(f"{BASE}/api/jobs", params={"status": "queued", "agent_poll": "true"}, headers={"X-Api-Key": TEST_API_KEY}).json()
+    assert any(j["id"] == unapproved["job_id"] for j in polled2)
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=dash_h, json={"auto_print": True})
+
+
+def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
+    import io, zipfile
+    from PIL import Image
+
+    # 1. ZIP with 2 PNG images uploaded via chunked upload API -> merged into 2-page PDF
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        for name in ["a.png", "b.png"]:
+            ibuf = io.BytesIO()
+            Image.new("RGB", (50, 50), color="red").save(ibuf, format="PNG")
+            zf.writestr(name, ibuf.getvalue())
+    zip_bytes = zbuf.getvalue()
+
+    init_r = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/init",
+        json={"filename": "bundle.zip", "total_size": len(zip_bytes)},
+    )
+    assert init_r.status_code == 200
+    uid = init_r.json()["upload_id"]
+
+    mid = max(1, len(zip_bytes) // 2)
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=zip_bytes[:mid]).status_code == 200
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/1", data=zip_bytes[mid:]).status_code == 200
+
+    comp_r = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 2})
+    assert comp_r.status_code == 200
+    zip_jf_id = comp_r.json()["job_file_id"]
+
+    for _ in range(25):
+        st = requests.get(f"{BASE}/s/test-shop/files/{zip_jf_id}").json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.25)
+    assert st["upload_status"] == "ready"
+    assert st["page_count"] == 2
+
+    # 2. Admin create_shop auto-seeds default pricing and accepts negotiated commission_pct & plan
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    admin_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    new_shop = requests.post(
+        f"{BASE}/api/admin/shops",
+        headers=admin_h,
+        json={"name": "Fresh Xerox", "owner_email": "fresh@printq.local", "commission_pct": 3.5, "plan": "pro"},
+    )
+    assert new_shop.status_code == 200
+    assert new_shop.json()["commission_pct"] == pytest.approx(3.5)
+    assert new_shop.json()["plan"] == "pro"
+    new_shop_id = new_shop.json()["id"]
+
+    # Negotiate commission down via PATCH /api/admin/shops/{id}
+    patch_comm = requests.patch(
+        f"{BASE}/api/admin/shops/{new_shop_id}",
+        headers=admin_h,
+        json={"commission_pct": 2.75, "plan": "basic"},
+    )
+    assert patch_comm.status_code == 200
+    assert patch_comm.json()["commission_pct"] == pytest.approx(2.75)
+    assert patch_comm.json()["plan"] == "basic"
+
+    prev_new = requests.post(
+        f"{BASE}/s/fresh-xerox/price-preview",
+        json={"files": [{"page_count": 4, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert prev_new.status_code == 200
+    assert prev_new.json()["total_price"] == pytest.approx(6.0)
+
+    # 3. Shop owner min_order setting clamps small orders cleanly
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"min_order": 20.0})
+    cfg_min = requests.get(f"{BASE}/s/test-shop/config").json()
+    assert cfg_min["min_order"] == pytest.approx(20.0)
+    prev_min = requests.post(
+        f"{BASE}/s/test-shop/price-preview",
+        json={"files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert prev_min.status_code == 200
+    assert prev_min.json()["total_price"] == pytest.approx(20.0)
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"min_order": 0.0})
+
+    # 4. Closed shop rejects orders (403)
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"open": False})
+    closed_job = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Late User",
+            "customer_phone": "9111122222",
+            "payment_method": "counter",
+            "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert closed_job.status_code == 403
+    requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"open": True})
+
+    # 5. Portal separation:
+    #    - Root "/" serves Portal directory page
+    #    - Consumer /my-orders requires matching token + phone (wrong phone returns empty)
+    #    - New shop owner can login to /dashboard (gets their own shop_id), CANNOT access /admin (403)
+    #    - Shop A cannot see Shop B's jobs
+    root_res = requests.get(f"{BASE}/")
+    assert root_res.status_code == 200
+    assert "Consumer Dashboard" in root_res.text
+
+    test_job = requests.post(
+        f"{BASE}/s/fresh-xerox/jobs",
+        json={
+            "customer_name": "Alice Consumer",
+            "customer_phone": "9812345678",
+            "payment_method": "counter",
+            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    ).json()
+
+    my_ok = requests.post(
+        f"{BASE}/s/fresh-xerox/my-orders",
+        json={"orders": [{"token": test_job["token"], "phone": "9812345678"}]},
+    )
+    assert my_ok.status_code == 200
+    assert len(my_ok.json()["orders"]) == 1
+
+    my_wrong_phone = requests.post(
+        f"{BASE}/s/fresh-xerox/my-orders",
+        json={"orders": [{"token": test_job["token"], "phone": "9999999999"}]},
+    )
+    assert my_wrong_phone.status_code == 200
+    assert my_wrong_phone.json()["orders"] == []
+
+    fresh_login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "fresh@printq.local", "password": new_shop.json()["temp_password"]},
+    )
+    assert fresh_login.status_code == 200
+    fresh_data = fresh_login.json()
+    assert fresh_data["role"] == "owner"
+    assert fresh_data["shop_slug"] == "fresh-xerox"
+    fresh_h = {"Authorization": f"Bearer {fresh_data['access_token']}"}
+
+    # Fresh owner sees ONLY Fresh Xerox jobs, NOT test-shop jobs, and is blocked from /admin
+    fresh_q = requests.get(f"{BASE}/api/dashboard/queue", headers=fresh_h).json()
+    assert all(j["customer_name"] == "Alice Consumer" for j in fresh_q["jobs"])
+    assert requests.get(f"{BASE}/api/admin/shops", headers=fresh_h).status_code == 403
+
+    # 6. Network-info and tunnel X-Forwarded-Host QR URL resolution
+    net = requests.get(f"{BASE}/api/network-info")
+    assert net.status_code == 200
+    assert "effective_url" in net.json()
+
+    qr_tunnel = requests.get(
+        f"{BASE}/api/dashboard/shop/qr-data",
+        headers={**admin_h, "X-Forwarded-Host": "demo-shop.trycloudflare.com", "X-Forwarded-Proto": "https"},
+    )
+    assert qr_tunnel.status_code == 200
+    assert qr_tunnel.json()["url"] == "https://demo-shop.trycloudflare.com/s/test-shop"
+
+    # 7. ETag / 304 Not Modified on agent polling + GZip compression on large HTML
+    r_etag = requests.get(f"{BASE}/api/jobs", headers={"X-Api-Key": TEST_API_KEY})
+    assert r_etag.status_code == 200
+    etag = r_etag.headers.get("ETag")
+    assert etag
+    r_304 = requests.get(f"{BASE}/api/jobs", headers={"X-Api-Key": TEST_API_KEY, "If-None-Match": etag})
+    assert r_304.status_code == 304
+
+    r_gz = requests.get(f"{BASE}/", headers={"Accept-Encoding": "gzip"})
+    assert r_gz.status_code == 200
+    assert r_gz.headers.get("Content-Encoding") == "gzip"

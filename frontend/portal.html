@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrintQ — Role Portals</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f8fafc; color: #1e293b; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center; padding: 24px;
+    }
+    .wrap { max-width: 980px; width: 100%; }
+    .hero { text-align: center; margin-bottom: 32px; }
+    .hero h1 { font-size: 2rem; font-weight: 800; color: #4f46e5; }
+    .hero p { color: #64748b; margin-top: 6px; font-size: 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 18px; }
+    .card {
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 14px;
+      padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,.04);
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .badge {
+      display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: .5px; padding: 3px 10px; border-radius: 999px; margin-bottom: 12px; width: fit-content;
+    }
+    .b-blue { background: #eef2ff; color: #4f46e5; }
+    .b-green { background: #dcfce7; color: #166534; }
+    .b-purple { background: #f3e8ff; color: #6b21a8; }
+    h2 { font-size: 1.2rem; margin-bottom: 8px; }
+    p.desc { font-size: .9rem; color: #475569; line-height: 1.5; margin-bottom: 16px; }
+    ul { font-size: .85rem; color: #64748b; margin: 0 0 20px 18px; line-height: 1.7; }
+    .btn {
+      display: inline-block; text-align: center; text-decoration: none;
+      padding: 10px 16px; border-radius: 8px; font-weight: 600; font-size: .9rem;
+      background: #4f46e5; color: #fff;
+    }
+    .btn:hover { background: #4338ca; }
+    .meta { margin-top: 10px; font-size: 12px; color: #64748b; text-align: center; }
+    code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 11px; }
+    .footer { text-align: center; margin-top: 24px; font-size: 13px; color: #64748b; }
+    .footer a { color: #4f46e5; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <h1>🖨️ PrintQ</h1>
+      <p>Three strictly separate dashboards — one for each user type</p>
+      <div id="net-banner" style="display:none;margin:14px auto 0;max-width:680px;background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;padding:10px 14px;border-radius:10px;font-size:13px;">
+        📱 <b>Phone / Shop Demo URL:</b> <code id="net-url" style="font-size:12px;"></code>
+        <button onclick="copyNetUrl()" style="margin-left:8px;padding:3px 10px;border:none;border-radius:6px;background:#4f46e5;color:#fff;cursor:pointer;font-size:12px;">Copy</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div>
+          <span class="badge b-blue">1. Consumer Dashboard</span>
+          <h2>Customer Print &amp; My Orders</h2>
+          <p class="desc">Opened via a shop's QR code. No account or app install needed.</p>
+          <ul>
+            <li>Upload files &amp; configure print options</li>
+            <li>Live price preview &amp; UPI / Pay at Counter</li>
+            <li>Personal <strong>My Orders</strong> live status tracker</li>
+            <li>Isolated per consumer device / token + phone</li>
+          </ul>
+        </div>
+        <div>
+          <a class="btn" href="/s/test-shop">Open Customer Page (/s/test-shop)</a>
+          <div class="meta">Each shop has its own URL: <code>/s/&lt;shop-slug&gt;</code></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div>
+          <span class="badge b-green">2. Shop Owner / Staff Dashboard</span>
+          <h2>Shop Queue &amp; Pricing Control</h2>
+          <p class="desc">Dedicated login per print shop. Strictly isolated to that shop's own data.</p>
+          <ul>
+            <li>Live print queue, details, Print &amp; Reprint</li>
+            <li>Set own page, binding, paper &amp; min-order prices</li>
+            <li>View gross earnings, platform fee &amp; net payout</li>
+            <li>Download counter QR poster &amp; agent status</li>
+          </ul>
+        </div>
+        <div>
+          <a class="btn" href="/dashboard">Open Shop Dashboard (/dashboard)</a>
+          <div class="meta">Demo staff: <code>staff@test-shop.local</code> / <code>staff123</code></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div>
+          <span class="badge b-purple">3. Platform Admin Dashboard</span>
+          <h2>Your SaaS Control Center</h2>
+          <p class="desc">Strictly restricted to platform admin (you). Shop owners cannot access this.</p>
+          <ul>
+            <li>Create &amp; enable/disable print shops</li>
+            <li>Set &amp; negotiate per-shop commission %</li>
+            <li>Manage shop subscription plans</li>
+            <li>Platform-wide GMV &amp; commission ledger</li>
+          </ul>
+        </div>
+        <div>
+          <a class="btn" href="/admin">Open Admin Dashboard (/admin)</a>
+          <div class="meta">Admin: <code>admin@printq.local</code> / <code>admin123</code></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      API Documentation: <a href="/docs">/docs</a> • Health: <a href="/health">/health</a>
+    </div>
+  </div>
+  <script>
+    let _netCustomerUrl = '';
+    fetch('/api/network-info').then(r => r.json()).then(d => {
+      const base = d.effective_url || d.lan_url;
+      if (base) {
+        _netCustomerUrl = base + '/s/test-shop';
+        document.getElementById('net-url').textContent = _netCustomerUrl;
+        document.getElementById('net-banner').style.display = 'block';
+      }
+    }).catch(() => {});
+    function copyNetUrl() {
+      if (_netCustomerUrl && navigator.clipboard) {
+        navigator.clipboard.writeText(_netCustomerUrl);
+      }
+    }
+  </script>
+</body>
+</html>

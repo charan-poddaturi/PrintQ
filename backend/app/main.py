@@ -1,0 +1,122 @@
+import os
+import pathlib
+import logging
+import threading
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import RedirectResponse, JSONResponse, FileResponse
+
+from app.database import engine, Base
+from app.config import settings
+from app.routers import shop_public, jobs, dashboard, admin
+from app.routers import payments as payments_router
+from app.routers import qr as qr_router
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+def _start_cleanup_scheduler():
+    """Run file cleanup every hour in a background daemon thread."""
+    def _loop():
+        while True:
+            try:
+                from app.cleanup import cleanup_old_files
+                cleanup_old_files()
+            except Exception as e:
+                logger.error(f"Cleanup thread error: {e}")
+            time.sleep(3600)  # 1 hour
+    t = threading.Thread(target=_loop, daemon=True, name="cleanup-scheduler")
+    t.start()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Starting PrintQ API...")
+    Base.metadata.create_all(bind=engine)
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    logger.info(f"Upload dir: {settings.UPLOAD_DIR}")
+    _start_cleanup_scheduler()
+    yield
+    logger.info("Shutting down PrintQ API.")
+
+
+app = FastAPI(
+    title="PrintQ API",
+    description="QR-based print shop management system",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+    allow_credentials=True,
+)
+
+app.include_router(shop_public.router)
+app.include_router(jobs.router)
+app.include_router(dashboard.router)
+app.include_router(admin.router)
+app.include_router(payments_router.router)
+app.include_router(qr_router.router)
+
+# Uploaded files are intentionally NOT mounted publicly; served only via
+# authenticated shop/agent endpoints or short-lived HMAC-signed thumbnail URLs.
+
+# Frontend directory (three levels up from app/main.py -> backend/app -> backend -> printq -> frontend)
+FRONTEND_DIR = pathlib.Path(__file__).parent.parent.parent / "frontend"
+
+
+@app.get("/dashboard", include_in_schema=False)
+async def dashboard_page():
+    p = FRONTEND_DIR / "dashboard.html"
+    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+
+
+@app.get("/admin", include_in_schema=False)
+async def admin_page():
+    p = FRONTEND_DIR / "admin.html"
+    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/api/network-info")
+async def network_info(request: Request):
+    from app.network import get_lan_ip, get_effective_base_url
+    lan_ip = get_lan_ip()
+    port = request.url.port or 8000
+    return {
+        "lan_ip": lan_ip,
+        "lan_url": f"http://{lan_ip}:{port}" if lan_ip else None,
+        "effective_url": get_effective_base_url(request),
+    }
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    p = FRONTEND_DIR / "portal.html"
+    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+
+
+@app.exception_handler(404)
+async def not_found(request: Request, exc):
+    return JSONResponse(status_code=404, content={"detail": "Not found"})
+
+
+@app.exception_handler(500)
+async def server_error(request: Request, exc):
+    logger.error(f"Server error: {exc}")
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})

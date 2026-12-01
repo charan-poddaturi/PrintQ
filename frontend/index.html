@@ -1,0 +1,1544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrintQ - Upload &amp; Order</title>
+  <script src="https://cdn.jsdelivr.net/npm/tus-js-client@latest/dist/tus.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --indigo: #4F46E5;
+      --indigo-dark: #3730A3;
+      --indigo-light: #EEF2FF;
+      --indigo-mid: #818CF8;
+      --grey-50: #F9FAFB;
+      --grey-100: #F3F4F6;
+      --grey-200: #E5E7EB;
+      --grey-300: #D1D5DB;
+      --grey-400: #9CA3AF;
+      --grey-600: #4B5563;
+      --grey-700: #374151;
+      --grey-800: #1F2937;
+      --green: #16A34A;
+      --green-light: #DCFCE7;
+      --red: #DC2626;
+      --red-light: #FEE2E2;
+      --amber: #D97706;
+      --amber-light: #FEF3C7;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.05);
+      --shadow-md: 0 4px 6px -1px rgba(0,0,0,.08), 0 2px 4px -2px rgba(0,0,0,.06);
+    }
+
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--grey-50);
+      color: var(--grey-800);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 0 16px 48px;
+    }
+
+    /* Header */
+    .header {
+      background: #fff;
+      border-bottom: 1px solid var(--grey-200);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: var(--shadow);
+    }
+    .header-inner {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      background: var(--indigo);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 18px;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .logo img { width: 100%; height: 100%; object-fit: cover; }
+    .header-title { font-weight: 700; font-size: 17px; color: var(--grey-800); }
+    .header-sub  { font-size: 12px; color: var(--grey-400); }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .4px;
+    }
+    .badge-indigo { background: var(--indigo-light); color: var(--indigo); }
+    .badge-new    { background: var(--indigo); color: #fff; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.6} }
+
+    /* Alerts */
+    .alert {
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      font-size: 13px;
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      margin-bottom: 12px;
+    }
+    .alert-info { background: var(--indigo-light); color: var(--indigo-dark); border-left: 4px solid var(--indigo); }
+    .alert-error { background: var(--red-light); color: var(--red); border-left: 4px solid var(--red); }
+    .alert-success { background: var(--green-light); color: var(--green); border-left: 4px solid var(--green); }
+
+    /* Cards */
+    .card {
+      background: #fff;
+      border-radius: var(--radius);
+      border: 1px solid var(--grey-200);
+      box-shadow: var(--shadow);
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .card-title {
+      font-weight: 600;
+      font-size: 15px;
+      color: var(--grey-800);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Upload zone */
+    .upload-zone {
+      border: 2.5px dashed var(--grey-300);
+      border-radius: var(--radius);
+      background: var(--grey-50);
+      padding: 40px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color .2s, background .2s;
+      position: relative;
+    }
+    .upload-zone:hover, .upload-zone.drag-over {
+      border-color: var(--indigo);
+      background: var(--indigo-light);
+    }
+    .upload-zone input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+    .upload-icon { font-size: 36px; margin-bottom: 10px; display: block; }
+    .upload-zone h3 { font-size: 15px; font-weight: 600; color: var(--grey-700); }
+    .upload-zone p  { font-size: 13px; color: var(--grey-400); margin-top: 4px; }
+    .upload-hint    { font-size: 12px; color: var(--grey-400); margin-top: 8px; }
+
+    /* File list */
+    #file-list { margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+    .file-item {
+      background: #fff;
+      border: 1px solid var(--grey-200);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: var(--shadow);
+    }
+    .file-icon { font-size: 22px; flex-shrink: 0; }
+    .file-info { flex: 1; min-width: 0; }
+    .file-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-size { font-size: 11px; color: var(--grey-400); }
+    .file-remove { background: none; border: none; color: var(--grey-400); cursor: pointer; font-size: 18px; padding: 2px; line-height: 1; }
+    .file-remove:hover { color: var(--red); }
+    .file-status { font-size: 11px; font-weight: 600; }
+    .file-status.uploading { color: var(--indigo); }
+    .file-status.done      { color: var(--green); }
+    .file-status.error     { color: var(--red); }
+
+    /* Progress bar */
+    .progress-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--grey-200);
+      margin-top: 6px;
+      overflow: hidden;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--indigo);
+      transition: width .3s ease;
+    }
+
+    /* Limits note */
+    .limits-note {
+      background: var(--indigo-light);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 12px;
+      color: var(--indigo-dark);
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .limits-note span { white-space: nowrap; }
+
+    /* Section titles */
+    .section-heading {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--grey-800);
+      margin: 24px 0 12px;
+    }
+
+    /* Options card */
+    .options-card {
+      background: #fff;
+      border-radius: var(--radius);
+      border: 1px solid var(--grey-200);
+      box-shadow: var(--shadow);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .options-card-header {
+      background: var(--grey-50);
+      border-bottom: 1px solid var(--grey-200);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .options-card-header .file-name { font-size: 13px; font-weight: 600; }
+    .options-card-body { padding: 16px; display: grid; gap: 12px; }
+
+    /* Form elements */
+    .form-group { display: flex; flex-direction: column; gap: 4px; }
+    .label { font-size: 12px; font-weight: 600; color: var(--grey-600); text-transform: uppercase; letter-spacing: .4px; }
+    .input, .select {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1.5px solid var(--grey-300);
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: inherit;
+      color: var(--grey-800);
+      background: #fff;
+      transition: border-color .15s, box-shadow .15s;
+      outline: none;
+    }
+    .input:focus, .select:focus {
+      border-color: var(--indigo);
+      box-shadow: 0 0 0 3px rgba(79,70,229,.12);
+    }
+    .input.error { border-color: var(--red); }
+    .input-hint { font-size: 11px; color: var(--grey-400); }
+    .input-error-msg { font-size: 11px; color: var(--red); display: none; }
+    .input.error + .input-error-msg { display: block; }
+
+    .radio-group { display: flex; flex-wrap: wrap; gap: 8px; }
+    .radio-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border: 1.5px solid var(--grey-300);
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: border-color .15s, background .15s;
+      user-select: none;
+    }
+    .radio-label:has(input:checked) {
+      border-color: var(--indigo);
+      background: var(--indigo-light);
+      color: var(--indigo-dark);
+    }
+    .radio-label input { accent-color: var(--indigo); }
+
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+
+    /* Price breakdown */
+    .price-breakdown {
+      background: #fff;
+      border: 1.5px solid var(--indigo);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 16px;
+      position: sticky;
+      bottom: 10px;
+      box-shadow: 0 4px 20px rgba(79,70,229,.15);
+    }
+    .price-breakdown h3 { font-size: 14px; font-weight: 700; color: var(--grey-800); margin-bottom: 10px; }
+    .price-row { display: flex; justify-content: space-between; font-size: 13px; padding: 3px 0; }
+    .price-row.total { border-top: 1px solid var(--grey-200); margin-top: 6px; padding-top: 8px; font-weight: 700; font-size: 15px; }
+    .price-loading { text-align: center; font-size: 13px; color: var(--grey-400); padding: 8px; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1.5px solid transparent;
+      transition: all .15s;
+      font-family: inherit;
+      text-decoration: none;
+    }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-primary { background: var(--indigo); color: #fff; border-color: var(--indigo); }
+    .btn-primary:hover:not(:disabled) { background: var(--indigo-dark); border-color: var(--indigo-dark); }
+    .btn-secondary { background: #fff; color: var(--grey-700); border-color: var(--grey-300); }
+    .btn-secondary:hover:not(:disabled) { background: var(--grey-100); }
+    .btn-danger { background: #fff; color: var(--red); border-color: var(--red); }
+    .btn-danger:hover:not(:disabled) { background: var(--red-light); }
+    .btn-block { width: 100%; }
+    .btn-sm { padding: 6px 12px; font-size: 12px; }
+
+    /* Payment choice */
+    .payment-options { display: flex; flex-direction: column; gap: 8px; }
+    .payment-option {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      border: 1.5px solid var(--grey-300);
+      border-radius: 8px;
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+    }
+    .payment-option:has(input:checked) {
+      border-color: var(--indigo);
+      background: var(--indigo-light);
+    }
+    .payment-option input { accent-color: var(--indigo); }
+    .payment-option-title { font-weight: 600; font-size: 14px; }
+    .payment-option-desc  { font-size: 12px; color: var(--grey-400); }
+
+    /* Confirmation */
+    .confirmation { text-align: center; padding: 20px 0; }
+    .confirmation .token-box {
+      background: var(--indigo-light);
+      border: 2px dashed var(--indigo-mid);
+      border-radius: var(--radius);
+      padding: 20px;
+      margin: 20px 0;
+    }
+    .confirmation .token { font-size: 32px; font-weight: 800; color: var(--indigo); letter-spacing: 4px; }
+    .confirmation .token-label { font-size: 12px; color: var(--grey-400); margin-top: 4px; }
+
+    /* Status steps */
+    .status-steps {
+      display: flex;
+      justify-content: space-between;
+      margin: 24px 0;
+      position: relative;
+    }
+    .status-steps::before {
+      content: '';
+      position: absolute;
+      top: 16px;
+      left: 20px;
+      right: 20px;
+      height: 2px;
+      background: var(--grey-200);
+      z-index: 0;
+    }
+    .step {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      position: relative;
+      z-index: 1;
+    }
+    .step-dot {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2px solid var(--grey-300);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      transition: all .3s;
+      color: var(--grey-400);
+      font-weight: 700;
+    }
+    .step.done .step-dot  { background: var(--green);  border-color: var(--green);  color: #fff; }
+    .step.active .step-dot { background: var(--indigo); border-color: var(--indigo); color: #fff; animation: stepPulse 1.5s infinite; }
+    @keyframes stepPulse { 0%,100%{box-shadow:0 0 0 0 rgba(79,70,229,.4)} 50%{box-shadow:0 0 0 6px rgba(79,70,229,0)} }
+    .step-label { font-size: 10px; font-weight: 600; color: var(--grey-400); text-align: center; text-transform: uppercase; letter-spacing: .3px; }
+    .step.active .step-label { color: var(--indigo); }
+    .step.done .step-label   { color: var(--green); }
+
+    /* Spinner */
+    .spinner {
+      width: 20px; height: 20px;
+      border: 2.5px solid var(--grey-200);
+      border-top-color: var(--indigo);
+      border-radius: 50%;
+      animation: spin .6s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Upload all btn area */
+    #upload-action { margin-top: 16px; display: flex; gap: 10px; align-items: center; }
+
+    /* Privacy note */
+    .privacy-note { font-size: 12px; color: var(--grey-400); margin-top: 10px; display: flex; align-items: center; gap: 4px; }
+
+    /* Section visibility */
+    .section { display: none; }
+    .section.active { display: block; }
+
+    /* Divider */
+    .divider { border: none; border-top: 1px solid var(--grey-200); margin: 20px 0; }
+
+    /* Customer info */
+    .customer-card { background: #fff; border-radius: var(--radius); border: 1px solid var(--grey-200); box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px; }
+    .customer-card .card-title { margin-bottom: 14px; }
+
+    /* Responsive tweaks */
+    @media (max-width: 400px) {
+      .row-2, .row-3 { grid-template-columns: 1fr; }
+      .status-steps { gap: 4px; }
+      .step-label { font-size: 9px; }
+    }
+
+    /* Fade in */
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .fade-in { animation: fadeIn .3s ease; }
+  </style>
+</head>
+<body>
+
+<!-- ───────────────── HEADER ───────────────── -->
+<div class="header">
+  <div class="header-inner">
+    <div class="logo" id="shop-logo-wrap">
+      <span id="shop-logo-initials">P</span>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <div class="header-title" id="shop-name-header">PrintQ</div>
+      <div class="header-sub">Consumer Portal • Upload &amp; Track Your Orders</div>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button class="btn btn-sm btn-primary" id="nav-new-order" type="button">📤 New Order</button>
+      <button class="btn btn-sm btn-secondary" id="nav-my-orders" type="button">📋 My Orders <span id="my-orders-badge"></span></button>
+    </div>
+  </div>
+</div>
+
+<div class="container" style="margin-top:20px;">
+
+  <!-- ═══════════════════════════════════════════
+       SECTION 1 — UPLOAD
+  ════════════════════════════════════════════ -->
+  <div id="upload-section" class="section active">
+
+    <div class="alert alert-info">
+      🔒 Your files are encrypted in transit and auto-deleted after 24 hours.
+    </div>
+    <div id="shop-closed-banner"></div>
+
+    <!-- Upload card -->
+    <div class="card">
+      <div class="card-title">📂 Upload your files</div>
+
+      <div class="upload-zone" id="upload-zone">
+        <input type="file" id="file-input" multiple />
+        <span class="upload-icon">☁️</span>
+        <h3>Drag &amp; drop files here</h3>
+        <p>or tap to browse</p>
+        <div class="upload-hint" id="upload-hint">Accepted: PDF, DOCX, PPTX, XLSX, JPG, PNG, ZIP</div>
+      </div>
+
+      <div class="limits-note" id="limits-note">
+        <span>📄 Max file: <strong id="max-file-txt">500 MB</strong></span>
+        <span>📦 Max job: <strong id="max-job-txt">1 GB</strong></span>
+        <span>🗂 Max files: <strong id="max-files-txt">20</strong></span>
+      </div>
+
+      <div id="file-list"></div>
+      <p class="privacy-note">🔐 Files upload directly and are converted to PDF automatically for accurate page counts.</p>
+    </div>
+
+    <div id="upload-action" style="display:none;">
+      <button class="btn btn-primary" id="btn-proceed" disabled>
+        <span class="spinner" id="upload-spinner" style="display:none;"></span>
+        Continue to Options →
+      </button>
+      <button class="btn btn-secondary" id="btn-add-more">+ Add More</button>
+    </div>
+
+    <div id="upload-global-error"></div>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════
+       SECTION 2 — OPTIONS
+  ════════════════════════════════════════════ -->
+  <div id="options-section" class="section">
+
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;">
+      <button class="btn btn-secondary btn-sm" id="btn-back">← Back</button>
+      <div class="section-heading" style="margin:0;">Print Options</div>
+    </div>
+
+    <div id="options-cards-container"></div>
+
+    <!-- Price breakdown -->
+    <div class="price-breakdown" id="price-panel">
+      <h3>💰 Price Estimate</h3>
+      <div id="price-content">
+        <div class="price-loading">Configure options above to see pricing…</div>
+      </div>
+    </div>
+
+    <!-- Customer info -->
+    <div class="customer-card">
+      <div class="card-title">👤 Your Details</div>
+      <div style="display:grid;gap:12px;">
+        <div class="form-group">
+          <label class="label" for="cust-name">Full Name *</label>
+          <input class="input" type="text" id="cust-name" placeholder="Your name" autocomplete="name" />
+        </div>
+        <div class="form-group">
+          <label class="label" for="cust-phone">Phone Number *</label>
+          <input class="input" type="tel" id="cust-phone" placeholder="10-digit mobile number" maxlength="10" inputmode="numeric" autocomplete="tel" />
+          <span class="input-hint">We'll notify you when your order is ready.</span>
+        </div>
+        <div class="form-group">
+          <label class="label" for="cust-notes">Special Instructions</label>
+          <textarea class="input" id="cust-notes" rows="2" placeholder="Any special requests…" style="resize:vertical;"></textarea>
+        </div>
+      </div>
+    </div>
+
+    <!-- Payment method -->
+    <div class="customer-card">
+      <div class="card-title">💳 Payment Method</div>
+      <div class="payment-options" id="payment-options">
+        <label class="payment-option">
+          <input type="radio" name="payment" value="counter" checked />
+          <div>
+            <div class="payment-option-title">💵 Pay at Counter (Cash / UPI on pickup)</div>
+            <div class="payment-option-desc">Pay when you pick up your prints.</div>
+          </div>
+        </label>
+        <label class="payment-option">
+          <input type="radio" name="payment" value="upi" />
+          <div>
+            <div class="payment-option-title">📱 UPI / Online</div>
+            <div class="payment-option-desc">Pay now via UPI, card, or net banking.</div>
+          </div>
+        </label>
+      </div>
+    </div>
+
+    <div id="submit-error" style="margin-bottom:12px;"></div>
+    <button class="btn btn-primary btn-block" id="btn-submit" style="font-size:16px;padding:14px;">
+      <span class="spinner" id="submit-spinner" style="display:none;"></span>
+      Place Order
+    </button>
+    <p style="text-align:center;font-size:12px;color:var(--grey-400);margin-top:8px;">By placing this order you agree to our terms of service.</p>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════
+       SECTION 3 — CONFIRMATION
+  ════════════════════════════════════════════ -->
+  <div id="confirmation-section" class="section">
+    <div class="confirmation fade-in">
+      <div style="font-size:48px;">🎉</div>
+      <h2 style="margin:12px 0 4px;font-size:22px;">Order Placed!</h2>
+      <p style="color:var(--grey-400);font-size:14px;">Show this token at the counter to collect your prints.</p>
+
+      <div class="token-box">
+        <div class="token" id="confirm-token">——</div>
+        <div class="token-label">Your Order Token</div>
+      </div>
+
+      <div class="alert alert-info" id="confirm-phone-msg"></div>
+
+      <!-- Status tracker -->
+      <div class="status-steps" id="status-steps">
+        <div class="step done" id="step-uploaded">
+          <div class="step-dot">✓</div>
+          <div class="step-label">Uploaded</div>
+        </div>
+        <div class="step" id="step-queued">
+          <div class="step-dot">2</div>
+          <div class="step-label">Queued</div>
+        </div>
+        <div class="step" id="step-printing">
+          <div class="step-dot">3</div>
+          <div class="step-label">Printing</div>
+        </div>
+        <div class="step" id="step-ready">
+          <div class="step-dot">4</div>
+          <div class="step-label">Ready</div>
+        </div>
+        <div class="step" id="step-collected">
+          <div class="step-dot">5</div>
+          <div class="step-label">Collected</div>
+        </div>
+      </div>
+
+      <div id="status-message" style="font-size:13px;color:var(--grey-400);margin-bottom:16px;"></div>
+
+      <button class="btn btn-secondary" id="btn-new-order">Start New Order</button>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════
+       SECTION 4 — CONSUMER MY ORDERS DASHBOARD
+  ════════════════════════════════════════════ -->
+  <div id="myorders-section" class="section">
+    <div class="card">
+      <div class="card-title">📋 My Orders Dashboard</div>
+      <p style="font-size:13px;color:var(--grey-600);margin-bottom:14px;">
+        Only orders placed from this browser or unlocked with your Token + Phone are shown here.
+      </p>
+
+      <!-- Track by Token + Phone -->
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;padding:12px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+        <div class="form-group" style="flex:1;min-width:110px;">
+          <label class="label" for="track-token">Token</label>
+          <input class="input" type="text" id="track-token" placeholder="e.g. Q-001" />
+        </div>
+        <div class="form-group" style="flex:1;min-width:130px;">
+          <label class="label" for="track-phone">Phone Number</label>
+          <input class="input" type="tel" id="track-phone" placeholder="10-digit phone" maxlength="10" />
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-track-lookup" type="button" style="height:40px;">Track Order</button>
+      </div>
+      <div id="track-error"></div>
+
+      <div id="my-orders-list">
+        <div style="text-align:center;color:var(--grey-400);padding:24px;">Loading your orders…</div>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /container -->
+
+<!-- ───── SHOP_CONFIG FALLBACK ───── -->
+<script>
+if (!window.SHOP_CONFIG) {
+  window.SHOP_CONFIG = {
+    shop_slug: "test-shop",
+    shop_name: "Test Print Shop",
+    logo_url: "",
+    paper_sizes: ["A4","A3","A5","Legal"],
+    paper_options: [{id:1,name:"Normal 70gsm"},{id:2,name:"Normal 80gsm"},{id:3,name:"Glossy 130gsm"}],
+    binding_options: [{id:null,name:"None (no binding)",price:0},{id:1,name:"Spiral",price:50},{id:2,name:"Stapling",price:10}],
+    max_file_size_mb: 500,
+    max_job_size_mb: 1024,
+    max_files_per_job: 20,
+    accepted_types: ".pdf,.docx,.pptx,.xlsx,.jpg,.jpeg,.png,.zip"
+  };
+}
+</script>
+
+<!-- ───── MAIN SCRIPT ───── -->
+<script>
+(function () {
+  'use strict';
+
+  /* ── Config ── */
+  const C = window.SHOP_CONFIG;
+
+  /* ── State ── */
+  let uploadedFiles   = [];   // { file, tusUpload, tusUrl, name, size, status, pageCount }
+  let priceDebounceTimer = null;
+  let currentJobToken = null;
+  let statusPollInterval = null;
+  let myOrdersPollInterval = null;
+
+  function myOrdersKey() { return `printq_my_orders_${C.shop_slug}`; }
+  function getSavedOrders() {
+    try { return JSON.parse(localStorage.getItem(myOrdersKey()) || '[]'); }
+    catch(_) { return []; }
+  }
+  function saveConsumerOrder(token, phone) {
+    if (!token || !phone) return;
+    const list = getSavedOrders().filter(o => o.token !== token);
+    list.unshift({ token, phone });
+    localStorage.setItem(myOrdersKey(), JSON.stringify(list.slice(0, 20)));
+    updateOrdersBadge();
+  }
+  function updateOrdersBadge() {
+    const count = getSavedOrders().length;
+    const badge = document.getElementById('my-orders-badge');
+    if (badge) badge.textContent = count ? `(${count})` : '';
+  }
+
+  /* ═══════════════════════════════════════
+     BOOT — populate dynamic content
+  ════════════════════════════════════════ */
+  function boot() {
+    // Shop name & logo
+    const sName = C.shop_name || C.name || 'PrintQ';
+    document.getElementById('shop-name-header').textContent = sName;
+    const initials = sName.split(' ').map(w => w[0]).join('').slice(0,2).toUpperCase();
+    document.getElementById('shop-logo-initials').textContent = initials;
+    if (C.logo_url) {
+      const img = document.createElement('img');
+      img.src = C.logo_url;
+      img.alt = sName;
+      document.getElementById('shop-logo-wrap').innerHTML = '';
+      document.getElementById('shop-logo-wrap').appendChild(img);
+    }
+    document.title = sName + ' — Upload & Order';
+
+    if (C.open === false) {
+      document.getElementById('shop-closed-banner').innerHTML =
+        '<div class="alert alert-error">⚠️ This print shop is currently closed and not accepting new orders.</div>';
+    }
+
+    // Accepted file types normalization
+    const acceptedRaw = C.accepted_types || C.accepted_file_types || 'pdf,docx,pptx,xlsx,jpg,jpeg,png,zip';
+    const acceptedList = acceptedRaw.split(',').map(t => '.' + t.trim().replace(/^\./, '')).filter(Boolean).join(',');
+
+    // Limits
+    document.getElementById('max-file-txt').textContent  = (C.max_file_size_mb || 500) + ' MB';
+    document.getElementById('max-job-txt').textContent   = (C.max_job_size_mb >= 1024 ? (C.max_job_size_mb/1024).toFixed(0)+' GB' : (C.max_job_size_mb || 1024)+' MB');
+    document.getElementById('max-files-txt').textContent = C.max_files_per_job || 20;
+    document.getElementById('upload-hint').textContent   = 'Accepted: ' + acceptedList.replace(/\./g,'').toUpperCase().replace(/,/g,', ');
+
+    // File input accept
+    document.getElementById('file-input').setAttribute('accept', acceptedList);
+    updateOrdersBadge();
+  }
+
+  /* ═══════════════════════════════════════
+     SECTION HELPERS
+  ════════════════════════════════════════ */
+  function showSection(id) {
+    ['upload-section','options-section','confirmation-section','myorders-section'].forEach(s => {
+      document.getElementById(s).classList.toggle('active', s === id);
+    });
+    const isMyOrders = (id === 'myorders-section');
+    document.getElementById('nav-new-order').className = isMyOrders ? 'btn btn-sm btn-secondary' : 'btn btn-sm btn-primary';
+    document.getElementById('nav-my-orders').className = isMyOrders ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary';
+    if (!isMyOrders && myOrdersPollInterval) {
+      clearInterval(myOrdersPollInterval);
+      myOrdersPollInterval = null;
+    }
+  }
+
+  /* ═══════════════════════════════════════
+     FILE UTILITIES
+  ════════════════════════════════════════ */
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024*1024) return (bytes/1024).toFixed(1) + ' KB';
+    return (bytes/(1024*1024)).toFixed(1) + ' MB';
+  }
+
+  function fileIcon(name) {
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    const map = { pdf:'📄', docx:'📝', doc:'📝', pptx:'📊', ppt:'📊', xlsx:'📋', xls:'📋',
+                  jpg:'🖼', jpeg:'🖼', png:'🖼', zip:'🗜' };
+    return map[ext] || '📁';
+  }
+
+  /* ═══════════════════════════════════════
+     RENDER FILE LIST
+  ════════════════════════════════════════ */
+  function renderFileList() {
+    const container = document.getElementById('file-list');
+    container.innerHTML = '';
+
+    uploadedFiles.forEach((f, i) => {
+      const pct    = f.progress || 0;
+      const isErr  = f.status === 'error';
+      const isDone = f.status === 'done';
+      const isProc = f.status === 'processing';
+      const isUp   = f.status === 'uploading';
+
+      const item = document.createElement('div');
+      item.className = 'file-item fade-in';
+      item.id = 'file-item-' + i;
+      item.innerHTML = `
+        <span class="file-icon">${fileIcon(f.name)}</span>
+        <div class="file-info">
+          <div class="file-name" title="${escHtml(f.name)}">${escHtml(f.name)}</div>
+          <div class="file-size">${formatBytes(f.size)}${f.pageCount ? ` • ${f.pageCount} page${f.pageCount === 1 ? '' : 's'}` : ''}</div>
+          ${isUp || isProc ? `<div class="progress-bar"><div class="progress-bar-fill" id="pb-${i}" style="width:${pct}%"></div></div>` : ''}
+          ${isErr  ? `<div class="file-status error">❌ ${escHtml(f.error || 'Upload failed')}</div>` : ''}
+          ${isDone ? `<div class="file-status done">✓ Ready${f.pageCount ? ` (${f.pageCount}p)` : ''}</div>` : ''}
+          ${isProc ? `<div class="file-status uploading">⏳ Converting &amp; counting pages…</div>` : ''}
+          ${isUp   ? `<div class="file-status uploading">↑ ${pct}%</div>` : ''}
+        </div>
+        <button class="file-remove" data-idx="${i}" title="Remove">✕</button>
+      `;
+      container.appendChild(item);
+    });
+
+    // Remove handlers
+    container.querySelectorAll('.file-remove').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.idx);
+        const f = uploadedFiles[idx];
+        if (f && f.tusUpload) { try { f.tusUpload.abort(); } catch(e) {} }
+        uploadedFiles.splice(idx, 1);
+        renderFileList();
+        checkProceedButton();
+      });
+    });
+
+    // Show action bar
+    const actionBar = document.getElementById('upload-action');
+    actionBar.style.display = uploadedFiles.length ? 'flex' : 'none';
+    checkProceedButton();
+  }
+
+  function updateFileProgress(idx, pct) {
+    const pb = document.getElementById('pb-' + idx);
+    if (pb) pb.style.width = pct + '%';
+    const item = document.getElementById('file-item-' + idx);
+    if (item) {
+      const st = item.querySelector('.file-status');
+      if (st) st.textContent = '↑ ' + pct + '%';
+    }
+    uploadedFiles[idx].progress = pct;
+  }
+
+  function checkProceedButton() {
+    const btn = document.getElementById('btn-proceed');
+    const allDone = uploadedFiles.length > 0 && uploadedFiles.every(f => f.status === 'done');
+    btn.disabled = !allDone;
+  }
+
+  /* ═══════════════════════════════════════
+     FILE VALIDATION
+  ════════════════════════════════════════ */
+  function validateFiles(files) {
+    const errors = [];
+    const maxFileMB = C.max_file_size_mb || 500;
+    const maxJobMB  = C.max_job_size_mb  || 1024;
+    const maxCount  = C.max_files_per_job || 20;
+
+    const totalExisting = uploadedFiles.reduce((s,f) => s + f.size, 0);
+    let totalAdding = 0;
+
+    for (const file of files) {
+      if (file.size > maxFileMB * 1024 * 1024) {
+        errors.push(`"${file.name}" exceeds ${maxFileMB} MB limit.`);
+        continue;
+      }
+      totalAdding += file.size;
+    }
+
+    if ((totalExisting + totalAdding) > maxJobMB * 1024 * 1024) {
+      errors.push(`Total job size would exceed ${maxJobMB} MB.`);
+    }
+    if (uploadedFiles.length + files.length > maxCount) {
+      errors.push(`Maximum ${maxCount} files per order.`);
+    }
+
+    return errors;
+  }
+
+  function showGlobalError(msg) {
+    const el = document.getElementById('upload-global-error');
+    if (!msg) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="alert alert-error">⚠️ ${escHtml(msg)}</div>`;
+  }
+
+  /* ═══════════════════════════════════════
+     DIRECT & CHUNKED UPLOAD + CONVERSION POLLING
+  ════════════════════════════════════════ */
+  const CHUNK_THRESHOLD_BYTES = 2 * 1024 * 1024; // 2 MB
+
+  function startTusUpload(file, idx) {
+    if (file.size > CHUNK_THRESHOLD_BYTES) {
+      chunkedUpload(file, idx);
+    } else {
+      directUpload(file, idx);
+    }
+  }
+
+  async function chunkedUpload(file, idx) {
+    try {
+      const initRes = await fetch(`/s/${C.shop_slug}/upload-chunk/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: file.name, total_size: file.size })
+      });
+      if (!initRes.ok) {
+        const err = await initRes.json().catch(() => ({}));
+        throw new Error(err.detail || 'Could not start upload');
+      }
+      const { upload_id, chunk_size } = await initRes.json();
+      const totalChunks = Math.ceil(file.size / chunk_size);
+
+      for (let c = 0; c < totalChunks; c++) {
+        if (!uploadedFiles[idx]) return; // user removed file
+        const start = c * chunk_size;
+        const end = Math.min(file.size, start + chunk_size);
+        const blob = file.slice(start, end);
+
+        let sent = false;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+          try {
+            const putRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/${c}`, {
+              method: 'PUT',
+              body: blob
+            });
+            if (!putRes.ok) throw new Error(`Chunk ${c} failed (${putRes.status})`);
+            sent = true;
+          } catch (e) {
+            lastErr = e;
+            await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+          }
+        }
+        if (!sent) throw lastErr || new Error('Chunk upload failed');
+        updateFileProgress(idx, Math.min(95, Math.round(((c + 1) / totalChunks) * 95)));
+      }
+
+      const compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ total_chunks: totalChunks })
+      });
+      if (!compRes.ok) {
+        const err = await compRes.json().catch(() => ({}));
+        throw new Error(err.detail || 'Chunk assembly failed');
+      }
+      const data = await compRes.json();
+      if (!uploadedFiles[idx]) return;
+      uploadedFiles[idx].jobFileId = data.job_file_id;
+      uploadedFiles[idx].status    = 'processing';
+      uploadedFiles[idx].progress  = 100;
+      renderFileList();
+      pollUploadedFile(idx, data.job_file_id);
+    } catch (err) {
+      if (!uploadedFiles[idx]) return;
+      uploadedFiles[idx].status = 'error';
+      uploadedFiles[idx].error  = err.message || 'Chunked upload failed';
+      renderFileList();
+    }
+  }
+
+  function directUpload(file, idx) {
+    const fd = new FormData();
+    fd.append('file', file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/s/${C.shop_slug}/upload-file`);
+
+    xhr.upload.onprogress = function (e) {
+      if (e.lengthComputable) {
+        const pct = Math.min(95, Math.round((e.loaded / e.total) * 100));
+        updateFileProgress(idx, pct);
+      }
+    };
+
+    xhr.onload = function () {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (!uploadedFiles[idx]) return;
+          uploadedFiles[idx].jobFileId = data.job_file_id;
+          uploadedFiles[idx].status    = 'processing';
+          uploadedFiles[idx].progress  = 100;
+          renderFileList();
+          pollUploadedFile(idx, data.job_file_id);
+        } catch(err) {
+          if (!uploadedFiles[idx]) return;
+          uploadedFiles[idx].status = 'error';
+          uploadedFiles[idx].error  = 'Invalid server response';
+          renderFileList();
+        }
+      } else {
+        let msg = 'Upload failed (' + xhr.status + ')';
+        try { msg = JSON.parse(xhr.responseText).detail || msg; } catch(_) {}
+        if (!uploadedFiles[idx]) return;
+        uploadedFiles[idx].status = 'error';
+        uploadedFiles[idx].error  = msg;
+        renderFileList();
+      }
+    };
+
+    xhr.onerror = function () {
+      if (!uploadedFiles[idx]) return;
+      uploadedFiles[idx].status = 'error';
+      uploadedFiles[idx].error  = 'Network error during upload';
+      renderFileList();
+    };
+
+    uploadedFiles[idx].tusUpload = xhr;
+    xhr.send(fd);
+  }
+
+  async function pollUploadedFile(idx, jobFileId, attempts = 0) {
+    const f = uploadedFiles[idx];
+    if (!f || f.jobFileId !== jobFileId) return;
+    try {
+      const res = await fetch(`/s/${C.shop_slug}/files/${jobFileId}`);
+      if (!res.ok) throw new Error('Status check failed');
+      const data = await res.json();
+      if (data.upload_status === 'ready') {
+        f.status       = 'done';
+        f.pageCount    = data.page_count || 1;
+        f.thumbnailUrl = data.thumbnail_url || null;
+        renderFileList();
+        checkProceedButton();
+        return;
+      }
+      if (data.upload_status === 'error') {
+        f.status = 'error';
+        f.error  = data.error_message || 'Conversion failed';
+        renderFileList();
+        return;
+      }
+    } catch(e) { /* retry */ }
+
+    if (attempts < 40) {
+      setTimeout(() => pollUploadedFile(idx, jobFileId, attempts + 1), 1000);
+    } else {
+      f.status = 'done';
+      f.pageCount = f.pageCount || 1;
+      renderFileList();
+      checkProceedButton();
+    }
+  }
+
+  /* ═══════════════════════════════════════
+     ADD FILES
+  ════════════════════════════════════════ */
+  function addFiles(fileList) {
+    showGlobalError('');
+    const files = Array.from(fileList);
+    const errors = validateFiles(files);
+    if (errors.length) { showGlobalError(errors.join(' ')); return; }
+
+    files.forEach(file => {
+      const idx = uploadedFiles.length;
+      uploadedFiles.push({ file, name: file.name, size: file.size, status: 'uploading', progress: 0 });
+      renderFileList();
+      startTusUpload(file, idx);
+    });
+  }
+
+  /* ═══════════════════════════════════════
+     OPTIONS SECTION — BUILD CARDS
+  ════════════════════════════════════════ */
+  function buildOptionsCards() {
+    const container = document.getElementById('options-cards-container');
+    container.innerHTML = '';
+
+    uploadedFiles.forEach((f, i) => {
+      const card = document.createElement('div');
+      card.className = 'options-card fade-in';
+      card.id = 'opt-card-' + i;
+
+      const sizeOptions = (C.paper_sizes || ['A4','A3']).map(s =>
+        `<option value="${s}">${s}</option>`
+      ).join('');
+
+      const paperOptions = (C.paper_options || []).map(p =>
+        `<option value="${p.id}">${escHtml(p.name)}</option>`
+      ).join('');
+
+      const bindingRadios = (C.binding_options || []).map(b =>
+        `<label class="radio-label">
+          <input type="radio" name="binding_${i}" value="${b.id ?? 'null'}" ${!b.id ? 'checked' : ''} />
+          ${escHtml(b.name)}${b.price ? ' (+₹'+b.price+')' : ''}
+        </label>`
+      ).join('');
+
+      card.innerHTML = `
+        <div class="options-card-header">
+          <span>${fileIcon(f.name)}</span>
+          <span class="file-name">${escHtml(f.name)}</span>
+          <span class="badge badge-indigo" style="margin-left:auto;">${f.pageCount ? f.pageCount + ' pages' : formatBytes(f.size)}</span>
+        </div>
+        <div class="options-card-body">
+          ${f.thumbnailUrl ? `<div style="text-align:center;"><img src="${escHtml(f.thumbnailUrl)}" alt="Preview" style="max-height:110px;border-radius:6px;border:1px solid var(--grey-200);" /></div>` : ''}
+
+          <div class="row-2">
+            <div class="form-group">
+              <label class="label">Paper Size</label>
+              <select class="select" id="size_${i}" data-opt="size" data-idx="${i}">
+                ${sizeOptions}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="label">Paper Type</label>
+              <select class="select" id="paper_${i}" data-opt="paper" data-idx="${i}">
+                ${paperOptions}
+              </select>
+            </div>
+          </div>
+
+          <div class="row-3">
+            <div class="form-group">
+              <label class="label">Colour</label>
+              <div class="radio-group" style="flex-direction:column;gap:4px;">
+                <label class="radio-label"><input type="radio" name="colour_${i}" value="bw" checked /> B&amp;W</label>
+                <label class="radio-label"><input type="radio" name="colour_${i}" value="color" /> Colour</label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="label">Sides</label>
+              <div class="radio-group" style="flex-direction:column;gap:4px;">
+                <label class="radio-label"><input type="radio" name="sides_${i}" value="single" checked /> Single</label>
+                <label class="radio-label"><input type="radio" name="sides_${i}" value="double" /> Double</label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="label">Copies</label>
+              <input class="input" type="number" id="copies_${i}" value="1" min="1" max="999" data-opt="copies" data-idx="${i}" style="text-align:center;" />
+            </div>
+          </div>
+
+          <div class="row-2">
+            <div class="form-group">
+              <label class="label">Pages per sheet</label>
+              <div class="radio-group">
+                <label class="radio-label"><input type="radio" name="pps_${i}" value="1" checked /> 1</label>
+                <label class="radio-label"><input type="radio" name="pps_${i}" value="2" /> 2</label>
+                <label class="radio-label"><input type="radio" name="pps_${i}" value="4" /> 4</label>
+                <label class="radio-label"><input type="radio" name="pps_${i}" value="6" /> 6</label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="label">Page range (optional)</label>
+              <input class="input" type="text" id="range_${i}" placeholder="All (or e.g. 1-5,8)" data-idx="${i}" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="label">Binding</label>
+            <div class="radio-group">${bindingRadios}</div>
+          </div>
+
+          <div class="form-group">
+            <label class="label">Detected Page Count</label>
+            <input class="input" type="number" id="pages_${i}" value="${f.pageCount || 1}" min="1" max="9999" data-idx="${i}" />
+          </div>
+
+        </div>
+      `;
+      container.appendChild(card);
+
+      // Attach listeners for price recalc
+      card.querySelectorAll('select, input[type="number"], input[type="radio"]').forEach(el => {
+        el.addEventListener('change', schedulePriceUpdate);
+        el.addEventListener('input',  schedulePriceUpdate);
+      });
+    });
+  }
+
+  /* ═══════════════════════════════════════
+     PRICE PREVIEW
+  ════════════════════════════════════════ */
+  function schedulePriceUpdate() {
+    clearTimeout(priceDebounceTimer);
+    priceDebounceTimer = setTimeout(fetchPricePreview, 400);
+  }
+
+  function collectOptionsPayload() {
+    return uploadedFiles.map((f, i) => ({
+      job_file_id:       f.jobFileId || null,
+      paper_size:        document.getElementById(`size_${i}`)?.value || 'A4',
+      paper_option_id:   parseInt(document.getElementById(`paper_${i}`)?.value) || null,
+      color_mode:        document.querySelector(`input[name="colour_${i}"]:checked`)?.value || 'bw',
+      sides:             document.querySelector(`input[name="sides_${i}"]:checked`)?.value || 'single',
+      copies:            parseInt(document.getElementById(`copies_${i}`)?.value) || 1,
+      pages_per_sheet:   parseInt(document.querySelector(`input[name="pps_${i}"]:checked`)?.value) || 1,
+      page_range:        (document.getElementById(`range_${i}`)?.value || '').trim() || null,
+      binding_option_id: (()=>{ const v = document.querySelector(`input[name="binding_${i}"]:checked`)?.value; return (v && v!=='null') ? parseInt(v) : null; })(),
+      page_count:        parseInt(document.getElementById(`pages_${i}`)?.value) || f.pageCount || 1
+    }));
+  }
+
+  async function fetchPricePreview() {
+    const panel = document.getElementById('price-content');
+    panel.innerHTML = '<div class="price-loading"><span class="spinner"></span> Calculating…</div>';
+
+    try {
+      const payload = {
+        files: collectOptionsPayload()
+      };
+
+      const res = await fetch(`/s/${C.shop_slug}/price-preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Price fetch failed');
+      }
+      const data = await res.json();
+      renderPriceBreakdown(data);
+    } catch(e) {
+      panel.innerHTML = `
+        <div class="price-row"><span>Subtotal</span><span>₹—</span></div>
+        <div class="price-row total"><span>Total</span><span>₹—</span></div>
+        <div style="font-size:11px;color:var(--red);margin-top:6px;">${escHtml(e.message || 'Could not fetch live price.')}</div>
+      `;
+    }
+  }
+
+  function renderPriceBreakdown(data) {
+    const panel = document.getElementById('price-content');
+    const rows = (data.breakdown || []).map(r => {
+      const desc = `${r.filename || 'File'} (${r.effective_pages}p × ${r.copies}c @ ₹${Number(r.price_per_page).toFixed(2)}${r.binding_price > 0 ? ` + ₹${Number(r.binding_price).toFixed(2)} binding` : ''})`;
+      const amt = r.subtotal ?? r.amount ?? 0;
+      return `<div class="price-row"><span>${escHtml(desc)}</span><span>₹${Number(amt).toFixed(2)}</span></div>`;
+    }).join('');
+    const total = data.total_price ?? data.total ?? 0;
+    const minOrderNote = (C.min_order && Number(C.min_order) > 0)
+      ? `<div style="font-size:11px;color:var(--grey-400);margin-top:6px;">Minimum order charge: ₹${Number(C.min_order).toFixed(2)}</div>`
+      : '';
+    panel.innerHTML = `
+      ${rows}
+      <div class="price-row total">
+        <span>Total</span>
+        <span>₹${Number(total).toFixed(2)}</span>
+      </div>
+      ${minOrderNote}
+    `;
+  }
+
+  /* ═══════════════════════════════════════
+     SUBMIT ORDER
+  ════════════════════════════════════════ */
+  async function submitOrder() {
+    // Validate
+    const name  = document.getElementById('cust-name').value.trim();
+    const phone = document.getElementById('cust-phone').value.trim();
+
+    document.getElementById('cust-name').classList.toggle('error', !name);
+    const phoneOk = /^\d{10}$/.test(phone);
+    document.getElementById('cust-phone').classList.toggle('error', !phoneOk);
+
+    if (!name || !phoneOk) {
+      document.getElementById('submit-error').innerHTML =
+        '<div class="alert alert-error">⚠️ Please enter a valid name and 10-digit phone number.</div>';
+      return;
+    }
+    document.getElementById('submit-error').innerHTML = '';
+
+    const spinner = document.getElementById('submit-spinner');
+    const btn     = document.getElementById('btn-submit');
+    spinner.style.display = 'inline-block';
+    btn.disabled = true;
+
+    try {
+      const payMethod = document.querySelector('input[name="payment"]:checked')?.value || 'counter';
+      const payload = {
+        customer_name:  name,
+        customer_phone: phone,
+        notes:          document.getElementById('cust-notes').value.trim(),
+        payment_method: payMethod,
+        files: collectOptionsPayload()
+      };
+
+      const res = await fetch(`/s/${C.shop_slug}/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || err.message || 'Order submission failed');
+      }
+
+      const data = await res.json();
+
+      // If UPI selected, initiate payment order
+      if (payMethod === 'upi' && data.job_id) {
+        const ordRes = await fetch('/api/payments/create-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: data.job_id, shop_slug: C.shop_slug })
+        });
+        if (ordRes.ok) {
+          const ord = await ordRes.json();
+          if (ord.demo_mode) {
+            // Confirm demo UPI payment immediately after user confirmation
+            const confirmed = confirm(`Demo UPI Payment: ₹${(ord.amount/100).toFixed(2)}\nClick OK to simulate successful UPI payment.`);
+            if (confirmed) {
+              const verRes = await fetch('/api/payments/verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  razorpay_order_id: ord.order_id,
+                  razorpay_payment_id: 'pay_DEMO_' + data.job_id,
+                  razorpay_signature: 'demo',
+                  job_id: data.job_id
+                })
+              });
+              if (verRes.ok) {
+                data.status = 'queued';
+              }
+            }
+          }
+        }
+      }
+
+      currentJobToken = data.token || data.job_token;
+      saveConsumerOrder(currentJobToken, phone);
+      showConfirmation(data);
+
+    } catch(e) {
+      document.getElementById('submit-error').innerHTML =
+        `<div class="alert alert-error">❌ ${escHtml(e.message)}</div>`;
+    } finally {
+      spinner.style.display = 'none';
+      btn.disabled = false;
+    }
+  }
+
+  /* ═══════════════════════════════════════
+     CONFIRMATION & STATUS POLLING
+  ════════════════════════════════════════ */
+  function showConfirmation(data) {
+    showSection('confirmation-section');
+    const token = data.token || data.job_token || '——';
+    document.getElementById('confirm-token').textContent = token;
+
+    const phone = document.getElementById('cust-phone').value.trim();
+    document.getElementById('confirm-phone-msg').textContent =
+      `📱 You'll receive a notification on ${phone} when your prints are ready.`;
+
+    updateStatusSteps(data.status || 'queued');
+
+    // Start polling
+    if (statusPollInterval) clearInterval(statusPollInterval);
+    if (!token || token === '——') return;
+
+    statusPollInterval = setInterval(() => pollStatus(token), 5000);
+  }
+
+  async function pollStatus(token) {
+    try {
+      const res = await fetch(`/s/${C.shop_slug}/jobs/${token}/status`);
+      if (!res.ok) return;
+      const data = await res.json();
+      updateStatusSteps(data.status || 'queued');
+      if (['collected','cancelled','failed'].includes(data.status)) {
+        clearInterval(statusPollInterval);
+      }
+    } catch(e) { /* silent */ }
+  }
+
+  const STATUS_ORDER = ['uploaded','queued','printing','ready','collected'];
+
+  function updateStatusSteps(status) {
+    const stepIds = ['step-uploaded','step-queued','step-printing','step-ready','step-collected'];
+    const statusIdx = STATUS_ORDER.indexOf(status);
+
+    stepIds.forEach((id, i) => {
+      const el = document.getElementById(id);
+      el.classList.remove('done','active');
+      if (i < statusIdx)      el.classList.add('done');
+      else if (i === statusIdx) el.classList.add('active');
+    });
+
+    const msgs = {
+      uploaded:  'Your files have been uploaded successfully.',
+      queued:    '📋 Your order is in the queue.',
+      printing:  '🖨 Currently being printed…',
+      ready:     '✅ Ready for collection! Head to the shop.',
+      collected: '🎉 Order collected. Thank you!',
+      cancelled: '❌ This order was cancelled.',
+      failed:    '⚠️ An error occurred. Please contact the shop.'
+    };
+    document.getElementById('status-message').textContent = msgs[status] || '';
+  }
+
+  /* ═══════════════════════════════════════
+     ESCAPE HTML
+  ════════════════════════════════════════ */
+  function escHtml(str) {
+    return String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  /* ═══════════════════════════════════════
+     EVENT WIRING
+  ════════════════════════════════════════ */
+  // Drag & drop
+  const zone = document.getElementById('upload-zone');
+  zone.addEventListener('dragover',  e => { e.preventDefault(); zone.classList.add('drag-over'); });
+  zone.addEventListener('dragleave', ()=> zone.classList.remove('drag-over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault();
+    zone.classList.remove('drag-over');
+    if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+  });
+
+  // File input
+  document.getElementById('file-input').addEventListener('change', e => {
+    if (e.target.files.length) addFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // Add more button
+  document.getElementById('btn-add-more').addEventListener('click', () => {
+    document.getElementById('file-input').click();
+  });
+
+  // Proceed to options
+  document.getElementById('btn-proceed').addEventListener('click', () => {
+    showSection('options-section');
+    buildOptionsCards();
+    schedulePriceUpdate();
+  });
+
+  // Back button
+  document.getElementById('btn-back').addEventListener('click', () => {
+    showSection('upload-section');
+  });
+
+  // Submit
+  document.getElementById('btn-submit').addEventListener('click', submitOrder);
+
+  // New order
+  document.getElementById('btn-new-order').addEventListener('click', () => {
+    if (statusPollInterval) clearInterval(statusPollInterval);
+    uploadedFiles = [];
+    currentJobToken = null;
+    document.getElementById('file-list').innerHTML = '';
+    document.getElementById('upload-action').style.display = 'none';
+    document.getElementById('upload-global-error').innerHTML = '';
+    document.getElementById('cust-name').value  = '';
+    document.getElementById('cust-phone').value = '';
+    document.getElementById('cust-notes').value = '';
+    showSection('upload-section');
+  });
+
+  // Consumer My Orders dashboard
+  async function loadMyOrders() {
+    const listEl = document.getElementById('my-orders-list');
+    const saved = getSavedOrders();
+    if (!saved.length) {
+      listEl.innerHTML = '<div style="text-align:center;color:var(--grey-400);padding:24px;">No orders saved on this device yet. Place an order or enter your Token + Phone above.</div>';
+      return;
+    }
+    try {
+      const res = await fetch(`/s/${C.shop_slug}/my-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orders: saved })
+      });
+      if (!res.ok) throw new Error('Could not load orders');
+      const data = await res.json();
+      const orders = data.orders || [];
+      if (!orders.length) {
+        listEl.innerHTML = '<div style="text-align:center;color:var(--grey-400);padding:24px;">No matching active orders found for this shop.</div>';
+        return;
+      }
+      listEl.innerHTML = orders.map(o => `
+        <div class="options-card" style="margin-bottom:10px;">
+          <div class="options-card-header">
+            <strong style="color:var(--indigo);font-size:15px;">Token: ${escHtml(o.token)}</strong>
+            <span class="badge badge-indigo" style="margin-left:auto;">${escHtml(o.status)}</span>
+          </div>
+          <div style="padding:12px 16px;font-size:13px;display:grid;gap:4px;">
+            <div>Customer: <b>${escHtml(o.customer_name)}</b> • Files: <b>${o.files_count}</b> • Pages: <b>${o.total_pages}</b></div>
+            <div>Total: <b>₹${Number(o.total_price || 0).toFixed(2)}</b> • Payment: <b style="text-transform:capitalize;">${escHtml(o.payment_method)} (${escHtml(o.payment_status)})</b></div>
+            ${['queued','printing'].includes(o.status)
+              ? `<div style="color:var(--indigo-dark);">Queue ahead: <b>${o.queue_position}</b> • Est. wait: <b>~${o.estimated_minutes} min</b></div>`
+              : ''}
+            ${o.status === 'ready' ? '<div style="color:var(--green);font-weight:700;">✅ Ready for pickup at counter!</div>' : ''}
+          </div>
+        </div>
+      `).join('');
+    } catch(e) {
+      listEl.innerHTML = `<div class="alert alert-error">${escHtml(e.message)}</div>`;
+    }
+  }
+
+  document.getElementById('nav-new-order').addEventListener('click', () => {
+    showSection('upload-section');
+  });
+
+  document.getElementById('nav-my-orders').addEventListener('click', () => {
+    showSection('myorders-section');
+    loadMyOrders();
+    if (myOrdersPollInterval) clearInterval(myOrdersPollInterval);
+    myOrdersPollInterval = setInterval(loadMyOrders, 5000);
+  });
+
+  document.getElementById('btn-track-lookup').addEventListener('click', async () => {
+    const token = document.getElementById('track-token').value.trim().toUpperCase();
+    const phone = document.getElementById('track-phone').value.trim().replace(/\D/g, '');
+    const errEl = document.getElementById('track-error');
+    errEl.innerHTML = '';
+    if (!token || phone.length < 4) {
+      errEl.innerHTML = '<div class="alert alert-error">Enter both your Order Token and Phone number.</div>';
+      return;
+    }
+    try {
+      const res = await fetch(`/s/${C.shop_slug}/my-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orders: [{ token, phone }] })
+      });
+      const d = await res.json();
+      if (!d.orders || !d.orders.length) {
+        errEl.innerHTML = '<div class="alert alert-error">No order matched that Token + Phone at this shop.</div>';
+        return;
+      }
+      saveConsumerOrder(d.orders[0].token, phone);
+      document.getElementById('track-token').value = '';
+      loadMyOrders();
+    } catch(e) {
+      errEl.innerHTML = `<div class="alert alert-error">${escHtml(e.message)}</div>`;
+    }
+  });
+
+  /* ── BOOT ── */
+  boot();
+
+})();
+</script>
+</body>
+</html>

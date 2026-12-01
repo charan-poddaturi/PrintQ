@@ -1,0 +1,11 @@
+# Replace {$DOMAIN} with your domain (e.g. printq.yourdomain.com)
+# Caddy automatically provisions Let's Encrypt HTTPS certificates.
+{$DOMAIN:localhost} {
+    request_body {
+        max_size 600MB
+    }
+    reverse_proxy api:8000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+}

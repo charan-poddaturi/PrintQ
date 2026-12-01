@@ -1,0 +1,182 @@
+from datetime import datetime
+from sqlalchemy import (
+    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index
+)
+from app.database import Base
+
+
+class Shop(Base):
+    __tablename__ = "shops"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    slug = Column(String, unique=True, index=True, nullable=False)
+    logo_url = Column(String, nullable=True)
+    is_active = Column(Boolean, default=True)
+    api_key = Column(String, unique=True, index=True, nullable=False)
+    owner_email = Column(String, nullable=False)
+    commission_pct = Column(Float, default=5.0)
+    min_order = Column(Float, default=0.0)
+    plan = Column(String, default="trial")
+    plan_expiry = Column(DateTime, nullable=True)
+    open = Column(Boolean, default=True)
+    accepted_file_types = Column(String, default="pdf,docx,pptx,xlsx,jpg,jpeg,png,zip")
+    max_file_size_mb = Column(Integer, default=500)
+    max_job_size_mb = Column(Integer, default=1024)
+    max_files_per_job = Column(Integer, default=20)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    # Razorpay Route linked account for split payments
+    razorpay_account_id = Column(String, nullable=True)
+    auto_print = Column(Boolean, default=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True)
+    email = Column(String, unique=True, nullable=False)
+    hashed_password = Column(String, nullable=False)
+    role = Column(String, default="staff")
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PaperOption(Base):
+    __tablename__ = "paper_options"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    gsm = Column(Integer, nullable=True)
+    is_glossy = Column(Boolean, default=False)
+    is_active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=0)
+
+
+class BindingOption(Base):
+    __tablename__ = "binding_options"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    price = Column(Float, default=0.0)
+    is_active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=0)
+
+
+class PricingRule(Base):
+    __tablename__ = "pricing_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    color_mode = Column(String, nullable=False)
+    sides = Column(String, nullable=False)
+    paper_size = Column(String, nullable=False)
+    paper_option_id = Column(Integer, ForeignKey("paper_options.id"), nullable=True)
+    price_per_page = Column(Float, nullable=False)
+    is_active = Column(Boolean, default=True)
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+    __table_args__ = (
+        Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    token = Column(String, index=True, nullable=False)
+    customer_name = Column(String, nullable=False)
+    customer_phone = Column(String, nullable=False)
+    status = Column(String, default="uploaded")
+    total_pages = Column(Integer, default=0)
+    total_price = Column(Float, default=0.0)
+    commission_amount = Column(Float, default=0.0)
+    payment_method = Column(String, nullable=True)
+    payment_status = Column(String, default="unpaid")
+    razorpay_order_id = Column(String, nullable=True)
+    razorpay_payment_id = Column(String, nullable=True)
+    notes = Column(String, nullable=True)
+    print_attempt = Column(Integer, default=1)
+    manual_print_approved = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class JobFile(Base):
+    __tablename__ = "job_files"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    original_filename = Column(String, nullable=False)
+    stored_path = Column(String, nullable=False)
+    pdf_path = Column(String, nullable=True)
+    page_count = Column(Integer, default=0)
+    color_mode = Column(String, default="bw")
+    sides = Column(String, default="single")
+    paper_size = Column(String, default="A4")
+    paper_option_id = Column(Integer, ForeignKey("paper_options.id"), nullable=True)
+    pages_per_sheet = Column(Integer, default=1)
+    page_range = Column(String, nullable=True)
+    copies = Column(Integer, default=1)
+    orientation = Column(String, default="auto")
+    binding_option_id = Column(Integer, ForeignKey("binding_options.id"), nullable=True)
+    cover = Column(Boolean, default=False)
+    notes = Column(String, nullable=True)
+    price = Column(Float, default=0.0)
+    upload_status = Column(String, default="pending")
+    error_message = Column(String, nullable=True)
+    thumbnail_path = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AgentHeartbeat(Base):
+    __tablename__ = "agent_heartbeats"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), unique=True, nullable=False)
+    last_seen = Column(DateTime, nullable=False)
+    version = Column(String, nullable=True)
+    printer_names = Column(String, nullable=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True)
+    action = Column(String, nullable=False)
+    detail = Column(Text, nullable=True)
+    ip = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class CommissionLedger(Base):
+    __tablename__ = "commission_ledger"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    gross_amount = Column(Float, nullable=False)
+    commission_pct = Column(Float, nullable=False)
+    commission_amount = Column(Float, nullable=False)
+    payment_method = Column(String, nullable=False)
+    status = Column(String, default="pending")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Settlement(Base):
+    __tablename__ = "settlements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False)
+    period_start = Column(DateTime, nullable=False)
+    period_end = Column(DateTime, nullable=False)
+    total_commission = Column(Float, nullable=False)
+    status = Column(String, default="pending")
+    paid_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

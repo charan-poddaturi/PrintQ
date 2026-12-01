@@ -1,0 +1,30 @@
+# Render Free Blueprint ($0/month)
+# Note: Render Free web services use ephemeral local disk (files clear on redeploy/sleep),
+# which is fine for temporary 24h print jobs. Connect a free Neon/Supabase PostgreSQL
+# DATABASE_URL in Render env vars (or Render's free PostgreSQL below).
+services:
+  - type: web
+    name: printq
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /health
+    dockerCommand: sh -c "python seed.py && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: printq-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: PLATFORM_COMMISSION_PCT
+        value: "5.0"
+      - key: AUTO_DELETE_HOURS
+        value: "24"
+      - key: UPLOAD_DIR
+        value: "/tmp/printq_uploads"
+
+databases:
+  - name: printq-db
+    plan: free

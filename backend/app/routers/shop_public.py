@@ -1,0 +1,839 @@
+import secrets
+import json
+import math
+import os
+import pathlib
+from datetime import datetime, date
+
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import (
+    Shop, Job, JobFile, PricingRule, BindingOption, PaperOption,
+    CommissionLedger, AuditLog
+)
+from app.schemas import (
+    ShopPublicOut, ShopConfigOut, PaperOptionOut, BindingOptionOut,
+    JobCreate, PriceCalcRequest, PriceCalcResponse, PriceLineItem, JobStatusOut
+)
+from app.auth import sign_file_token, verify_file_token
+from app.pricing import calculate_job_price, parse_page_range
+from app.tasks import process_job_file
+from app.config import settings
+from app import file_handler
+
+router = APIRouter(prefix="/s/{shop_slug}", tags=["public"])
+
+PAPER_SIZES = ["A4", "A3", "A5", "Legal"]
+
+
+# ---------------------------------------------------------------------------
+# Helper
+# ---------------------------------------------------------------------------
+
+def get_shop_or_404(shop_slug: str, db: Session) -> Shop:
+    shop = db.query(Shop).filter(
+        Shop.slug == shop_slug,
+        Shop.is_active == True,
+    ).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    return shop
+
+
+def _build_shop_config(shop: Shop, db: Session) -> dict:
+    paper_options = (
+        db.query(PaperOption)
+        .filter(PaperOption.shop_id == shop.id, PaperOption.is_active == True)
+        .order_by(PaperOption.sort_order)
+        .all()
+    )
+    binding_options_orm = (
+        db.query(BindingOption)
+        .filter(BindingOption.shop_id == shop.id, BindingOption.is_active == True)
+        .order_by(BindingOption.sort_order)
+        .all()
+    )
+
+    # None option always first
+    binding_options = [BindingOptionOut(id=None, name="None", price=0.0)]
+    for bo in binding_options_orm:
+        binding_options.append(BindingOptionOut.model_validate(bo))
+
+    accepted_types = [
+        f".{t.strip()}" for t in shop.accepted_file_types.split(",") if t.strip()
+    ]
+
+    return ShopConfigOut(
+        name=shop.name,
+        logo_url=shop.logo_url,
+        accepted_file_types=shop.accepted_file_types,
+        max_file_size_mb=shop.max_file_size_mb,
+        max_job_size_mb=shop.max_job_size_mb,
+        max_files_per_job=shop.max_files_per_job,
+        min_order=shop.min_order or 0.0,
+        open=shop.open,
+        shop_slug=shop.slug,
+        paper_sizes=PAPER_SIZES,
+        paper_options=[PaperOptionOut.model_validate(p) for p in paper_options],
+        binding_options=binding_options,
+    )
+
+
+def _shop_config_json(shop: Shop, db: Session) -> dict:
+    cfg = _build_shop_config(shop, db)
+    return cfg.model_dump()
+
+
+# ---------------------------------------------------------------------------
+# GET "" / "/"
+# ---------------------------------------------------------------------------
+
+@router.get("", include_in_schema=False)
+@router.get("/", include_in_schema=False)
+async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_db)):
+    shop = get_shop_or_404(shop_slug, db)
+    accept = request.headers.get("accept", "")
+
+    if "text/html" in accept:
+        frontend_dir = pathlib.Path(__file__).parent.parent.parent.parent / "frontend"
+        index_path = frontend_dir / "index.html"
+        if index_path.exists():
+            html = index_path.read_text(encoding="utf-8")
+            config_json = json.dumps(_shop_config_json(shop, db))
+            script_tag = f"<script>window.SHOP_CONFIG={config_json};</script>"
+            html = html.replace("</body>", f"{script_tag}\n</body>")
+            return HTMLResponse(content=html)
+
+    return JSONResponse(content=_shop_config_json(shop, db))
+
+
+# ---------------------------------------------------------------------------
+# GET "/config"
+# ---------------------------------------------------------------------------
+
+@router.get("/config")
+async def shop_config(shop_slug: str, db: Session = Depends(get_db)):
+    shop = get_shop_or_404(shop_slug, db)
+    return _shop_config_json(shop, db)
+
+
+# ---------------------------------------------------------------------------
+# POST "/upload-file"
+# ---------------------------------------------------------------------------
+
+def _require_open_shop(shop: Shop) -> None:
+    if not shop.open:
+        raise HTTPException(
+            status_code=403,
+            detail="Shop is currently closed and not accepting orders",
+        )
+
+
+def _validate_upload_ext_and_size(shop: Shop, filename: str, size_bytes: int | None = None) -> None:
+    ext = pathlib.Path(filename).suffix.lower()
+    accepted_exts = {f".{t.strip().lower()}" for t in shop.accepted_file_types.split(",") if t.strip()}
+    if ext not in accepted_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '{ext}' not accepted. Accepted: {shop.accepted_file_types}",
+        )
+    if size_bytes is not None:
+        max_bytes = shop.max_file_size_mb * 1024 * 1024
+        if size_bytes > max_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+            )
+
+
+def _finalize_uploaded_file(
+    db: Session,
+    shop: Shop,
+    job: Job,
+    filename: str,
+    stored_path: str,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    job_file = JobFile(
+        job_id=job.id,
+        original_filename=filename,
+        stored_path=stored_path,
+        upload_status="pending",
+    )
+    db.add(job_file)
+    db.commit()
+    db.refresh(job_file)
+    background_tasks.add_task(process_job_file, job_file.id)
+    return {
+        "job_file_id": job_file.id,
+        "original_filename": filename,
+        "upload_status": "processing",
+    }
+
+
+@router.post("/upload-file")
+async def upload_file(
+    shop_slug: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    from fastapi import UploadFile
+    shop = get_shop_or_404(shop_slug, db)
+    _require_open_shop(shop)
+
+    form = await request.form()
+    upload: UploadFile = form.get("file")
+    if not upload:
+        raise HTTPException(status_code=422, detail="No file field in form data")
+
+    filename = pathlib.Path(upload.filename or "upload").name
+    _validate_upload_ext_and_size(shop, filename)
+
+    token = _generate_token(shop.id, db)
+    job = Job(
+        shop_id=shop.id,
+        token=token,
+        customer_name="__upload__",
+        customer_phone="",
+        status="uploaded",
+    )
+    db.add(job)
+    db.flush()
+
+    rel_dir = os.path.join(f"shop_{shop.id}", f"job_{job.id}")
+    abs_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_dir)
+    os.makedirs(abs_dir, exist_ok=True)
+    abs_path = os.path.join(abs_dir, filename)
+
+    max_bytes = shop.max_file_size_mb * 1024 * 1024
+    total_bytes = 0
+    with open(abs_path, "wb") as out:
+        while chunk := await upload.read(1024 * 1024):
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                out.close()
+                os.remove(abs_path)
+                db.rollback()
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+                )
+            out.write(chunk)
+
+    stored_path = os.path.join(rel_dir, filename)
+    return _finalize_uploaded_file(db, shop, job, filename, stored_path, background_tasks)
+
+
+# ---------------------------------------------------------------------------
+# Resumable Chunked Upload (/upload-chunk/init, PUT /{id}/{idx}, POST /{id}/complete)
+# ---------------------------------------------------------------------------
+
+CHUNK_SIZE_BYTES = 2 * 1024 * 1024  # 2 MB chunks
+
+
+@router.post("/upload-chunk/init")
+async def chunk_upload_init(
+    shop_slug: str,
+    body: dict,
+    db: Session = Depends(get_db),
+):
+    shop = get_shop_or_404(shop_slug, db)
+    _require_open_shop(shop)
+
+    filename = pathlib.Path(body.get("filename") or "upload").name
+    total_size = int(body.get("total_size") or 0)
+    _validate_upload_ext_and_size(shop, filename, total_size)
+
+    upload_id = secrets.token_hex(16)
+    chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
+    os.makedirs(chunk_dir, exist_ok=True)
+    meta = {
+        "shop_id": shop.id,
+        "filename": filename,
+        "total_size": total_size,
+        "max_bytes": shop.max_file_size_mb * 1024 * 1024,
+    }
+    with open(os.path.join(chunk_dir, "meta.json"), "w", encoding="utf-8") as mf:
+        json.dump(meta, mf)
+
+    return {"upload_id": upload_id, "chunk_size": CHUNK_SIZE_BYTES}
+
+
+@router.put("/upload-chunk/{upload_id}/{chunk_index}")
+async def chunk_upload_part(
+    shop_slug: str,
+    upload_id: str,
+    chunk_index: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    shop = get_shop_or_404(shop_slug, db)
+    if not upload_id.isalnum() or chunk_index < 0:
+        raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index")
+
+    chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
+    meta_path = os.path.join(chunk_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    with open(meta_path, "r", encoding="utf-8") as mf:
+        meta = json.load(mf)
+    if meta.get("shop_id") != shop.id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    part_path = os.path.join(chunk_dir, f"part_{chunk_index:06d}")
+    data = await request.body()
+    if len(data) > CHUNK_SIZE_BYTES * 2:
+        raise HTTPException(status_code=400, detail="Chunk too large")
+
+    with open(part_path, "wb") as pf:
+        pf.write(data)
+    return {"ok": True, "chunk_index": chunk_index, "bytes": len(data)}
+
+
+@router.post("/upload-chunk/{upload_id}/complete")
+async def chunk_upload_complete(
+    shop_slug: str,
+    upload_id: str,
+    body: dict,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    import shutil
+    shop = get_shop_or_404(shop_slug, db)
+    if not upload_id.isalnum():
+        raise HTTPException(status_code=400, detail="Invalid upload_id")
+
+    chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
+    meta_path = os.path.join(chunk_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Upload session not found")
+
+    with open(meta_path, "r", encoding="utf-8") as mf:
+        meta = json.load(mf)
+    if meta.get("shop_id") != shop.id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    total_chunks = int(body.get("total_chunks") or 0)
+    filename = meta["filename"]
+    max_bytes = meta["max_bytes"]
+
+    token = _generate_token(shop.id, db)
+    job = Job(
+        shop_id=shop.id,
+        token=token,
+        customer_name="__upload__",
+        customer_phone="",
+        status="uploaded",
+    )
+    db.add(job)
+    db.flush()
+
+    rel_dir = os.path.join(f"shop_{shop.id}", f"job_{job.id}")
+    abs_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_dir)
+    os.makedirs(abs_dir, exist_ok=True)
+    abs_path = os.path.join(abs_dir, filename)
+
+    assembled_bytes = 0
+    try:
+        with open(abs_path, "wb") as out:
+            for idx in range(total_chunks):
+                part_path = os.path.join(chunk_dir, f"part_{idx:06d}")
+                if not os.path.exists(part_path):
+                    raise HTTPException(status_code=400, detail=f"Missing chunk {idx}")
+                with open(part_path, "rb") as pf:
+                    while buf := pf.read(1024 * 1024):
+                        assembled_bytes += len(buf)
+                        if assembled_bytes > max_bytes:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+                            )
+                        out.write(buf)
+    except Exception:
+        if os.path.exists(abs_path):
+            os.remove(abs_path)
+        db.rollback()
+        raise
+    finally:
+        shutil.rmtree(chunk_dir, ignore_errors=True)
+
+    stored_path = os.path.join(rel_dir, filename)
+    return _finalize_uploaded_file(db, shop, job, filename, stored_path, background_tasks)
+
+
+# ---------------------------------------------------------------------------
+# GET "/files/{job_file_id}" — poll conversion / page count
+# ---------------------------------------------------------------------------
+
+@router.get("/files/{job_file_id}")
+async def get_uploaded_file_status(
+    shop_slug: str,
+    job_file_id: int,
+    db: Session = Depends(get_db),
+):
+    shop = get_shop_or_404(shop_slug, db)
+    jf = (
+        db.query(JobFile)
+        .join(Job, JobFile.job_id == Job.id)
+        .filter(JobFile.id == job_file_id, Job.shop_id == shop.id)
+        .first()
+    )
+    if not jf:
+        raise HTTPException(status_code=404, detail="Uploaded file not found")
+
+    thumb_url = None
+    if jf.thumbnail_path:
+        sig, exp = sign_file_token(jf.id)
+        thumb_url = f"/s/{shop_slug}/files/{jf.id}/thumbnail?sig={sig}&exp={exp}"
+    return {
+        "job_file_id": jf.id,
+        "original_filename": jf.original_filename,
+        "upload_status": jf.upload_status,
+        "page_count": jf.page_count,
+        "error_message": jf.error_message,
+        "thumbnail_url": thumb_url,
+    }
+
+
+@router.get("/files/{job_file_id}/thumbnail")
+async def get_signed_thumbnail(
+    shop_slug: str,
+    job_file_id: int,
+    sig: str,
+    exp: int,
+    db: Session = Depends(get_db),
+):
+    if not verify_file_token(job_file_id, sig, exp):
+        raise HTTPException(status_code=403, detail="Invalid or expired thumbnail signature")
+    shop = get_shop_or_404(shop_slug, db)
+    jf = (
+        db.query(JobFile)
+        .join(Job, JobFile.job_id == Job.id)
+        .filter(JobFile.id == job_file_id, Job.shop_id == shop.id)
+        .first()
+    )
+    if not jf or not jf.thumbnail_path:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    abs_thumb = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.thumbnail_path)
+    if not os.path.exists(abs_thumb):
+        raise HTTPException(status_code=404, detail="Thumbnail file missing")
+    return FileResponse(abs_thumb, media_type="image/png")
+
+
+# ---------------------------------------------------------------------------
+# POST "/price-preview"
+# ---------------------------------------------------------------------------
+
+@router.post("/price-preview", response_model=PriceCalcResponse)
+async def price_preview(
+    shop_slug: str,
+    body: PriceCalcRequest,
+    db: Session = Depends(get_db),
+):
+    shop = get_shop_or_404(shop_slug, db)
+
+    pricing_rules_orm = (
+        db.query(PricingRule)
+        .filter(PricingRule.shop_id == shop.id, PricingRule.is_active == True)
+        .all()
+    )
+    pricing_rules = [
+        {
+            "color_mode": r.color_mode,
+            "sides": r.sides,
+            "paper_size": r.paper_size,
+            "price_per_page": r.price_per_page,
+        }
+        for r in pricing_rules_orm
+    ]
+
+    binding_prices: dict[int, float] = {}
+    binding_options_orm = (
+        db.query(BindingOption)
+        .filter(BindingOption.shop_id == shop.id)
+        .all()
+    )
+    for bo in binding_options_orm:
+        binding_prices[bo.id] = bo.price
+
+    files_data = []
+    for i, f in enumerate(body.files):
+        fname = f"file_{i + 1}"
+        detected_pages = 0
+        if f.job_file_id:
+            jf_rec = (
+                db.query(JobFile)
+                .join(Job, JobFile.job_id == Job.id)
+                .filter(JobFile.id == f.job_file_id, Job.shop_id == shop.id)
+                .first()
+            )
+            if jf_rec:
+                fname = jf_rec.original_filename
+                detected_pages = jf_rec.page_count or 0
+
+        page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        binding_price = 0.0
+        if f.binding_option_id and f.binding_option_id in binding_prices:
+            binding_price = binding_prices[f.binding_option_id]
+
+        files_data.append({
+            "filename": fname,
+            "page_count": page_count,
+            "color_mode": f.color_mode,
+            "sides": f.sides,
+            "paper_size": f.paper_size,
+            "copies": f.copies,
+            "pages_per_sheet": f.pages_per_sheet,
+            "page_range": f.page_range,
+            "binding_price": binding_price,
+        })
+
+    try:
+        total_price, breakdown = calculate_job_price(
+            files_data, pricing_rules, min_order=shop.min_order or 0.0
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    line_items = [PriceLineItem(**bd) for bd in breakdown]
+    return PriceCalcResponse(total_price=total_price, breakdown=line_items)
+
+
+# ---------------------------------------------------------------------------
+# Token generation helper
+# ---------------------------------------------------------------------------
+
+def _generate_token(shop_id: int, db: Session) -> str:
+    today = date.today()
+    day_of_year = today.timetuple().tm_yday
+    letter = chr(ord("A") + (day_of_year % 26))
+
+    start_of_day = datetime.combine(today, datetime.min.time())
+    end_of_day = datetime.combine(today, datetime.max.time())
+    count = (
+        db.query(Job)
+        .filter(
+            Job.shop_id == shop_id,
+            Job.created_at >= start_of_day,
+            Job.created_at <= end_of_day,
+        )
+        .count()
+    )
+    sequence = (count + 1) % 1000
+    return f"{letter}-{sequence:03d}"
+
+
+# ---------------------------------------------------------------------------
+# POST "/jobs"
+# ---------------------------------------------------------------------------
+
+@router.post("/jobs")
+async def create_job(
+    shop_slug: str,
+    body: JobCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    shop = get_shop_or_404(shop_slug, db)
+    _require_open_shop(shop)
+
+    if len(body.files) > shop.max_files_per_job:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many files. Max {shop.max_files_per_job} allowed.",
+        )
+
+    # Load pricing rules
+    pricing_rules_orm = (
+        db.query(PricingRule)
+        .filter(PricingRule.shop_id == shop.id, PricingRule.is_active == True)
+        .all()
+    )
+    pricing_rules = [
+        {
+            "color_mode": r.color_mode,
+            "sides": r.sides,
+            "paper_size": r.paper_size,
+            "price_per_page": r.price_per_page,
+        }
+        for r in pricing_rules_orm
+    ]
+
+    # Load binding prices
+    binding_prices: dict[int, float] = {}
+    for bo in db.query(BindingOption).filter(BindingOption.shop_id == shop.id).all():
+        binding_prices[bo.id] = bo.price
+
+    # Build files data for pricing and resolve uploaded JobFiles
+    files_data = []
+    resolved_jfs = []
+    placeholder_job_ids = set()
+    for i, f in enumerate(body.files):
+        jf_rec = None
+        fname = f"file_{i + 1}"
+        detected_pages = 0
+        if f.job_file_id:
+            jf_rec = (
+                db.query(JobFile)
+                .join(Job, JobFile.job_id == Job.id)
+                .filter(JobFile.id == f.job_file_id, Job.shop_id == shop.id)
+                .first()
+            )
+            if jf_rec:
+                fname = jf_rec.original_filename
+                detected_pages = jf_rec.page_count or 0
+                old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first()
+                if old_job and old_job.customer_name == "__upload__":
+                    placeholder_job_ids.add(old_job.id)
+        resolved_jfs.append(jf_rec)
+
+        page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        binding_price = 0.0
+        if f.binding_option_id and f.binding_option_id in binding_prices:
+            binding_price = binding_prices[f.binding_option_id]
+
+        files_data.append({
+            "filename": fname,
+            "page_count": page_count,
+            "color_mode": f.color_mode,
+            "sides": f.sides,
+            "paper_size": f.paper_size,
+            "copies": f.copies,
+            "pages_per_sheet": f.pages_per_sheet,
+            "page_range": f.page_range,
+            "binding_price": binding_price,
+        })
+
+    try:
+        total_price, breakdown = calculate_job_price(
+            files_data, pricing_rules, min_order=shop.min_order or 0.0
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    commission_amount = round(total_price * shop.commission_pct / 100, 2)
+    total_pages = sum(f.get("page_count", 0) for f in files_data)
+
+    # Determine status
+    if body.payment_method in ("counter", "cash"):
+        status_val = "queued"
+    else:
+        status_val = "awaiting_payment"
+
+    # Generate token
+    token = _generate_token(shop.id, db)
+
+    # Create Job
+    job = Job(
+        shop_id=shop.id,
+        token=token,
+        customer_name=body.customer_name,
+        customer_phone=body.customer_phone,
+        status=status_val,
+        total_pages=total_pages,
+        total_price=total_price,
+        commission_amount=commission_amount,
+        payment_method=body.payment_method,
+        payment_status="unpaid",
+        notes=body.notes,
+    )
+    db.add(job)
+    db.flush()
+
+    # Attach uploaded JobFiles or create JobFile rows
+    for idx, f_opt in enumerate(body.files):
+        jf_rec = resolved_jfs[idx]
+        file_price = breakdown[idx]["subtotal"] if idx < len(breakdown) else 0.0
+        eff_page_count = files_data[idx]["page_count"]
+        if jf_rec is not None:
+            jf_rec.job_id = job.id
+            jf_rec.color_mode = f_opt.color_mode
+            jf_rec.sides = f_opt.sides
+            jf_rec.paper_size = f_opt.paper_size
+            jf_rec.paper_option_id = f_opt.paper_option_id
+            jf_rec.pages_per_sheet = f_opt.pages_per_sheet
+            jf_rec.page_range = f_opt.page_range
+            jf_rec.copies = f_opt.copies
+            jf_rec.orientation = f_opt.orientation
+            jf_rec.binding_option_id = f_opt.binding_option_id
+            jf_rec.cover = f_opt.cover
+            jf_rec.notes = f_opt.notes
+            jf_rec.page_count = eff_page_count
+            jf_rec.price = file_price
+        else:
+            jf = JobFile(
+                job_id=job.id,
+                original_filename=f"file_{idx + 1}",
+                stored_path="",
+                color_mode=f_opt.color_mode,
+                sides=f_opt.sides,
+                paper_size=f_opt.paper_size,
+                paper_option_id=f_opt.paper_option_id,
+                pages_per_sheet=f_opt.pages_per_sheet,
+                page_range=f_opt.page_range,
+                copies=f_opt.copies,
+                orientation=f_opt.orientation,
+                binding_option_id=f_opt.binding_option_id,
+                cover=f_opt.cover,
+                notes=f_opt.notes,
+                page_count=eff_page_count,
+                price=file_price,
+                upload_status="ready",
+            )
+            db.add(jf)
+
+    # Remove empty placeholder upload jobs
+    for pjob_id in placeholder_job_ids:
+        remaining = db.query(JobFile).filter(JobFile.job_id == pjob_id).count()
+        if remaining == 0:
+            db.query(Job).filter(Job.id == pjob_id).delete()
+
+    # Create CommissionLedger entry
+    ledger = CommissionLedger(
+        shop_id=shop.id,
+        job_id=job.id,
+        gross_amount=total_price,
+        commission_pct=shop.commission_pct,
+        commission_amount=commission_amount,
+        payment_method=body.payment_method,
+        status="pending",
+    )
+    db.add(ledger)
+
+    # Create AuditLog entry
+    client_ip = request.client.host if request.client else None
+    audit = AuditLog(
+        shop_id=shop.id,
+        job_id=job.id,
+        action="job_created",
+        detail=json.dumps({
+            "token": token,
+            "customer_name": body.customer_name,
+            "total_price": total_price,
+        }),
+        ip=client_ip,
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(job)
+
+    # Queue position
+    queue_position = (
+        db.query(Job)
+        .filter(
+            Job.shop_id == shop.id,
+            Job.status.in_(["queued", "printing"]),
+            Job.created_at < job.created_at,
+        )
+        .count()
+    )
+
+    return {
+        "token": token,
+        "job_id": job.id,
+        "total_price": total_price,
+        "status": status_val,
+        "queue_position": queue_position,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/jobs/{token}/status"
+# ---------------------------------------------------------------------------
+
+@router.get("/jobs/{token}/status", response_model=JobStatusOut)
+async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
+    shop = get_shop_or_404(shop_slug, db)
+    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    queue_position = (
+        db.query(Job)
+        .filter(
+            Job.shop_id == shop.id,
+            Job.status.in_(["queued", "printing"]),
+            Job.created_at < job.created_at,
+        )
+        .count()
+    )
+    estimated_minutes = queue_position * 5
+
+    return JobStatusOut(
+        token=job.token,
+        status=job.status,
+        queue_position=queue_position,
+        estimated_minutes=estimated_minutes,
+        created_at=job.created_at,
+    )
+
+
+@router.post("/my-orders")
+async def get_consumer_orders(
+    shop_slug: str,
+    body: dict,
+    db: Session = Depends(get_db),
+):
+    """
+    Consumer-isolated order tracker.
+    Requires both token AND matching customer_phone per order so a consumer can only
+    track their own orders and cannot enumerate other customers' orders.
+    Body: { "orders": [ {"token": "A-001", "phone": "9876543210"} ] }
+    """
+    shop = get_shop_or_404(shop_slug, db)
+    items = body.get("orders") or []
+    results = []
+    seen = set()
+
+    for item in items[:25]:
+        token = str(item.get("token") or "").strip().upper()
+        phone = "".join(ch for ch in str(item.get("phone") or "") if ch.isdigit())[-10:]
+        if not token or len(phone) < 4 or token in seen:
+            continue
+        job = (
+            db.query(Job)
+            .filter(
+                Job.shop_id == shop.id,
+                Job.token == token,
+                Job.customer_name != "__upload__",
+            )
+            .first()
+        )
+        if not job:
+            continue
+        job_phone = "".join(ch for ch in (job.customer_phone or "") if ch.isdigit())[-10:]
+        # Match full 10-digit phone (or last-4 suffix if user entered 4 digits)
+        if not job_phone or (phone != job_phone and not job_phone.endswith(phone)):
+            continue
+        seen.add(token)
+
+        q_pos = (
+            db.query(Job)
+            .filter(
+                Job.shop_id == shop.id,
+                Job.status.in_(["queued", "printing"]),
+                Job.created_at < job.created_at,
+            )
+            .count()
+        )
+        files_count = db.query(JobFile).filter(JobFile.job_id == job.id).count()
+        results.append({
+            "token": job.token,
+            "customer_name": job.customer_name,
+            "status": job.status,
+            "total_pages": job.total_pages,
+            "total_price": job.total_price,
+            "payment_method": job.payment_method,
+            "payment_status": job.payment_status,
+            "files_count": files_count,
+            "queue_position": q_pos,
+            "estimated_minutes": q_pos * 5,
+            "created_at": job.created_at.isoformat() if job.created_at else None,
+        })
+
+    return {"orders": results}

@@ -1,0 +1,292 @@
+import secrets
+import string
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+from slugify import slugify
+
+from app.database import get_db
+from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule
+from app.auth import get_current_user, require_admin, hash_password, create_access_token
+from app.config import settings
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+# ---------------------------------------------------------------------------
+# POST "/shops" — create shop
+# ---------------------------------------------------------------------------
+
+@router.post("/shops")
+async def create_shop(
+    body: dict,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    name = body.get("name")
+    owner_email = body.get("owner_email")
+    slug = body.get("slug")
+    commission_pct = body.get("commission_pct")
+    plan = body.get("plan") or "trial"
+
+    if not name or not owner_email:
+        raise HTTPException(status_code=422, detail="name and owner_email are required")
+
+    if commission_pct is None:
+        commission_pct = settings.PLATFORM_COMMISSION_PCT
+    else:
+        commission_pct = float(commission_pct)
+        if commission_pct < 0 or commission_pct > 50:
+            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
+
+    if not slug:
+        slug = slugify(name)
+
+    # Ensure slug uniqueness
+    existing = db.query(Shop).filter(Shop.slug == slug).first()
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Slug '{slug}' already exists")
+
+    api_key = secrets.token_hex(32)
+
+    # Generate a temporary password for the owner
+    alphabet = string.ascii_letters + string.digits
+    temp_password = "".join(secrets.choice(alphabet) for _ in range(12))
+
+    shop = Shop(
+        name=name,
+        slug=slug,
+        owner_email=owner_email,
+        api_key=api_key,
+        commission_pct=commission_pct,
+        plan=plan,
+        is_active=True,
+    )
+    db.add(shop)
+    db.flush()  # get shop.id
+
+    owner_user = User(
+        shop_id=shop.id,
+        email=owner_email,
+        hashed_password=hash_password(temp_password),
+        role="owner",
+        is_active=True,
+    )
+    db.add(owner_user)
+
+    # Seed sensible default paper, binding, and pricing rules for new shop
+    for po in [
+        PaperOption(shop_id=shop.id, name="Normal 70gsm", gsm=70, is_glossy=False, sort_order=0),
+        PaperOption(shop_id=shop.id, name="Normal 80gsm", gsm=80, is_glossy=False, sort_order=1),
+        PaperOption(shop_id=shop.id, name="Glossy 130gsm", gsm=130, is_glossy=True, sort_order=2),
+    ]:
+        db.add(po)
+
+    for bo in [
+        BindingOption(shop_id=shop.id, name="Spiral", price=50.0, sort_order=0),
+        BindingOption(shop_id=shop.id, name="Stapling", price=10.0, sort_order=1),
+        BindingOption(shop_id=shop.id, name="Comb", price=40.0, sort_order=2),
+        BindingOption(shop_id=shop.id, name="Wiro", price=60.0, sort_order=3),
+    ]:
+        db.add(bo)
+
+    for cm, si, sz, pr in [
+        ("bw", "single", "A4", 1.50),
+        ("bw", "double", "A4", 2.50),
+        ("color", "single", "A4", 8.00),
+        ("color", "double", "A4", 15.00),
+        ("bw", "single", "A3", 3.00),
+        ("color", "single", "A3", 15.00),
+        ("bw", "single", "A5", 1.00),
+        ("color", "single", "A5", 5.00),
+        ("bw", "double", "A5", 1.80),
+        ("color", "double", "A5", 9.00),
+    ]:
+        db.add(PricingRule(shop_id=shop.id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
+
+    db.commit()
+    db.refresh(shop)
+
+    return {
+        "id": shop.id,
+        "name": shop.name,
+        "slug": shop.slug,
+        "owner_email": shop.owner_email,
+        "commission_pct": shop.commission_pct,
+        "plan": shop.plan,
+        "is_active": shop.is_active,
+        "api_key": api_key,
+        "temp_password": temp_password,
+        "created_at": shop.created_at.isoformat() if shop.created_at else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/shops" — list all shops
+# ---------------------------------------------------------------------------
+
+@router.get("/shops")
+async def list_shops(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
+    result = []
+    for shop in shops:
+        job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
+        result.append({
+            "id": shop.id,
+            "name": shop.name,
+            "slug": shop.slug,
+            "owner_email": shop.owner_email,
+            "is_active": shop.is_active,
+            "plan": shop.plan,
+            "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
+            "commission_pct": shop.commission_pct,
+            "job_count": job_count,
+            "created_at": shop.created_at.isoformat() if shop.created_at else None,
+        })
+    return result
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/shops/{shop_id}" — update shop
+# ---------------------------------------------------------------------------
+
+@router.patch("/shops/{shop_id}")
+async def update_shop(
+    shop_id: int,
+    body: dict,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    if "is_active" in body:
+        shop.is_active = bool(body["is_active"])
+    if "plan" in body:
+        shop.plan = body["plan"]
+    if "plan_expiry" in body:
+        raw = body["plan_expiry"]
+        if raw is None:
+            shop.plan_expiry = None
+        else:
+            try:
+                shop.plan_expiry = datetime.fromisoformat(str(raw))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid plan_expiry format")
+    if "commission_pct" in body:
+        pct = float(body["commission_pct"])
+        if pct < 0 or pct > 50:
+            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
+        shop.commission_pct = pct
+
+    db.commit()
+    db.refresh(shop)
+    return {
+        "id": shop.id,
+        "name": shop.name,
+        "slug": shop.slug,
+        "is_active": shop.is_active,
+        "plan": shop.plan,
+        "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
+        "commission_pct": shop.commission_pct,
+    }
+
+
+# ---------------------------------------------------------------------------
+# POST "/shops/{shop_id}/users" — add user to shop
+# ---------------------------------------------------------------------------
+
+@router.post("/shops/{shop_id}/users")
+async def add_user_to_shop(
+    shop_id: int,
+    body: dict,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    email = body.get("email")
+    password = body.get("password")
+    role = body.get("role", "staff")
+
+    if not email or not password:
+        raise HTTPException(status_code=422, detail="email and password are required")
+
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Email '{email}' already exists")
+
+    user = User(
+        shop_id=shop_id,
+        email=email,
+        hashed_password=hash_password(password),
+        role=role,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {
+        "id": user.id,
+        "email": user.email,
+        "role": user.role,
+        "shop_id": user.shop_id,
+        "is_active": user.is_active,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/commission" — aggregate commission data
+# ---------------------------------------------------------------------------
+
+@router.get("/commission")
+async def get_commission(
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    all_jobs = db.query(Job).all()
+    total_gmv = round(sum(j.total_price for j in all_jobs), 2)
+    total_commission = round(sum(j.commission_amount for j in all_jobs), 2)
+
+    shops = db.query(Shop).all()
+    per_shop = []
+    for shop in shops:
+        shop_jobs = [j for j in all_jobs if j.shop_id == shop.id]
+        gmv = round(sum(j.total_price for j in shop_jobs), 2)
+        commission = round(sum(j.commission_amount for j in shop_jobs), 2)
+
+        # Pending vs settled from CommissionLedger
+        ledger_entries = (
+            db.query(CommissionLedger)
+            .filter(CommissionLedger.shop_id == shop.id)
+            .all()
+        )
+        pending = round(
+            sum(e.commission_amount for e in ledger_entries if e.status == "pending"), 2
+        )
+        settled = round(
+            sum(e.commission_amount for e in ledger_entries if e.status == "settled"), 2
+        )
+
+        per_shop.append({
+            "shop_id": shop.id,
+            "shop_name": shop.name,
+            "gmv": gmv,
+            "commission": commission,
+            "pending": pending,
+            "settled": settled,
+        })
+
+    return {
+        "total_gmv": total_gmv,
+        "total_commission": total_commission,
+        "per_shop": per_shop,
+    }

@@ -1,0 +1,884 @@
+import json
+import os
+from datetime import datetime, timedelta, date
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.config import settings
+
+from app.database import get_db
+from app.models import (
+    Shop, Job, JobFile, User, AgentHeartbeat, AuditLog,
+    PricingRule, PaperOption, BindingOption,
+)
+from app.auth import verify_password, create_access_token, get_current_user
+from app.schemas import LoginRequest, TokenResponse
+
+router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+AGENT_ONLINE_SECONDS = 30
+
+
+# ---------------------------------------------------------------------------
+# POST "/auth/login"
+# ---------------------------------------------------------------------------
+
+@router.post("/auth/login", response_model=TokenResponse)
+async def login(body: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == body.email).first()
+    if not user or not verify_password(body.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="Account inactive")
+
+    shop_name = None
+    shop_slug = None
+    if user.shop_id:
+        shop = db.query(Shop).filter(Shop.id == user.shop_id).first()
+        if shop:
+            shop_name = shop.name
+            shop_slug = shop.slug
+
+    token = create_access_token(
+        {"sub": user.email, "role": user.role, "shop_id": user.shop_id}
+    )
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        shop_id=user.shop_id,
+        shop_name=shop_name,
+        shop_slug=shop_slug,
+        role=user.role,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Job serializer (dashboard view)
+# ---------------------------------------------------------------------------
+
+def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
+    if files_count is None:
+        files_count = db.query(JobFile).filter(JobFile.job_id == job.id).count()
+    return {
+        "id": job.id,
+        "token": job.token,
+        "customer_name": job.customer_name,
+        "customer_phone": job.customer_phone,
+        "status": job.status,
+        "total_pages": job.total_pages,
+        "total_price": job.total_price,
+        "payment_method": job.payment_method,
+        "payment_status": job.payment_status,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "files_count": files_count,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/queue"
+# ---------------------------------------------------------------------------
+
+@router.get("/queue")
+async def get_queue(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    jobs = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.customer_name != "__upload__")
+        .order_by(Job.created_at.desc())
+        .limit(100)
+        .all()
+    )
+
+    # Agent online check + shop auto_print + printers
+    agent_online = False
+    printer_names = []
+    auto_print = bool(shop.auto_print)
+    hb = (
+        db.query(AgentHeartbeat)
+        .filter(AgentHeartbeat.shop_id == shop.id)
+        .first()
+    )
+    if hb:
+        delta = datetime.utcnow() - hb.last_seen
+        agent_online = delta.total_seconds() <= AGENT_ONLINE_SECONDS
+        try:
+            printer_names = json.loads(hb.printer_names or "[]")
+        except Exception:
+            printer_names = []
+
+    # Batch file counts in a single GROUP BY query (avoids N+1)
+    job_ids = [j.id for j in jobs]
+    file_counts: dict[int, int] = {}
+    if job_ids:
+        rows = (
+            db.query(JobFile.job_id, func.count(JobFile.id))
+            .filter(JobFile.job_id.in_(job_ids))
+            .group_by(JobFile.job_id)
+            .all()
+        )
+        file_counts = {jid: cnt for jid, cnt in rows}
+
+    return {
+        "agent_online": agent_online,
+        "auto_print": auto_print,
+        "printer_names": printer_names,
+        "shop_name": shop.name,
+        "shop_slug": shop.slug,
+        "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
+    }
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/jobs/{job_id}/status"
+# ---------------------------------------------------------------------------
+
+VALID_STATUSES = {
+    "uploaded", "awaiting_payment", "queued", "printing", "printed",
+    "ready", "collected", "failed", "cancelled", "done", "error",
+}
+
+
+@router.patch("/jobs/{job_id}/status")
+async def update_job_status(
+    job_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    new_status = body.get("status")
+    if not new_status or new_status not in VALID_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
+        )
+
+    old_status = job.status
+    job.status = new_status
+    job.updated_at = datetime.utcnow()
+
+    audit = AuditLog(
+        shop_id=job.shop_id,
+        user_id=current_user.id,
+        job_id=job.id,
+        action="status_change",
+        detail=json.dumps({"from": old_status, "to": new_status}),
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(job)
+    return _job_summary(job, db)
+
+
+# ---------------------------------------------------------------------------
+# GET "/reports/daily"
+# ---------------------------------------------------------------------------
+
+@router.get("/reports/daily")
+async def daily_report(
+    days: int = 30,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    since = datetime.utcnow() - timedelta(days=days)
+
+    jobs = (
+        db.query(Job)
+        .filter(
+            Job.shop_id == shop.id,
+            Job.customer_name != "__upload__",
+            Job.created_at >= since,
+        )
+        .all()
+    )
+
+    # Aggregate by date
+    daily: dict[str, dict] = {}
+    for job in jobs:
+        d = job.created_at.date().isoformat()
+        if d not in daily:
+            daily[d] = {
+                "date": d,
+                "jobs_count": 0,
+                "pages_count": 0,
+                "revenue": 0.0,
+                "jobs_by_status": {},
+            }
+        daily[d]["jobs_count"] += 1
+        daily[d]["pages_count"] += job.total_pages
+        daily[d]["revenue"] = round(daily[d]["revenue"] + job.total_price, 2)
+        daily[d]["jobs_by_status"][job.status] = (
+            daily[d]["jobs_by_status"].get(job.status, 0) + 1
+        )
+
+    return sorted(daily.values(), key=lambda x: x["date"])
+
+
+# ---------------------------------------------------------------------------
+# GET "/shop/settings"
+# ---------------------------------------------------------------------------
+
+@router.get("/shop/settings")
+async def get_shop_settings(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not current_user.shop_id:
+        raise HTTPException(status_code=403, detail="No shop associated with this user")
+    shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    return {
+        "id": shop.id,
+        "name": shop.name,
+        "shop_name": shop.name,
+        "slug": shop.slug,
+        "logo_url": shop.logo_url,
+        "open": shop.open,
+        "is_open": shop.open,
+        "auto_print": bool(shop.auto_print),
+        "min_order": shop.min_order or 0.0,
+        "plan": shop.plan,
+        "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
+        "commission_pct": shop.commission_pct,
+        "accepted_file_types": shop.accepted_file_types,
+        "max_file_size_mb": shop.max_file_size_mb,
+        "max_job_size_mb": shop.max_job_size_mb,
+        "max_files_per_job": shop.max_files_per_job,
+        "owner_email": shop.owner_email,
+    }
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/shop/settings"
+# ---------------------------------------------------------------------------
+
+@router.patch("/shop/settings")
+async def update_shop_settings(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not current_user.shop_id:
+        raise HTTPException(status_code=403, detail="No shop associated with this user")
+    shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    if "name" in body:
+        shop.name = body["name"]
+    elif "shop_name" in body:
+        shop.name = body["shop_name"]
+    if "logo_url" in body:
+        shop.logo_url = body["logo_url"]
+    if "open" in body:
+        shop.open = bool(body["open"])
+    elif "is_open" in body:
+        shop.open = bool(body["is_open"])
+    if "auto_print" in body:
+        shop.auto_print = bool(body["auto_print"])
+    if "min_order" in body:
+        mo = float(body["min_order"])
+        if mo < 0:
+            raise HTTPException(status_code=422, detail="min_order cannot be negative")
+        shop.min_order = mo
+
+    db.commit()
+    db.refresh(shop)
+    return {
+        "id": shop.id,
+        "name": shop.name,
+        "shop_name": shop.name,
+        "logo_url": shop.logo_url,
+        "open": shop.open,
+        "is_open": shop.open,
+        "auto_print": bool(shop.auto_print),
+        "min_order": shop.min_order or 0.0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/shop/qr-data"
+# ---------------------------------------------------------------------------
+
+@router.get("/shop/qr-data")
+async def get_qr_data(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not current_user.shop_id:
+        raise HTTPException(status_code=403, detail="No shop associated with this user")
+    shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    from app.network import get_effective_base_url
+    base = get_effective_base_url(request)
+    shop_url = f"{base.rstrip('/')}/s/{shop.slug}"
+    return {
+        "url": shop_url,
+        "shop_url": shop_url,
+        "qr_image_url": f"/api/shop/{shop.slug}/qr.png",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Helper — resolve shop_id for the current user
+# ---------------------------------------------------------------------------
+
+def _require_shop(user: User, db: Session) -> Shop:
+    if not user.shop_id:
+        raise HTTPException(status_code=403, detail="No shop associated with this user")
+    shop = db.query(Shop).filter(Shop.id == user.shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    return shop
+
+
+# ===========================================================================
+# PRICING RULES  —  GET / POST / PUT / DELETE
+# ===========================================================================
+
+@router.get("/pricing/rules")
+async def list_pricing_rules(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List all pricing rules for the user's shop."""
+    shop = _require_shop(current_user, db)
+    rules = (
+        db.query(PricingRule)
+        .filter(PricingRule.shop_id == shop.id)
+        .order_by(PricingRule.paper_size, PricingRule.color_mode, PricingRule.sides)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "color_mode": r.color_mode,
+            "sides": r.sides,
+            "paper_size": r.paper_size,
+            "price_per_page": r.price_per_page,
+            "is_active": r.is_active,
+        }
+        for r in rules
+    ]
+
+
+@router.post("/pricing/rules")
+async def create_pricing_rule(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Create a new pricing rule for the shop."""
+    shop = _require_shop(current_user, db)
+    color_mode = body.get("color_mode", "bw").lower()
+    sides = body.get("sides", "single").lower()
+    paper_size = body.get("paper_size", "A4").upper()
+    price = float(body.get("price_per_page", 0))
+
+    if price < 0:
+        raise HTTPException(status_code=422, detail="Price cannot be negative")
+
+    # Prevent duplicate rule (same color+sides+paper for this shop)
+    existing = db.query(PricingRule).filter(
+        PricingRule.shop_id == shop.id,
+        PricingRule.color_mode == color_mode,
+        PricingRule.sides == sides,
+        PricingRule.paper_size == paper_size,
+    ).first()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Rule already exists for {color_mode}/{sides}/{paper_size}. Use PUT to update it."
+        )
+
+    rule = PricingRule(
+        shop_id=shop.id,
+        color_mode=color_mode,
+        sides=sides,
+        paper_size=paper_size,
+        price_per_page=price,
+        is_active=body.get("is_active", True),
+    )
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return {"id": rule.id, "color_mode": rule.color_mode, "sides": rule.sides,
+            "paper_size": rule.paper_size, "price_per_page": rule.price_per_page,
+            "is_active": rule.is_active}
+
+
+@router.put("/pricing/rules/{rule_id}")
+async def update_pricing_rule(
+    rule_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Update price or active state for a rule (must belong to user's shop)."""
+    shop = _require_shop(current_user, db)
+    rule = db.query(PricingRule).filter(
+        PricingRule.id == rule_id,
+        PricingRule.shop_id == shop.id,
+    ).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Pricing rule not found")
+
+    if "price_per_page" in body:
+        price = float(body["price_per_page"])
+        if price < 0:
+            raise HTTPException(status_code=422, detail="Price cannot be negative")
+        rule.price_per_page = price
+    if "is_active" in body:
+        rule.is_active = bool(body["is_active"])
+
+    db.commit()
+    db.refresh(rule)
+    return {"id": rule.id, "color_mode": rule.color_mode, "sides": rule.sides,
+            "paper_size": rule.paper_size, "price_per_page": rule.price_per_page,
+            "is_active": rule.is_active}
+
+
+@router.delete("/pricing/rules/{rule_id}")
+async def delete_pricing_rule(
+    rule_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete a pricing rule."""
+    shop = _require_shop(current_user, db)
+    rule = db.query(PricingRule).filter(
+        PricingRule.id == rule_id,
+        PricingRule.shop_id == shop.id,
+    ).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Pricing rule not found")
+    db.delete(rule)
+    db.commit()
+    return {"deleted": rule_id}
+
+
+# ===========================================================================
+# BINDING OPTIONS  —  GET / POST / PUT / DELETE
+# ===========================================================================
+
+@router.get("/pricing/binding")
+async def list_binding_options(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opts = (
+        db.query(BindingOption)
+        .filter(BindingOption.shop_id == shop.id)
+        .order_by(BindingOption.sort_order)
+        .all()
+    )
+    return [{"id": o.id, "name": o.name, "price": o.price, "is_active": o.is_active} for o in opts]
+
+
+@router.post("/pricing/binding")
+async def create_binding_option(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    name = body.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Name is required")
+    opt = BindingOption(
+        shop_id=shop.id,
+        name=name,
+        price=float(body.get("price", 0)),
+        is_active=body.get("is_active", True),
+    )
+    db.add(opt)
+    db.commit()
+    db.refresh(opt)
+    return {"id": opt.id, "name": opt.name, "price": opt.price, "is_active": opt.is_active}
+
+
+@router.put("/pricing/binding/{opt_id}")
+async def update_binding_option(
+    opt_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opt = db.query(BindingOption).filter(
+        BindingOption.id == opt_id, BindingOption.shop_id == shop.id
+    ).first()
+    if not opt:
+        raise HTTPException(status_code=404, detail="Binding option not found")
+    if "name" in body:
+        opt.name = body["name"].strip()
+    if "price" in body:
+        opt.price = float(body["price"])
+    if "is_active" in body:
+        opt.is_active = bool(body["is_active"])
+    db.commit()
+    db.refresh(opt)
+    return {"id": opt.id, "name": opt.name, "price": opt.price, "is_active": opt.is_active}
+
+
+@router.delete("/pricing/binding/{opt_id}")
+async def delete_binding_option(
+    opt_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opt = db.query(BindingOption).filter(
+        BindingOption.id == opt_id, BindingOption.shop_id == shop.id
+    ).first()
+    if not opt:
+        raise HTTPException(status_code=404, detail="Not found")
+    db.delete(opt)
+    db.commit()
+    return {"deleted": opt_id}
+
+
+# ===========================================================================
+# PAPER OPTIONS  —  GET / POST / PUT / DELETE
+# ===========================================================================
+
+@router.get("/pricing/paper")
+async def list_paper_options(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opts = (
+        db.query(PaperOption)
+        .filter(PaperOption.shop_id == shop.id)
+        .order_by(PaperOption.sort_order)
+        .all()
+    )
+    return [{"id": o.id, "name": o.name, "gsm": o.gsm,
+             "is_glossy": o.is_glossy, "is_active": o.is_active} for o in opts]
+
+
+@router.post("/pricing/paper")
+async def create_paper_option(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    name = body.get("name", "").strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Name is required")
+    opt = PaperOption(
+        shop_id=shop.id,
+        name=name,
+        gsm=body.get("gsm"),
+        is_glossy=body.get("is_glossy", False),
+        is_active=body.get("is_active", True),
+    )
+    db.add(opt)
+    db.commit()
+    db.refresh(opt)
+    return {"id": opt.id, "name": opt.name, "gsm": opt.gsm,
+            "is_glossy": opt.is_glossy, "is_active": opt.is_active}
+
+
+@router.put("/pricing/paper/{opt_id}")
+async def update_paper_option(
+    opt_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opt = db.query(PaperOption).filter(
+        PaperOption.id == opt_id, PaperOption.shop_id == shop.id
+    ).first()
+    if not opt:
+        raise HTTPException(status_code=404, detail="Paper option not found")
+    if "name" in body:
+        opt.name = body["name"].strip()
+    if "gsm" in body:
+        opt.gsm = body["gsm"]
+    if "is_glossy" in body:
+        opt.is_glossy = bool(body["is_glossy"])
+    if "is_active" in body:
+        opt.is_active = bool(body["is_active"])
+    db.commit()
+    db.refresh(opt)
+    return {"id": opt.id, "name": opt.name, "gsm": opt.gsm,
+            "is_glossy": opt.is_glossy, "is_active": opt.is_active}
+
+
+@router.delete("/pricing/paper/{opt_id}")
+async def delete_paper_option(
+    opt_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    opt = db.query(PaperOption).filter(
+        PaperOption.id == opt_id, PaperOption.shop_id == shop.id
+    ).first()
+    if not opt:
+        raise HTTPException(status_code=404, detail="Not found")
+    db.delete(opt)
+    db.commit()
+    return {"deleted": opt_id}
+
+
+# ---------------------------------------------------------------------------
+# GET "/agent/status" — is the shop agent online?
+# ---------------------------------------------------------------------------
+
+@router.get("/agent/status")
+async def agent_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+    if not hb:
+        return {"online": False, "last_seen": None, "version": None, "printer_names": []}
+    cutoff = datetime.utcnow() - timedelta(seconds=AGENT_ONLINE_SECONDS * 3)
+    online = hb.last_seen > cutoff
+    return {
+        "online": online,
+        "last_seen": hb.last_seen.isoformat(),
+        "version": hb.version,
+        "printer_names": json.loads(hb.printer_names or "[]"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET "/commission" — commission ledger for shop
+# ---------------------------------------------------------------------------
+
+from app.models import CommissionLedger  # noqa: E402
+
+
+@router.get("/commission")
+async def commission_summary(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    entries = (
+        db.query(CommissionLedger)
+        .filter(CommissionLedger.shop_id == shop.id)
+        .order_by(CommissionLedger.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    total_gross = round(sum(e.gross_amount for e in entries), 2)
+    total_commission = round(sum(e.commission_amount for e in entries), 2)
+    total_pending = round(sum(e.commission_amount for e in entries if e.status == "pending"), 2)
+    total_online_paid = round(sum(e.commission_amount for e in entries if e.status in ("online_paid", "settled")), 2)
+    return {
+        "total_gross": total_gross,
+        "total_commission": total_commission,
+        "net_payout": round(total_gross - total_commission, 2),
+        "total_commission_pending": total_pending,
+        "total_online_paid": total_online_paid,
+        "commission_pct": shop.commission_pct,
+        "entries": [
+            {
+                "id": e.id,
+                "job_id": e.job_id,
+                "gross_amount": e.gross_amount,
+                "commission_pct": e.commission_pct,
+                "commission_amount": e.commission_amount,
+                "payment_method": e.payment_method,
+                "status": e.status,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in entries
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# POST "/jobs/{job_id}/print" & POST "/jobs/{job_id}/reprint"
+# ---------------------------------------------------------------------------
+
+@router.post("/jobs/{job_id}/print")
+async def trigger_manual_print(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job.manual_print_approved = True
+    job.status = "queued"
+    job.updated_at = datetime.utcnow()
+    db.add(AuditLog(
+        shop_id=shop.id, user_id=current_user.id, job_id=job.id,
+        action="manual_print", detail=json.dumps({"print_attempt": job.print_attempt or 1}),
+    ))
+    db.commit()
+    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+
+
+@router.post("/jobs/{job_id}/reprint")
+async def trigger_reprint(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job.print_attempt = (job.print_attempt or 1) + 1
+    job.manual_print_approved = True
+    job.status = "queued"
+    job.updated_at = datetime.utcnow()
+    db.add(AuditLog(
+        shop_id=shop.id, user_id=current_user.id, job_id=job.id,
+        action="reprint", detail=json.dumps({"print_attempt": job.print_attempt}),
+    ))
+    db.commit()
+    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+
+
+# ---------------------------------------------------------------------------
+# GET "/jobs/{job_id}/files/{file_id}/pdf" — authenticated PDF view/download
+# ---------------------------------------------------------------------------
+
+@router.get("/jobs/{job_id}/files/{file_id}/pdf")
+async def dashboard_download_pdf(
+    job_id: int,
+    file_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    if not jf or not jf.pdf_path:
+        raise HTTPException(status_code=404, detail="PDF not available")
+    abs_pdf = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.pdf_path)
+    if not os.path.exists(abs_pdf):
+        raise HTTPException(status_code=404, detail="PDF file missing on disk")
+
+    def iter_file():
+        with open(abs_pdf, "rb") as f:
+            while chunk := f.read(65536):
+                yield chunk
+
+    return StreamingResponse(
+        iter_file(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{jf.original_filename}.pdf"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/queue/{job_id}/status" — dashboard status update (staff)
+# ---------------------------------------------------------------------------
+
+DASHBOARD_VALID_STATUSES = {
+    "queued", "printing", "printed", "ready", "collected", "cancelled", "failed"
+}
+
+
+@router.patch("/queue/{job_id}/status")
+async def dashboard_update_job_status(
+    job_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    new_status = body.get("status")
+    if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
+        raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
+    job.status = new_status
+    job.updated_at = datetime.utcnow()
+    db.commit()
+    return {"id": job.id, "token": job.token, "status": job.status}
+
+
+# ---------------------------------------------------------------------------
+# GET "/queue/{job_id}" — job detail (files + options)
+# ---------------------------------------------------------------------------
+
+@router.get("/queue/{job_id}")
+async def dashboard_job_detail(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    files = db.query(JobFile).filter(JobFile.job_id == job.id).all()
+    file_items = []
+    for jf in files:
+        binding_name = None
+        if jf.binding_option_id:
+            bo = db.query(BindingOption).filter(BindingOption.id == jf.binding_option_id).first()
+            binding_name = bo.name if bo else None
+        paper_name = None
+        if jf.paper_option_id:
+            po = db.query(PaperOption).filter(PaperOption.id == jf.paper_option_id).first()
+            paper_name = po.name if po else None
+        file_items.append({
+            "id": jf.id,
+            "original_filename": jf.original_filename,
+            "page_count": jf.page_count,
+            "color_mode": jf.color_mode,
+            "sides": jf.sides,
+            "paper_size": jf.paper_size,
+            "paper_name": paper_name,
+            "copies": jf.copies,
+            "pages_per_sheet": jf.pages_per_sheet,
+            "page_range": jf.page_range,
+            "orientation": jf.orientation,
+            "binding_option_id": jf.binding_option_id,
+            "binding_name": binding_name,
+            "notes": jf.notes,
+            "price": jf.price,
+            "has_pdf": bool(jf.pdf_path),
+            "upload_status": jf.upload_status,
+        })
+    return {
+        "id": job.id,
+        "token": job.token,
+        "customer_name": job.customer_name,
+        "customer_phone": job.customer_phone,
+        "status": job.status,
+        "total_pages": job.total_pages,
+        "total_price": job.total_price,
+        "commission_amount": job.commission_amount,
+        "payment_method": job.payment_method,
+        "payment_status": job.payment_status,
+        "notes": job.notes,
+        "print_attempt": job.print_attempt or 1,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "files": file_items,
+    }

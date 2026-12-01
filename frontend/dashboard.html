@@ -1,0 +1,1452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrintQ Dashboard</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --indigo: #4F46E5;
+      --indigo-dark: #3730A3;
+      --indigo-light: #EEF2FF;
+      --grey-50: #F9FAFB;
+      --grey-100: #F3F4F6;
+      --grey-200: #E5E7EB;
+      --grey-300: #D1D5DB;
+      --grey-400: #9CA3AF;
+      --grey-600: #4B5563;
+      --grey-700: #374151;
+      --grey-800: #1F2937;
+      --green: #16A34A;
+      --green-dark: #14532D;
+      --green-light: #DCFCE7;
+      --red: #DC2626;
+      --red-light: #FEE2E2;
+      --amber: #D97706;
+      --amber-light: #FEF3C7;
+      --blue: #2563EB;
+      --blue-light: #DBEAFE;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(0,0,0,.08);
+      --shadow-md: 0 4px 6px -1px rgba(0,0,0,.08);
+    }
+
+    body { font-family: system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background: var(--grey-50); color: var(--grey-800); min-height: 100vh; }
+
+    /* ── Login ── */
+    #login-screen {
+      display: flex; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 20px;
+    }
+    .login-card {
+      background: #fff; border-radius: 16px; border: 1px solid var(--grey-200);
+      box-shadow: var(--shadow-md); padding: 36px 32px; width: 100%; max-width: 400px;
+    }
+    .login-logo { text-align: center; margin-bottom: 24px; }
+    .login-logo .logo-mark { font-size: 36px; }
+    .login-logo h1 { font-size: 22px; font-weight: 800; color: var(--grey-800); }
+    .login-logo p  { font-size: 13px; color: var(--grey-400); }
+
+    /* ── App Shell ── */
+    #app-screen { display: none; }
+
+    /* Header */
+    .app-header {
+      background: var(--indigo); color: #fff; padding: 0 20px;
+      display: flex; align-items: center; gap: 12px; height: 56px;
+      position: sticky; top: 0; z-index: 200; box-shadow: var(--shadow-md);
+    }
+    .app-header .brand { font-weight: 800; font-size: 18px; letter-spacing: -.3px; }
+    .app-header .shop-name { font-size: 13px; opacity: .8; }
+    .header-spacer { flex: 1; }
+    .agent-dot {
+      width: 10px; height: 10px; border-radius: 50%; background: #22C55E;
+      border: 2px solid rgba(255,255,255,.4); flex-shrink: 0;
+    }
+    .agent-dot.offline { background: #EF4444; }
+    .agent-label { font-size: 12px; opacity: .9; }
+
+    /* Tabs */
+    .tab-bar {
+      background: #fff; border-bottom: 1px solid var(--grey-200);
+      display: flex; overflow-x: auto; position: sticky; top: 56px; z-index: 100;
+      scrollbar-width: none;
+    }
+    .tab-bar::-webkit-scrollbar { display: none; }
+    .tab-btn {
+      flex-shrink: 0; padding: 14px 20px; border: none; background: none;
+      font-size: 14px; font-weight: 600; color: var(--grey-400); cursor: pointer;
+      border-bottom: 3px solid transparent; transition: all .15s; font-family: inherit;
+      white-space: nowrap;
+    }
+    .tab-btn.active { color: var(--indigo); border-bottom-color: var(--indigo); }
+    .tab-btn:hover:not(.active) { color: var(--grey-700); background: var(--grey-50); }
+
+    /* Tab panels */
+    .tab-panel { display: none; padding: 20px; max-width: 1200px; margin: 0 auto; }
+    .tab-panel.active { display: block; }
+
+    /* Form elements */
+    .form-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
+    .label { font-size: 12px; font-weight: 600; color: var(--grey-600); text-transform: uppercase; letter-spacing: .4px; }
+    .input, .select {
+      width: 100%; padding: 9px 12px; border: 1.5px solid var(--grey-300);
+      border-radius: 8px; font-size: 14px; font-family: inherit; color: var(--grey-800);
+      background: #fff; outline: none; transition: border-color .15s, box-shadow .15s;
+    }
+    .input:focus, .select:focus {
+      border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(79,70,229,.12);
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600;
+      cursor: pointer; border: 1.5px solid transparent; transition: all .15s;
+      font-family: inherit; text-decoration: none;
+    }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-primary   { background: var(--indigo); color: #fff; border-color: var(--indigo); }
+    .btn-primary:hover:not(:disabled) { background: var(--indigo-dark); }
+    .btn-secondary { background: #fff; color: var(--grey-700); border-color: var(--grey-300); }
+    .btn-secondary:hover:not(:disabled) { background: var(--grey-100); }
+    .btn-sm        { padding: 5px 11px; font-size: 12px; border-radius: 6px; }
+    .btn-ghost     { background: none; border: none; color: var(--grey-400); cursor: pointer; font-family: inherit; font-size: 13px; }
+    .btn-ghost:hover { color: var(--red); }
+    .btn-block     { width: 100%; }
+
+    /* Alerts */
+    .alert { border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
+    .alert-error   { background: var(--red-light);   color: var(--red);   border-left: 4px solid var(--red); }
+    .alert-success { background: var(--green-light); color: var(--green); border-left: 4px solid var(--green); }
+    .alert-info    { background: var(--indigo-light);color: var(--indigo-dark);border-left:4px solid var(--indigo); }
+
+    /* Cards */
+    .card {
+      background: #fff; border-radius: var(--radius); border: 1px solid var(--grey-200);
+      box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px;
+    }
+    .card-title { font-weight: 700; font-size: 16px; margin-bottom: 14px; }
+
+    /* Toggle switch */
+    .toggle-wrap { display: flex; align-items: center; gap: 10px; }
+    .toggle-label { font-size: 14px; font-weight: 600; color: var(--grey-700); }
+    .toggle {
+      position: relative; display: inline-block; width: 44px; height: 24px;
+    }
+    .toggle input { opacity: 0; width: 0; height: 0; }
+    .toggle-slider {
+      position: absolute; inset: 0; background: var(--grey-300);
+      border-radius: 999px; cursor: pointer; transition: background .2s;
+    }
+    .toggle-slider::before {
+      content: ''; position: absolute; width: 18px; height: 18px;
+      left: 3px; top: 3px; background: #fff; border-radius: 50%;
+      transition: transform .2s; box-shadow: var(--shadow);
+    }
+    .toggle input:checked + .toggle-slider { background: var(--indigo); }
+    .toggle input:checked + .toggle-slider::before { transform: translateX(20px); }
+
+    /* Status badges */
+    .badge {
+      display: inline-flex; align-items: center; padding: 2px 10px;
+      border-radius: 999px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .4px; white-space: nowrap;
+    }
+    .badge-grey      { background: var(--grey-100); color: var(--grey-600); }
+    .badge-blue      { background: var(--blue-light); color: var(--blue); }
+    .badge-amber     { background: var(--amber-light); color: var(--amber); }
+    .badge-green     { background: var(--green-light); color: var(--green); }
+    .badge-dkgreen   { background: #14532D; color: #fff; }
+    .badge-red       { background: var(--red-light); color: var(--red); }
+    .badge-new       { background: var(--indigo); color: #fff; font-size: 10px; padding: 1px 6px; vertical-align: middle; margin-left:4px; animation: badgePop .5s ease; }
+    @keyframes badgePop { from { transform: scale(0); } to { transform: scale(1); } }
+
+    /* Table */
+    .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--grey-200); }
+    table { width: 100%; border-collapse: collapse; min-width: 640px; }
+    thead { background: var(--grey-50); }
+    th { padding: 10px 14px; text-align: left; font-size: 11px; font-weight: 700;
+         color: var(--grey-500, #6B7280); text-transform: uppercase; letter-spacing: .5px;
+         border-bottom: 1px solid var(--grey-200); white-space: nowrap; }
+    td { padding: 11px 14px; font-size: 13px; border-bottom: 1px solid var(--grey-100); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: var(--grey-50); }
+    .actions-cell { display: flex; gap: 4px; flex-wrap: wrap; }
+
+    /* Queue toolbar */
+    .queue-toolbar {
+      display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .queue-toolbar .refresh-info { font-size: 12px; color: var(--grey-400); margin-left: auto; }
+
+    /* Spinner */
+    .spinner {
+      width: 18px; height: 18px; border: 2.5px solid var(--grey-200);
+      border-top-color: var(--indigo); border-radius: 50%; animation: spin .6s linear infinite;
+      display: inline-block; vertical-align: middle;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Stats row */
+    .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 12px; margin-bottom: 20px; }
+    .stat-card { background: #fff; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 16px; }
+    .stat-val  { font-size: 24px; font-weight: 800; color: var(--grey-800); }
+    .stat-label { font-size: 12px; color: var(--grey-400); margin-top: 2px; }
+
+    /* QR section */
+    .qr-wrap { text-align: center; padding: 20px; }
+    .qr-url  { font-size: 15px; font-weight: 600; color: var(--indigo); word-break: break-all; margin: 16px 0; padding: 14px; background: var(--indigo-light); border-radius: 8px; }
+
+    /* Empty state */
+    .empty { text-align: center; padding: 48px 20px; color: var(--grey-400); }
+    .empty-icon { font-size: 36px; }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none; position: fixed; inset: 0; background: rgba(15,23,42,.55);
+      z-index: 500; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: #fff; border-radius: 14px; max-width: 680px; width: 100%;
+      max-height: 90vh; overflow-y: auto; padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2);
+    }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .modal-file { border: 1px solid var(--grey-200); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--grey-50); }
+
+    @media (max-width: 600px) {
+      .tab-btn { padding: 12px 14px; font-size: 13px; }
+      .tab-panel { padding: 14px; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════
+     LOGIN SCREEN
+════════════════════════════════ -->
+<div id="login-screen">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="logo-mark">🖨️</div>
+      <h1>PrintQ Dashboard</h1>
+      <p>Sign in to manage your print queue</p>
+    </div>
+    <div id="login-error"></div>
+    <div class="form-group">
+      <label class="label" for="login-email">Email</label>
+      <input class="input" type="email" id="login-email" placeholder="admin@printshop.com" autocomplete="email" />
+    </div>
+    <div class="form-group">
+      <label class="label" for="login-password">Password</label>
+      <input class="input" type="password" id="login-password" placeholder="••••••••" autocomplete="current-password" />
+    </div>
+    <button class="btn btn-primary btn-block" id="btn-login" style="margin-top:4px;">
+      <span class="spinner" id="login-spinner" style="display:none;"></span>
+      Sign In
+    </button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════
+     APP SHELL
+════════════════════════════════ -->
+<div id="app-screen">
+
+  <!-- Header -->
+  <div class="app-header">
+    <div>
+      <div class="brand">PrintQ <span style="font-size:11px;font-weight:600;background:rgba(255,255,255,.2);padding:2px 8px;border-radius:999px;vertical-align:middle;" id="header-role-badge">Shop Owner Dashboard</span></div>
+      <div class="shop-name" id="header-shop-name">Dashboard</div>
+    </div>
+    <div class="header-spacer"></div>
+    <div class="agent-dot" id="agent-dot"></div>
+    <div class="agent-label" id="agent-label">Agent</div>
+    <a href="/" class="btn btn-sm"
+      style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;text-decoration:none;">
+      Portals
+    </a>
+    <button class="btn btn-sm" id="btn-logout"
+      style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;">
+      Logout
+    </button>
+  </div>
+
+  <!-- Tab bar -->
+  <div class="tab-bar">
+    <button class="tab-btn active" data-tab="queue">🖨 Queue</button>
+    <button class="tab-btn" data-tab="reports">📊 Reports</button>
+    <button class="tab-btn" data-tab="commission">💵 Commission</button>
+    <button class="tab-btn" data-tab="pricing">💰 Pricing</button>
+    <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
+    <button class="tab-btn" data-tab="qr">📲 QR Code</button>
+  </div>
+
+  <!-- ── Queue Tab ── -->
+  <div class="tab-panel active" id="tab-queue">
+    <div class="queue-toolbar">
+      <div class="toggle-wrap">
+        <label class="toggle">
+          <input type="checkbox" id="auto-print" />
+          <span class="toggle-slider"></span>
+        </label>
+        <span class="toggle-label">Auto-Print</span>
+      </div>
+      <button class="btn btn-secondary btn-sm" id="btn-refresh-queue">↻ Refresh</button>
+      <span class="refresh-info" id="refresh-info">Refreshes every 3s</span>
+    </div>
+    <div id="queue-alert"></div>
+    <div class="table-wrap">
+      <table id="queue-table">
+        <thead>
+          <tr>
+            <th>Token</th>
+            <th>Customer</th>
+            <th>Phone</th>
+            <th>Pages</th>
+            <th>Price (Rs.)</th>
+            <th>Payment</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="queue-tbody">
+          <tr><td colspan="8"><div class="empty"><span class="spinner"></span></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ── Reports Tab ── -->
+  <div class="tab-panel" id="tab-reports">
+    <div class="stats-row" id="stats-row"></div>
+    <div class="card">
+      <div class="card-title">Daily Report — Last 30 Days</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th><th>Jobs</th><th>Pages</th><th>Revenue (Rs.)</th>
+            </tr>
+          </thead>
+          <tbody id="reports-tbody">
+            <tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Settings Tab ── -->
+  <div class="tab-panel" id="tab-settings">
+    <div class="card" style="max-width:480px;">
+      <div class="card-title">Shop Settings</div>
+      <div id="settings-alert"></div>
+      <div class="form-group">
+        <label class="label" for="set-shop-name">Shop Name</label>
+        <input class="input" type="text" id="set-shop-name" placeholder="My Print Shop" />
+      </div>
+      <div class="form-group">
+        <div class="toggle-wrap">
+          <label class="toggle">
+            <input type="checkbox" id="set-open" />
+            <span class="toggle-slider"></span>
+          </label>
+          <span class="toggle-label">Shop Open / Accepting Orders</span>
+        </div>
+      </div>
+      <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
+    </div>
+  </div>
+
+  <!-- ── Commission Tab ── -->
+  <div class="tab-panel" id="tab-commission">
+    <div class="stats-row" id="comm-stats-row"></div>
+    <div class="card">
+      <div class="card-title">💵 Platform Commission Ledger</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Job ID</th><th>Method</th><th>Gross (₹)</th><th>Rate</th><th>Commission (₹)</th><th>Status</th><th>Date</th>
+            </tr>
+          </thead>
+          <tbody id="comm-tbody">
+            <tr><td colspan="7"><div class="empty"><span class="spinner"></span></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Pricing Tab ── -->
+  <div class="tab-panel" id="tab-pricing">
+
+    <!-- Minimum Order Charge -->
+    <div class="card" style="margin-bottom:24px;">
+      <div class="card-title">🪙 Minimum Order Charge</div>
+      <div id="min-order-alert"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <div class="form-group" style="margin:0;max-width:220px;flex:1;">
+          <label class="label" for="set-min-order">Minimum Order (₹)</label>
+          <input class="input" type="number" id="set-min-order" min="0" step="1" placeholder="0"
+            onkeydown="if(event.key==='Enter')saveMinOrder()" />
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-save-min-order" onclick="saveMinOrder()" style="height:40px;">💾 Save Minimum</button>
+        <span style="font-size:12px;color:var(--grey-400);padding-bottom:8px;">Leave 0 for no minimum order charge.</span>
+      </div>
+    </div>
+
+    <!-- Page Pricing Rules -->
+    <div class="card" style="margin-bottom:24px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">📄 Page Pricing Rules</div>
+        <button class="btn btn-primary btn-sm" id="btn-save-all-rules" onclick="saveAllRules()">💾 Save All Price Changes</button>
+      </div>
+      <p style="color:var(--grey-400);font-size:13px;margin-bottom:16px;">Edit any ₹ rate below and press Enter or click Save All — customer prices update immediately.</p>
+      <div id="pricing-alert"></div>
+
+      <!-- Add / update rule form -->
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;padding:14px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+        <div class="form-group" style="margin:0;flex:1;min-width:110px;">
+          <label class="label">Paper Size</label>
+          <select class="input" id="new-rule-size">
+            <option value="A4">A4</option><option value="A3">A3</option>
+            <option value="A5">A5</option><option value="Legal">Legal</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin:0;flex:1;min-width:110px;">
+          <label class="label">Colour Mode</label>
+          <select class="input" id="new-rule-color">
+            <option value="bw">B&W</option><option value="color">Colour</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin:0;flex:1;min-width:110px;">
+          <label class="label">Sides</label>
+          <select class="input" id="new-rule-sides">
+            <option value="single">Single</option><option value="double">Double</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin:0;flex:1;min-width:90px;">
+          <label class="label">₹ / page</label>
+          <input class="input" type="number" id="new-rule-price" min="0.01" step="0.01" placeholder="1.50" />
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-add-rule" style="height:40px;">+ Add / Set Price</button>
+      </div>
+
+      <!-- Rules table -->
+      <div class="table-wrap">
+        <table id="pricing-rules-table">
+          <thead><tr>
+            <th>Paper Size</th><th>Mode</th><th>Sides</th>
+            <th>₹ / page</th><th>Active</th><th>Actions</th>
+          </tr></thead>
+          <tbody id="pricing-rules-tbody">
+            <tr><td colspan="6"><div class="empty"><span class="spinner"></span></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Binding Options -->
+    <div class="card" style="margin-bottom:24px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <div class="card-title" style="margin:0;">📎 Binding Options</div>
+        <button class="btn btn-primary btn-sm" id="btn-save-all-bindings" onclick="saveAllBindings()">💾 Save All Bindings</button>
+      </div>
+      <div id="binding-alert"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;padding:14px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+        <div class="form-group" style="margin:0;flex:2;min-width:140px;">
+          <label class="label">Name</label>
+          <input class="input" type="text" id="new-bind-name" placeholder="Spiral binding" />
+        </div>
+        <div class="form-group" style="margin:0;flex:1;min-width:90px;">
+          <label class="label">₹ Price</label>
+          <input class="input" type="number" id="new-bind-price" min="0" step="0.5" placeholder="40" />
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-add-binding" style="height:40px;">+ Add</button>
+      </div>
+      <div class="table-wrap">
+        <table id="binding-table">
+          <thead><tr><th>Name</th><th>₹ Price</th><th>Active</th><th>Actions</th></tr></thead>
+          <tbody id="binding-tbody">
+            <tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Paper Options -->
+    <div class="card">
+      <div class="card-title">🗒 Paper Options</div>
+      <div id="paper-alert"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:16px;padding:14px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+        <div class="form-group" style="margin:0;flex:2;min-width:140px;">
+          <label class="label">Name</label>
+          <input class="input" type="text" id="new-paper-name" placeholder="80gsm Normal" />
+        </div>
+        <div class="form-group" style="margin:0;flex:1;min-width:70px;">
+          <label class="label">GSM</label>
+          <input class="input" type="number" id="new-paper-gsm" min="0" placeholder="80" />
+        </div>
+        <div class="form-group" style="margin:0;min-width:70px;">
+          <label class="label">Glossy?</label>
+          <select class="input" id="new-paper-glossy">
+            <option value="false">No</option><option value="true">Yes</option>
+          </select>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btn-add-paper" style="height:40px;">+ Add</button>
+      </div>
+      <div class="table-wrap">
+        <table id="paper-table">
+          <thead><tr><th>Name</th><th>GSM</th><th>Glossy</th><th>Active</th><th>Actions</th></tr></thead>
+          <tbody id="paper-tbody">
+            <tr><td colspan="5"><div class="empty"><span class="spinner"></span></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div><!-- /tab-pricing -->
+
+  <!-- ── QR Tab ── -->
+  <div class="tab-panel" id="tab-qr">
+    <div class="card" style="max-width:480px;">
+      <div class="card-title">Customer QR Code</div>
+      <div id="qr-content">
+        <div class="empty"><span class="spinner"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Job Detail Modal ── -->
+  <div class="modal-backdrop" id="job-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title" style="font-size:18px;font-weight:800;">Job Details</h3>
+        <button class="btn btn-sm btn-secondary" onclick="closeJobModal()">✕ Close</button>
+      </div>
+      <div id="modal-body"><div class="empty"><span class="spinner"></span></div></div>
+    </div>
+  </div>
+
+</div><!-- /app-screen -->
+
+<script>
+(function () {
+  'use strict';
+
+  /* ── State ── */
+  let jwt = localStorage.getItem('printq_jwt') || '';
+  let shopName    = '';
+  let queueData   = [];
+  let knownIds    = new Set();
+  let queueTimer  = null;
+  let autoPrint   = false;
+
+  /* ── Audio beep ── */
+  function playBeep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.type = 'sine'; osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.3, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+      osc.start(); osc.stop(ctx.currentTime + 0.6);
+    } catch(e) {}
+  }
+
+  /* ── Helpers ── */
+  function esc(s) {
+    return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  function authHeaders() {
+    return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + jwt };
+  }
+
+  function showAlert(containerId, msg, type) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    el.innerHTML = msg ? `<div class="alert alert-${type}">${esc(msg)}</div>` : '';
+  }
+
+  /* ── Status badge ── */
+  function statusBadge(status) {
+    const map = {
+      uploaded:  'grey',
+      cancelled: 'grey',
+      queued:    'blue',
+      printing:  'amber',
+      printed:   'green',
+      ready:     'green',
+      collected: 'dkgreen',
+      failed:    'red'
+    };
+    const cls = 'badge-' + (map[status] || 'grey');
+    return `<span class="badge ${cls}">${esc(status)}</span>`;
+  }
+
+  /* ══════════════════════════════════
+     LOGIN
+  ═══════════════════════════════════ */
+  async function doLogin() {
+    const email    = document.getElementById('login-email').value.trim();
+    const password = document.getElementById('login-password').value;
+    if (!email || !password) { showAlert('login-error','Enter email and password.','error'); return; }
+
+    const spinner = document.getElementById('login-spinner');
+    const btn     = document.getElementById('btn-login');
+    spinner.style.display = 'inline-block';
+    btn.disabled = true;
+
+    try {
+      const res = await fetch('/api/dashboard/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        throw new Error(e.detail || e.message || 'Login failed');
+      }
+      const data = await res.json();
+      if (!data.shop_id) {
+        throw new Error('This is a Platform Admin account. Please sign in at /admin.');
+      }
+      jwt = data.access_token || data.token;
+      localStorage.setItem('printq_jwt', jwt);
+      shopName = data.shop_name || email;
+      if (data.shop_slug) localStorage.setItem('printq_shop_slug', data.shop_slug);
+      localStorage.setItem('printq_shop_name', shopName);
+      localStorage.setItem('printq_shop_role', data.role || 'staff');
+      bootApp();
+    } catch(e) {
+      showAlert('login-error', e.message, 'error');
+    } finally {
+      spinner.style.display = 'none';
+      btn.disabled = false;
+    }
+  }
+
+  /* ══════════════════════════════════
+     APP BOOT
+  ═══════════════════════════════════ */
+  function bootApp() {
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app-screen').style.display   = 'block';
+    const savedName = shopName || localStorage.getItem('printq_shop_name') || 'Shop Dashboard';
+    const savedSlug = localStorage.getItem('printq_shop_slug');
+    const savedRole = localStorage.getItem('printq_shop_role') || 'staff';
+    document.getElementById('header-shop-name').textContent = savedSlug ? `${savedName} (/s/${savedSlug})` : savedName;
+    const roleBadge = document.getElementById('header-role-badge');
+    if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
+
+    fetchQueue();
+    queueTimer = setInterval(fetchQueue, 3000);
+
+    // Tab switching
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + tab).classList.add('active');
+
+        if (tab === 'reports')    fetchReports();
+        if (tab === 'commission') fetchCommission();
+        if (tab === 'settings')   fetchSettings();
+        if (tab === 'qr')         fetchQR();
+        if (tab === 'pricing')    fetchPricing();
+      });
+    });
+
+    // Auto-print toggle (persisted to server)
+    document.getElementById('auto-print').addEventListener('change', async e => {
+      autoPrint = e.target.checked;
+      try {
+        await fetch('/api/dashboard/shop/settings', {
+          method: 'PATCH',
+          headers: authHeaders(),
+          body: JSON.stringify({ auto_print: autoPrint })
+        });
+      } catch(_) {}
+    });
+
+    // Refresh button
+    document.getElementById('btn-refresh-queue').addEventListener('click', fetchQueue);
+
+    // Logout
+    document.getElementById('btn-logout').addEventListener('click', () => {
+      jwt = '';
+      localStorage.removeItem('printq_jwt');
+      clearInterval(queueTimer);
+      document.getElementById('login-screen').style.display = 'flex';
+      document.getElementById('app-screen').style.display   = 'none';
+    });
+
+    // Settings save
+    document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+
+    // Pricing add buttons
+    document.getElementById('btn-add-rule').addEventListener('click', addRule);
+    document.getElementById('btn-add-binding').addEventListener('click', addBinding);
+    document.getElementById('btn-add-paper').addEventListener('click', addPaper);
+  }
+
+  /* ══════════════════════════════════
+     QUEUE
+  ═══════════════════════════════════ */
+  async function fetchQueue() {
+    try {
+      const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Queue fetch failed');
+      const data = await res.json();
+      const jobs = Array.isArray(data) ? data : (data.jobs || []);
+
+      // Update agent online indicator & persisted auto_print
+      const dot = document.getElementById('agent-dot');
+      const lbl = document.getElementById('agent-label');
+      if (dot && lbl && typeof data.agent_online === 'boolean') {
+        dot.classList.toggle('offline', !data.agent_online);
+        const pCount = Array.isArray(data.printer_names) ? data.printer_names.length : 0;
+        lbl.textContent = data.agent_online
+          ? `Printer Online${pCount ? ` (${pCount})` : ''}`
+          : 'Printer PC Offline';
+      }
+      if (typeof data.auto_print === 'boolean') {
+        autoPrint = data.auto_print;
+        const apEl = document.getElementById('auto-print');
+        if (apEl) apEl.checked = autoPrint;
+      }
+
+      // Detect new jobs
+      const incoming = new Set(jobs.map(j => j.id));
+      const isFirstLoad = knownIds.size === 0;
+      let hasNew = false;
+      incoming.forEach(id => {
+        if (!knownIds.has(id)) { knownIds.add(id); if (!isFirstLoad) hasNew = true; }
+      });
+      if (hasNew) {
+        playBeep();
+        showAlert('queue-alert', '🔔 New order received!', 'info');
+        setTimeout(() => showAlert('queue-alert','',''), 4000);
+      }
+
+      renderQueue(jobs);
+    } catch(e) { /* silent */ }
+  }
+
+  function renderQueue(jobs) {
+    const tbody = document.getElementById('queue-tbody');
+    if (!jobs.length) {
+      tbody.innerHTML = '<tr><td colspan="8"><div class="empty"><div class="empty-icon">📭</div><div>No jobs yet</div></div></td></tr>';
+      return;
+    }
+    tbody.innerHTML = jobs.map(j => {
+      const isNew = !knownIds.has('seen_' + j.id) && j._is_new;
+      const amt = j.total_price ?? j.price ?? 0;
+      const waPhone = (j.customer_phone || '').replace(/\D/g, '');
+      const waMsg = encodeURIComponent(`Hi ${j.customer_name || ''}, your print order (Token: ${j.token}) is ready for collection! Total: Rs.${Number(amt).toFixed(2)}`);
+      const waLink = waPhone.length >= 10
+        ? `<a class="btn btn-sm btn-secondary" href="https://wa.me/91${waPhone.slice(-10)}?text=${waMsg}" target="_blank" rel="noopener" title="Notify on WhatsApp">💬 WhatsApp</a>`
+        : '';
+      return `
+        <tr data-id="${j.id}">
+          <td><strong>${esc(j.token || j.id)}</strong>${isNew ? '<span class="badge badge-new">NEW</span>' : ''}</td>
+          <td>${esc(j.customer_name || '—')}</td>
+          <td>${esc(j.customer_phone || '—')}</td>
+          <td>${esc(j.total_pages ?? '—')}</td>
+          <td>₹${esc(Number(amt).toFixed(2))}</td>
+          <td style="text-transform:capitalize;">${esc(j.payment_method || '—')} <span style="font-size:11px;color:var(--grey-400);">(${esc(j.payment_status || 'unpaid')})</span></td>
+          <td>${statusBadge(j.status)}</td>
+          <td>
+            <div class="actions-cell">
+              <button class="btn btn-sm btn-secondary" onclick="openJobModal(${j.id})" title="View Files &amp; Options">👁 Details</button>
+              <button class="btn btn-sm btn-secondary" onclick="triggerPrint(${j.id})" title="Send to Printer">🖨 Print</button>
+              ${['printed','ready','collected','failed'].includes(j.status)
+                ? `<button class="btn btn-sm btn-secondary" onclick="triggerReprint(${j.id})" title="Reprint">🔁 Reprint</button>`
+                : ''}
+              <button class="btn btn-sm btn-secondary" onclick="patchStatus(${j.id},'ready')" title="Mark Ready">✅ Ready</button>
+              <button class="btn btn-sm btn-secondary" onclick="patchStatus(${j.id},'collected')" title="Collected">📦 Collected</button>
+              ${waLink}
+              <button class="btn btn-sm" onclick="patchStatus(${j.id},'cancelled')"
+                style="background:#fff;color:var(--red);border-color:var(--red);" title="Cancel">✕ Cancel</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  /* Status PATCH */
+  window.patchStatus = async function (jobId, status) {
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/status`, {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ status })
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Status update failed');
+      fetchQueue();
+    } catch(e) {
+      showAlert('queue-alert', e.message, 'error');
+    }
+  };
+
+  window.triggerPrint = async function (jobId) {
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/print`, {
+        method: 'POST', headers: authHeaders()
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Print trigger failed');
+      showAlert('queue-alert', '🖨 Sent to print agent queue!', 'success');
+      fetchQueue();
+    } catch(e) { showAlert('queue-alert', e.message, 'error'); }
+  };
+
+  window.triggerReprint = async function (jobId) {
+    if (!confirm('Queue this job for reprinting?')) return;
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/reprint`, {
+        method: 'POST', headers: authHeaders()
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Reprint failed');
+      showAlert('queue-alert', '🔁 Job re-queued for printing!', 'success');
+      closeJobModal();
+      fetchQueue();
+    } catch(e) { showAlert('queue-alert', e.message, 'error'); }
+  };
+
+  window.openProtectedPdf = async function (jobId, fileId) {
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/files/${fileId}/pdf`, {
+        headers: { 'Authorization': 'Bearer ' + jwt }
+      });
+      if (!res.ok) throw new Error('PDF not available');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener');
+    } catch(e) { alert(e.message); }
+  };
+
+  window.openJobModal = async function (jobId) {
+    const modal = document.getElementById('job-modal');
+    const body  = document.getElementById('modal-body');
+    modal.classList.add('open');
+    body.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+    try {
+      const res = await fetch(`/api/dashboard/queue/${jobId}`, { headers: authHeaders() });
+      if (!res.ok) throw new Error('Could not load job details');
+      const j = await res.json();
+      document.getElementById('modal-title').textContent = `Order ${j.token} — ${j.customer_name}`;
+      const filesHtml = (j.files || []).map(f => `
+        <div class="modal-file">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong>📄 ${esc(f.original_filename)}</strong>
+            ${f.has_pdf
+              ? `<button class="btn btn-sm btn-secondary" onclick="openProtectedPdf(${j.id},${f.id})">View PDF</button>`
+              : '<span style="font-size:11px;color:var(--grey-400);">No PDF attached</span>'}
+          </div>
+          <div style="font-size:12px;color:var(--grey-700);display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:4px;">
+            <span>Pages: <b>${esc(f.page_count)}</b></span>
+            <span>Copies: <b>${esc(f.copies)}</b></span>
+            <span>Mode: <b>${f.color_mode === 'color' ? 'Colour' : 'B&W'}</b></span>
+            <span>Sides: <b>${esc(f.sides)}</b></span>
+            <span>Size: <b>${esc(f.paper_size)}</b></span>
+            <span>PPS: <b>${esc(f.pages_per_sheet)}</b></span>
+            ${f.paper_name ? `<span>Paper: <b>${esc(f.paper_name)}</b></span>` : ''}
+            ${f.binding_name ? `<span>Binding: <b>${esc(f.binding_name)}</b></span>` : ''}
+            ${f.page_range ? `<span>Range: <b>${esc(f.page_range)}</b></span>` : ''}
+          </div>
+          ${f.notes ? `<div style="font-size:12px;margin-top:6px;color:var(--indigo-dark);">Note: ${esc(f.notes)}</div>` : ''}
+        </div>
+      `).join('');
+      body.innerHTML = `
+        <div style="font-size:13px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:12px;">
+          <span>Phone: <b>${esc(j.customer_phone)}</b></span>
+          <span>Price: <b>₹${Number(j.total_price || 0).toFixed(2)}</b></span>
+          <span>Payment: <b style="text-transform:capitalize;">${esc(j.payment_method)} (${esc(j.payment_status)})</b></span>
+          <span>Status: ${statusBadge(j.status)}</span>
+          <span>Attempt: <b>#${esc(j.print_attempt || 1)}</b></span>
+        </div>
+        ${j.notes ? `<div class="alert alert-info">Customer Note: ${esc(j.notes)}</div>` : ''}
+        ${filesHtml || '<div class="empty">No files</div>'}
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
+          <button class="btn btn-secondary btn-sm" onclick="triggerReprint(${j.id})">🔁 Reprint</button>
+          <button class="btn btn-primary btn-sm" onclick="patchStatus(${j.id},'ready');closeJobModal();">✅ Mark Ready</button>
+        </div>
+      `;
+    } catch(e) {
+      body.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+    }
+  };
+
+  window.closeJobModal = function () {
+    document.getElementById('job-modal').classList.remove('open');
+  };
+
+  /* ══════════════════════════════════
+     COMMISSION
+  ═══════════════════════════════════ */
+  async function fetchCommission() {
+    const tbody = document.getElementById('comm-tbody');
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty"><span class="spinner"></span></div></td></tr>';
+    try {
+      const res = await fetch('/api/dashboard/commission', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Failed to load commission');
+      const d = await res.json();
+      document.getElementById('comm-stats-row').innerHTML = `
+        <div class="stat-card"><div class="stat-val">₹${Number(d.total_gross || 0).toFixed(2)}</div><div class="stat-label">Gross Sales</div></div>
+        <div class="stat-card"><div class="stat-val">₹${Number(d.total_commission || 0).toFixed(2)}</div><div class="stat-label">Platform Fee (${d.commission_pct || 5}%)</div></div>
+        <div class="stat-card"><div class="stat-val" style="color:var(--green);">₹${Number(d.net_payout || 0).toFixed(2)}</div><div class="stat-label">Your Net Earnings</div></div>
+        <div class="stat-card"><div class="stat-val" style="color:var(--red);">₹${Number(d.total_commission_pending || 0).toFixed(2)}</div><div class="stat-label">Counter Fee Due</div></div>
+      `;
+      const rows = d.entries || [];
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="7"><div class="empty">No commission entries yet</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(e => `
+        <tr>
+          <td>#${esc(e.job_id)}</td>
+          <td style="text-transform:capitalize;">${esc(e.payment_method)}</td>
+          <td>₹${Number(e.gross_amount || 0).toFixed(2)}</td>
+          <td>${esc(e.commission_pct)}%</td>
+          <td>₹${Number(e.commission_amount || 0).toFixed(2)}</td>
+          <td><span class="badge ${e.status === 'pending' ? 'badge-amber' : 'badge-green'}">${esc(e.status)}</span></td>
+          <td>${esc((e.created_at || '').slice(0, 10))}</td>
+        </tr>
+      `).join('');
+    } catch(e) {
+      tbody.innerHTML = `<tr><td colspan="7"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+    }
+  }
+
+  /* ══════════════════════════════════
+     REPORTS
+  ═══════════════════════════════════ */
+  async function fetchReports() {
+    const tbody = document.getElementById('reports-tbody');
+    tbody.innerHTML = '<tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>';
+
+    try {
+      const res = await fetch('/api/dashboard/reports/daily?days=30', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      const data = await res.json();
+      const rows  = Array.isArray(data) ? data : (data.rows || []);
+
+      // Stats
+      const totalJobs    = rows.reduce((s, r) => s + (r.jobs_count ?? r.jobs ?? 0), 0);
+      const totalPages   = rows.reduce((s, r) => s + (r.pages_count ?? r.pages ?? 0), 0);
+      const totalRevenue = rows.reduce((s, r) => s + (Number(r.revenue) || 0), 0);
+      document.getElementById('stats-row').innerHTML = `
+        <div class="stat-card"><div class="stat-val">${totalJobs}</div><div class="stat-label">Total Jobs (30d)</div></div>
+        <div class="stat-card"><div class="stat-val">${totalPages}</div><div class="stat-label">Pages Printed</div></div>
+        <div class="stat-card"><div class="stat-val">₹${totalRevenue.toFixed(0)}</div><div class="stat-label">Revenue (30d)</div></div>
+      `;
+
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="4"><div class="empty">No data yet</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td>${esc(r.date)}</td>
+          <td>${esc(r.jobs_count ?? r.jobs ?? 0)}</td>
+          <td>${esc(r.pages_count ?? r.pages ?? 0)}</td>
+          <td>₹${Number(r.revenue || 0).toFixed(2)}</td>
+        </tr>
+      `).join('');
+    } catch(e) {
+      tbody.innerHTML = `<tr><td colspan="4"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+    }
+  }
+
+  /* ══════════════════════════════════
+     SETTINGS
+  ═══════════════════════════════════ */
+  async function fetchSettings() {
+    showAlert('settings-alert','','');
+    try {
+      const res = await fetch('/api/dashboard/shop/settings', { headers: authHeaders() });
+      if (!res.ok) throw new Error('Could not load settings');
+      const data = await res.json();
+      document.getElementById('set-shop-name').value = data.name || data.shop_name || '';
+      document.getElementById('set-open').checked    = !!(data.open ?? data.is_open);
+    } catch(e) {
+      showAlert('settings-alert', e.message, 'error');
+    }
+  }
+
+  async function saveSettings() {
+    showAlert('settings-alert','','');
+    const btn = document.getElementById('btn-save-settings');
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const res = await fetch('/api/dashboard/shop/settings', {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          name: document.getElementById('set-shop-name').value.trim(),
+          open: document.getElementById('set-open').checked
+        })
+      });
+      if (!res.ok) throw new Error('Save failed');
+      showAlert('settings-alert', '✅ Settings saved!', 'success');
+      const data = await res.json();
+      shopName = data.name || data.shop_name || shopName;
+      document.getElementById('header-shop-name').textContent = shopName;
+    } catch(e) {
+      showAlert('settings-alert', e.message, 'error');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save Settings';
+    }
+  }
+
+  /* ══════════════════════════════════
+     PRICING
+  ═══════════════════════════════════ */
+
+  /* ── Page Pricing Rules ── */
+  let loadedRules = [];
+  let loadedBindings = [];
+
+  function markDirty(el) {
+    el.dataset.dirty = '1';
+    el.style.borderColor = '#F59E0B';
+    el.style.background  = '#FFFBEB';
+  }
+  function clearDirty(el) {
+    delete el.dataset.dirty;
+    el.style.borderColor = '';
+    el.style.background  = '';
+  }
+
+  async function fetchMinOrder() {
+    try {
+      const res = await fetch('/api/dashboard/shop/settings', { headers: authHeaders() });
+      if (!res.ok) return;
+      const d = await res.json();
+      const el = document.getElementById('set-min-order');
+      if (el) el.value = d.min_order ?? 0;
+    } catch(_) {}
+  }
+
+  async function saveMinOrder() {
+    const val = parseFloat(document.getElementById('set-min-order').value || '0');
+    if (isNaN(val) || val < 0) {
+      showAlert('min-order-alert', 'Enter 0 or a positive amount.', 'error');
+      return;
+    }
+    try {
+      const res = await fetch('/api/dashboard/shop/settings', {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ min_order: val })
+      });
+      if (!res.ok) throw new Error('Could not save minimum order');
+      showAlert('min-order-alert', `✅ Minimum order set to ₹${val.toFixed(2)}!`, 'success');
+      setTimeout(() => showAlert('min-order-alert', '', ''), 3000);
+    } catch(e) { showAlert('min-order-alert', e.message, 'error'); }
+  }
+
+  async function fetchPricing() {
+    await Promise.all([fetchMinOrder(), fetchRules(), fetchBindings(), fetchPapers()]);
+  }
+
+  async function fetchRules() {
+    const tbody = document.getElementById('pricing-rules-tbody');
+    tbody.innerHTML = '<tr><td colspan="6"><div class="empty"><span class="spinner"></span></div></td></tr>';
+    try {
+      const res = await fetch('/api/dashboard/pricing/rules', { headers: authHeaders() });
+      if (!res.ok) throw new Error('Failed to load rules');
+      const rules = await res.json();
+      loadedRules = rules;
+      if (!rules.length) {
+        tbody.innerHTML = '<tr><td colspan="6"><div class="empty">No pricing rules yet. Add one above.</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = rules.map(r => `
+        <tr id="rule-row-${r.id}">
+          <td>${esc(r.paper_size)}</td>
+          <td>${r.color_mode === 'bw' ? '⬛ B&W' : '🌈 Colour'}</td>
+          <td>${r.sides === 'single' ? 'Single' : 'Double'}</td>
+          <td>
+            <input type="number" class="input rule-price-input" data-id="${r.id}" id="rule-price-${r.id}" value="${r.price_per_page}"
+              min="0.01" step="0.01" oninput="markDirty(this)"
+              onkeydown="if(event.key==='Enter')saveRule(${r.id})"
+              style="width:90px;padding:4px 8px;" />
+          </td>
+          <td>
+            <label class="toggle" style="display:inline-flex;">
+              <input type="checkbox" id="rule-active-${r.id}" ${r.is_active ? 'checked' : ''}
+                onchange="toggleRule(${r.id}, this.checked)" />
+              <span class="toggle-slider"></span>
+            </label>
+          </td>
+          <td style="display:flex;gap:6px;">
+            <button class="btn btn-secondary btn-sm" onclick="saveRule(${r.id})">💾 Save</button>
+            <button class="btn btn-sm" style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;" onclick="deleteRule(${r.id})">🗑</button>
+          </td>
+        </tr>
+      `).join('');
+    } catch(e) {
+      tbody.innerHTML = `<tr><td colspan="6"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+    }
+  }
+
+  async function addRule() {
+    const size  = document.getElementById('new-rule-size').value;
+    const color = document.getElementById('new-rule-color').value;
+    const sides = document.getElementById('new-rule-sides').value;
+    const price = parseFloat(document.getElementById('new-rule-price').value);
+    if (!price || price <= 0) { showAlert('pricing-alert', 'Enter a valid price.', 'error'); return; }
+    try {
+      // If rule already exists for this combination, update it seamlessly instead of showing a 409 error
+      const match = loadedRules.find(r => r.paper_size === size && r.color_mode === color && r.sides === sides);
+      if (match) {
+        const upRes = await fetch(`/api/dashboard/pricing/rules/${match.id}`, {
+          method: 'PUT', headers: authHeaders(),
+          body: JSON.stringify({ price_per_page: price, is_active: true })
+        });
+        if (!upRes.ok) throw new Error('Update failed');
+        document.getElementById('new-rule-price').value = '';
+        showAlert('pricing-alert', `✅ Updated ${size} ${color.toUpperCase()} ${sides} to ₹${price.toFixed(2)}!`, 'success');
+        fetchRules();
+        return;
+      }
+      const res = await fetch('/api/dashboard/pricing/rules', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ paper_size: size, color_mode: color, sides, price_per_page: price, is_active: true })
+      });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Add failed'); }
+      document.getElementById('new-rule-price').value = '';
+      showAlert('pricing-alert', '✅ Rule added!', 'success');
+      fetchRules();
+    } catch(e) { showAlert('pricing-alert', e.message, 'error'); }
+  }
+
+  async function saveRule(id) {
+    const inp = document.getElementById(`rule-price-${id}`);
+    const price = parseFloat(inp.value);
+    if (!price || price <= 0) { showAlert('pricing-alert', 'Invalid price.', 'error'); return; }
+    try {
+      const res = await fetch(`/api/dashboard/pricing/rules/${id}`, {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ price_per_page: price })
+      });
+      if (!res.ok) throw new Error('Save failed');
+      clearDirty(inp);
+      showAlert('pricing-alert', '✅ Saved!', 'success');
+      setTimeout(() => showAlert('pricing-alert', '', ''), 2500);
+    } catch(e) { showAlert('pricing-alert', e.message, 'error'); }
+  }
+
+  async function saveAllRules() {
+    const dirtyInputs = Array.from(document.querySelectorAll('.rule-price-input[data-dirty="1"]'));
+    const targets = dirtyInputs.length ? dirtyInputs : Array.from(document.querySelectorAll('.rule-price-input'));
+    if (!targets.length) return;
+    let count = 0;
+    try {
+      await Promise.all(targets.map(async inp => {
+        const id = inp.dataset.id;
+        const price = parseFloat(inp.value);
+        if (!price || price <= 0) throw new Error('All prices must be greater than 0');
+        const res = await fetch(`/api/dashboard/pricing/rules/${id}`, {
+          method: 'PUT', headers: authHeaders(),
+          body: JSON.stringify({ price_per_page: price })
+        });
+        if (!res.ok) throw new Error('Failed saving rule #' + id);
+        clearDirty(inp);
+        count++;
+      }));
+      showAlert('pricing-alert', `✅ Saved ${count} page price(s)!`, 'success');
+      setTimeout(() => showAlert('pricing-alert', '', ''), 3000);
+    } catch(e) { showAlert('pricing-alert', e.message, 'error'); }
+  }
+
+  async function toggleRule(id, active) {
+    try {
+      await fetch(`/api/dashboard/pricing/rules/${id}`, {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ is_active: active })
+      });
+    } catch(e) { showAlert('pricing-alert', e.message, 'error'); }
+  }
+
+  async function deleteRule(id) {
+    if (!confirm('Delete this pricing rule?')) return;
+    try {
+      const res = await fetch(`/api/dashboard/pricing/rules/${id}`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) throw new Error('Delete failed');
+      document.getElementById(`rule-row-${id}`).remove();
+      showAlert('pricing-alert', '🗑 Deleted.', 'success');
+    } catch(e) { showAlert('pricing-alert', e.message, 'error'); }
+  }
+
+  /* ── Binding Options ── */
+  async function fetchBindings() {
+    const tbody = document.getElementById('binding-tbody');
+    tbody.innerHTML = '<tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>';
+    try {
+      const res = await fetch('/api/dashboard/pricing/binding', { headers: authHeaders() });
+      if (!res.ok) throw new Error('Failed');
+      const items = await res.json();
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="4"><div class="empty">No binding options yet.</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(b => `
+        <tr id="bind-row-${b.id}">
+          <td>${esc(b.name)}</td>
+          <td><input type="number" class="input bind-price-input" data-id="${b.id}" id="bind-price-${b.id}" value="${b.price}"
+            min="0" step="0.5" oninput="markDirty(this)"
+            onkeydown="if(event.key==='Enter')saveBinding(${b.id})"
+            style="width:90px;padding:4px 8px;" /></td>
+          <td>
+            <label class="toggle" style="display:inline-flex;">
+              <input type="checkbox" id="bind-active-${b.id}" ${b.is_active ? 'checked' : ''}
+                onchange="toggleBinding(${b.id}, this.checked)" />
+              <span class="toggle-slider"></span>
+            </label>
+          </td>
+          <td style="display:flex;gap:6px;">
+            <button class="btn btn-secondary btn-sm" onclick="saveBinding(${b.id})">💾 Save</button>
+            <button class="btn btn-sm" style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;" onclick="deleteBinding(${b.id})">🗑</button>
+          </td>
+        </tr>
+      `).join('');
+    } catch(e) {
+      tbody.innerHTML = `<tr><td colspan="4"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+    }
+  }
+
+  async function addBinding() {
+    const name  = document.getElementById('new-bind-name').value.trim();
+    const price = parseFloat(document.getElementById('new-bind-price').value);
+    if (!name) { showAlert('binding-alert', 'Enter a name.', 'error'); return; }
+    if (isNaN(price) || price < 0) { showAlert('binding-alert', 'Enter a valid price.', 'error'); return; }
+    try {
+      const res = await fetch('/api/dashboard/pricing/binding', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ name, price, is_active: true })
+      });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Add failed'); }
+      document.getElementById('new-bind-name').value = '';
+      document.getElementById('new-bind-price').value = '';
+      showAlert('binding-alert', '✅ Added!', 'success');
+      fetchBindings();
+    } catch(e) { showAlert('binding-alert', e.message, 'error'); }
+  }
+
+  async function saveBinding(id) {
+    const inp = document.getElementById(`bind-price-${id}`);
+    const price = parseFloat(inp.value);
+    if (isNaN(price) || price < 0) { showAlert('binding-alert', 'Invalid price.', 'error'); return; }
+    try {
+      await fetch(`/api/dashboard/pricing/binding/${id}`, {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ price })
+      });
+      clearDirty(inp);
+      showAlert('binding-alert', '✅ Saved!', 'success');
+      setTimeout(() => showAlert('binding-alert', '', ''), 2500);
+    } catch(e) { showAlert('binding-alert', e.message, 'error'); }
+  }
+
+  async function saveAllBindings() {
+    const dirty = Array.from(document.querySelectorAll('.bind-price-input[data-dirty="1"]'));
+    const targets = dirty.length ? dirty : Array.from(document.querySelectorAll('.bind-price-input'));
+    if (!targets.length) return;
+    let count = 0;
+    try {
+      await Promise.all(targets.map(async inp => {
+        const id = inp.dataset.id;
+        const price = parseFloat(inp.value);
+        if (isNaN(price) || price < 0) throw new Error('Prices must be 0 or higher');
+        const res = await fetch(`/api/dashboard/pricing/binding/${id}`, {
+          method: 'PUT', headers: authHeaders(),
+          body: JSON.stringify({ price })
+        });
+        if (!res.ok) throw new Error('Save failed');
+        clearDirty(inp);
+        count++;
+      }));
+      showAlert('binding-alert', `✅ Saved ${count} binding price(s)!`, 'success');
+      setTimeout(() => showAlert('binding-alert', '', ''), 3000);
+    } catch(e) { showAlert('binding-alert', e.message, 'error'); }
+  }
+
+  async function toggleBinding(id, active) {
+    try {
+      await fetch(`/api/dashboard/pricing/binding/${id}`, {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ is_active: active })
+      });
+    } catch(e) { showAlert('binding-alert', e.message, 'error'); }
+  }
+
+  async function deleteBinding(id) {
+    if (!confirm('Delete this binding option?')) return;
+    try {
+      await fetch(`/api/dashboard/pricing/binding/${id}`, { method: 'DELETE', headers: authHeaders() });
+      document.getElementById(`bind-row-${id}`).remove();
+      showAlert('binding-alert', '🗑 Deleted.', 'success');
+    } catch(e) { showAlert('binding-alert', e.message, 'error'); }
+  }
+
+  /* ── Paper Options ── */
+  async function fetchPapers() {
+    const tbody = document.getElementById('paper-tbody');
+    tbody.innerHTML = '<tr><td colspan="5"><div class="empty"><span class="spinner"></span></div></td></tr>';
+    try {
+      const res = await fetch('/api/dashboard/pricing/paper', { headers: authHeaders() });
+      if (!res.ok) throw new Error('Failed');
+      const items = await res.json();
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="5"><div class="empty">No paper options yet.</div></td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(p => `
+        <tr id="paper-row-${p.id}">
+          <td>${esc(p.name)}</td>
+          <td>${p.gsm ?? '—'}</td>
+          <td>${p.is_glossy ? '✅ Yes' : 'No'}</td>
+          <td>
+            <label class="toggle" style="display:inline-flex;">
+              <input type="checkbox" id="paper-active-${p.id}" ${p.is_active ? 'checked' : ''}
+                onchange="togglePaper(${p.id}, this.checked)" />
+              <span class="toggle-slider"></span>
+            </label>
+          </td>
+          <td>
+            <button class="btn btn-sm" style="background:#fee2e2;color:#dc2626;border-color:#fca5a5;" onclick="deletePaper(${p.id})">🗑 Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    } catch(e) {
+      tbody.innerHTML = `<tr><td colspan="5"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+    }
+  }
+
+  async function addPaper() {
+    const name   = document.getElementById('new-paper-name').value.trim();
+    const gsm    = parseInt(document.getElementById('new-paper-gsm').value) || null;
+    const glossy = document.getElementById('new-paper-glossy').value === 'true';
+    if (!name) { showAlert('paper-alert', 'Enter a name.', 'error'); return; }
+    try {
+      const res = await fetch('/api/dashboard/pricing/paper', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ name, gsm, is_glossy: glossy, is_active: true })
+      });
+      if (!res.ok) { const e = await res.json(); throw new Error(e.detail || 'Add failed'); }
+      document.getElementById('new-paper-name').value = '';
+      document.getElementById('new-paper-gsm').value  = '';
+      showAlert('paper-alert', '✅ Added!', 'success');
+      fetchPapers();
+    } catch(e) { showAlert('paper-alert', e.message, 'error'); }
+  }
+
+  async function togglePaper(id, active) {
+    try {
+      await fetch(`/api/dashboard/pricing/paper/${id}`, {
+        method: 'PUT', headers: authHeaders(),
+        body: JSON.stringify({ is_active: active })
+      });
+    } catch(e) { showAlert('paper-alert', e.message, 'error'); }
+  }
+
+  async function deletePaper(id) {
+    if (!confirm('Delete this paper option?')) return;
+    try {
+      await fetch(`/api/dashboard/pricing/paper/${id}`, { method: 'DELETE', headers: authHeaders() });
+      document.getElementById(`paper-row-${id}`).remove();
+      showAlert('paper-alert', '🗑 Deleted.', 'success');
+    } catch(e) { showAlert('paper-alert', e.message, 'error'); }
+  }
+
+  // Wire up Add buttons for pricing section (need global scope for inline onclick)
+  window.markDirty = markDirty;
+  window.saveMinOrder = saveMinOrder;
+  window.saveRule = saveRule;
+  window.saveAllRules = saveAllRules;
+  window.toggleRule = toggleRule;
+  window.deleteRule = deleteRule;
+  window.saveBinding = saveBinding;
+  window.saveAllBindings = saveAllBindings;
+  window.toggleBinding = toggleBinding;
+  window.deleteBinding = deleteBinding;
+  window.togglePaper = togglePaper;
+  window.deletePaper = deletePaper;
+
+  /* ══════════════════════════════════
+     QR CODE
+  ═══════════════════════════════════ */
+  async function fetchQR() {
+    const wrap = document.getElementById('qr-content');
+    wrap.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
+    try {
+      const res = await fetch('/api/dashboard/shop/qr-data', { headers: authHeaders() });
+      if (!res.ok) throw new Error('Could not load QR data');
+      const data = await res.json();
+      const url  = data.url || data.shop_url || data.qr_url || '';
+      wrap.innerHTML = `
+        <div class="qr-wrap">
+          <div style="font-size:13px;color:var(--grey-400);margin-bottom:8px;">Customer order page link:</div>
+          <div class="qr-url">${esc(url)}</div>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <a href="${esc(url)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Open Link</a>
+            ${data.qr_image_url
+              ? `<a href="${esc(data.qr_image_url)}" download="shop-qr-poster.png" class="btn btn-secondary">⬇ Download QR Poster</a>`
+              : ''}
+          </div>
+          ${data.qr_image_url
+            ? `<div style="margin-top:16px;"><img src="${esc(data.qr_image_url)}" alt="QR Code" style="max-width:240px;border-radius:8px;border:1px solid var(--grey-200);padding:8px;background:#fff;" /></div>`
+            : ''}
+        </div>
+      `;
+    } catch(e) {
+      wrap.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+    }
+  }
+
+  /* ── Unauth handler ── */
+  function handleUnauth() {
+    jwt = '';
+    localStorage.removeItem('printq_jwt');
+    clearInterval(queueTimer);
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('app-screen').style.display   = 'none';
+    document.getElementById('login-error').innerHTML =
+      '<div class="alert alert-error">Session expired. Please log in again.</div>';
+  }
+
+  /* ══════════════════════════════════
+     BOOT
+  ═══════════════════════════════════ */
+  document.getElementById('btn-login').addEventListener('click', doLogin);
+  document.getElementById('login-password').addEventListener('keydown', e => {
+    if (e.key === 'Enter') doLogin();
+  });
+
+  // Auto-login if token exists
+  if (jwt) {
+    bootApp();
+  }
+
+})();
+</script>
+</body>
+</html>

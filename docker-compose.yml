@@ -1,0 +1,43 @@
+version: "3.9"
+
+services:
+  api:
+    build: ./backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./uploads:/app/uploads
+      - ./printq.db:/app/printq.db
+    environment:
+      - DATABASE_URL=sqlite:///./printq.db
+      - SECRET_KEY=${SECRET_KEY:-change-me}
+      - UPLOAD_DIR=/app/uploads
+      - BASE_URL=${BASE_URL:-http://localhost:8000}
+      - PLATFORM_COMMISSION_PCT=5.0
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-rzp_test_XXXX}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-rzp_secret_XXXX}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
+      - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Optional: Caddy for HTTPS (comment out if using your own reverse proxy)
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile
+  #     - caddy_data:/data
+  #   depends_on:
+  #     - api
+
+# volumes:
+#   caddy_data:

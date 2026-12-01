@@ -9,11 +9,48 @@ from app.auth import hash_password
 import secrets
 
 
+def _env_truthy(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def bootstrap_production_admin(db) -> bool:
+    """Create initial production admin from ADMIN_EMAIL + ADMIN_PASSWORD if no admin exists."""
+    email = (os.getenv("ADMIN_EMAIL") or "").strip()
+    password = (os.getenv("ADMIN_PASSWORD") or "").strip()
+    if not email or not password:
+        return False
+    existing_admin = db.query(User).filter(User.role == "admin").first()
+    if existing_admin:
+        return False
+    db.add(User(
+        email=email,
+        hashed_password=hash_password(password),
+        role="admin",
+        shop_id=None,
+        is_active=True,
+    ))
+    db.commit()
+    print(f"[seed] Bootstrapped production admin user: {email}")
+    return True
+
+
 def seed():
+    app_env = (os.getenv("APP_ENV") or "development").strip().lower()
+    enable_seed = _env_truthy("ENABLE_SEED", default=(app_env != "production"))
+
     Base.metadata.create_all(engine)
     db = SessionLocal()
 
     try:
+        bootstrap_production_admin(db)
+
+        if not enable_seed:
+            print("[seed] Demo seeding disabled (ENABLE_SEED=false). Skipping test-shop & default passwords.")
+            return
+
         # Check if test shop already exists
         existing = db.query(Shop).filter(Shop.slug == "test-shop").first()
         if existing:

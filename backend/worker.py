@@ -1,0 +1,125 @@
+"""
+PrintQ Dedicated Document Conversion & Cleanup Worker
+=====================================================
+Runs outside the FastAPI web server so heavy LibreOffice headless
+conversions (.docx, .pptx, .xlsx, .zip) never block API requests or
+spike RAM inside the HTTP workers.
+
+Start locally (when CONVERSION_MODE=worker):
+    python worker.py
+"""
+import logging
+import os
+import signal
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from sqlalchemy import text
+
+from app.cleanup import cleanup_old_files
+from app.config import settings
+from app.database import Base, SessionLocal, engine
+from app.models import JobFile
+from app.tasks import process_job_file
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [worker] [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger("printq-worker")
+
+_STOP = False
+
+
+def _handle_signal(signum, _frame):
+    global _STOP
+    logger.info("Received signal %s — shutting down worker gracefully.", signum)
+    _STOP = True
+
+
+def claim_next_pending_job_file_id() -> int | None:
+    """
+    Atomically claim one 'pending' JobFile for processing.
+    Uses SELECT ... FOR UPDATE SKIP LOCKED on PostgreSQL and atomic
+    conditional UPDATE on SQLite so multiple worker instances never overlap.
+    """
+    db = SessionLocal()
+    try:
+        dialect = db.bind.dialect.name if db.bind else "sqlite"
+        if dialect == "postgresql":
+            row = db.execute(
+                text(
+                    "SELECT id FROM job_files "
+                    "WHERE upload_status = 'pending' "
+                    "ORDER BY id ASC "
+                    "FOR UPDATE SKIP LOCKED LIMIT 1"
+                )
+            ).first()
+            if not row:
+                return None
+            jf_id = int(row[0])
+            db.execute(
+                text("UPDATE job_files SET upload_status = 'processing' WHERE id = :id"),
+                {"id": jf_id},
+            )
+            db.commit()
+            return jf_id
+
+        # SQLite / generic fallback: atomic compare-and-set update
+        candidate = (
+            db.query(JobFile.id)
+            .filter(JobFile.upload_status == "pending")
+            .order_by(JobFile.id.asc())
+            .first()
+        )
+        if not candidate:
+            return None
+        jf_id = int(candidate[0])
+        updated = (
+            db.query(JobFile)
+            .filter(JobFile.id == jf_id, JobFile.upload_status == "pending")
+            .update({"upload_status": "processing"}, synchronize_session=False)
+        )
+        db.commit()
+        return jf_id if updated == 1 else None
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def run_worker(poll_seconds: float = 1.0):
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    Base.metadata.create_all(bind=engine)
+    os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+    logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
+
+    last_cleanup = 0.0
+    while not _STOP:
+        try:
+            now = time.time()
+            if now - last_cleanup >= 3600:
+                cleanup_old_files()
+                last_cleanup = now
+
+            jf_id = claim_next_pending_job_file_id()
+            if jf_id is not None:
+                logger.info("Converting JobFile id=%d", jf_id)
+                try:
+                    process_job_file(jf_id)
+                except Exception as exc:
+                    logger.error("JobFile id=%d failed: %s", jf_id, exc)
+                continue
+        except Exception as exc:
+            logger.error("Worker loop error: %s", exc, exc_info=True)
+
+        time.sleep(poll_seconds)
+
+
+if __name__ == "__main__":
+    run_worker()

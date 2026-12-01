@@ -68,7 +68,7 @@ PRINTERS        = dict(CFG["printers"])          # bw, color, a3
 POLL_INTERVAL   = int(CFG["agent"].get("poll_interval", 3))
 MAX_BACKOFF     = int(CFG["agent"].get("max_backoff", 60))
 SEPARATOR_PAGE      = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
-AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "true").strip().lower() in ("1", "true", "yes", "on")
+AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "false").strip().lower() in ("1", "true", "yes", "on")
 AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
 CACHE_DIR       = Path(CFG["agent"].get("cache_dir", "./cache"))
@@ -841,8 +841,8 @@ def run_setup_wizard():
     a3_p    = _pick("A3 Printer (Enter = same as B&W)", PRINTERS.get("a3", bw_p))
     sep_ans = input("\nDrop reusable blank separator sheet after each order? [Y/n]: ").strip().lower()
     sep_val = "false" if sep_ans in ("n", "no") else "true"
-    wa_ans = input("Open shop WhatsApp automatically when each order finishes printing? [Y/n]: ").strip().lower()
-    wa_val = "false" if wa_ans in ("n", "no") else "true"
+    wa_ans = input("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").strip().lower()
+    wa_val = "true" if wa_ans in ("y", "yes") else "false"
     col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [120]: ").strip()
     col_val = col_raw if col_raw.lstrip("-").isdigit() else "120"
 

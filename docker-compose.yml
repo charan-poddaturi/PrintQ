@@ -29,17 +29,39 @@ services:
       - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
       - UPLOAD_DIR=/app/uploads
       - BASE_URL=${BASE_URL:-}
+      - APP_ENV=production
+      - ENABLE_SEED=${ENABLE_SEED:-false}
+      - CONVERSION_MODE=worker
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - PLATFORM_COMMISSION_PCT=${PLATFORM_COMMISSION_PCT:-5.0}
       - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-rzp_test_XXXX}
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-rzp_secret_XXXX}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
-    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 20s
       timeout: 5s
       retries: 3
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - uploads_data:/app/uploads
+    environment:
+      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - UPLOAD_DIR=/app/uploads
+      - APP_ENV=production
+      - CONVERSION_MODE=worker
+      - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
+    command: python worker.py
 
   caddy:
     image: caddy:2-alpine

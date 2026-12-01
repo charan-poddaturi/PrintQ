@@ -11,15 +11,17 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Zero External JS CDNs & Slow-Network Ready:** Pure vanilla HTML/JS frontends, inline SVG favicon & dynamic UPI QR (`~1.5 KB`), `GZip` compression, `ETag / 304 Not Modified` agent polling, SQLite WAL + composite indexes, and PostgreSQL 16 for VPS scale.
 - **Broad Document Support:** Accepts PDF, Word (`.doc`/`.docx`), PowerPoint (`.ppt`/`.pptx`), Excel (`.xls`/`.xlsx`), OpenDocument (`.odt`/`.odp`/`.ods`), text/CSV/RTF, images (`.jpg`/`.png`/`.webp`/`.bmp`/`.gif`/`.tiff`), and `.zip` archives with LibreOffice headless + Liberation/DejaVu fonts.
 - **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
+- **Dedicated Worker + Multi-Worker API (`backend/worker.py`):** In production Docker, `api` runs with `--workers 2` (`CONVERSION_MODE=worker`) while a dedicated `worker` container executes CPU/RAM-heavy LibreOffice conversions atomically via PostgreSQL `FOR UPDATE SKIP LOCKED` — keeping uploads & queue polling fast during college exam rushes.
 - **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**
   - Routes B&W, Colour, and A3 print jobs to configured printers.
   - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
   - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
-  - Launches pre-filled customer pickup alerts directly from the shop owner's WhatsApp (`whatsapp://send` / `wa.me`) plus an `Auto-WhatsApp` dashboard toggle.
-- **Rush-Proof Counter Payments & Zero-KYC Auto-UPI:**
-  - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order, an `🔴 Unpaid (N)` filter chip, and a confirmation guard before marking unpaid orders `Collected`.
+  - Manual 1-click `💬 WhatsApp` + optional Dashboard `Auto-WhatsApp` (PC agent auto-launch defaults `false` so WhatsApp never steals focus during billing).
+- **Rush-Proof Counter Payments & Optional Auto-UPI:**
+  - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order with 1-click **`✓ Confirm UPI`** & **`💵 Cash`** primary controls, an `🔴 Unpaid (N)` filter chip, and an Unpaid guard before marking `Collected`.
   - Setting a **Shop UPI ID** displays a dynamic pre-filled UPI QR (`/s/{slug}/jobs/{token}/upi-qr.svg`) and `upi://pay` button directly to customers without gateway KYC or MDR fees.
-  - `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) supports Android SMS/notification forwarders to mark UPI payments `PAID` automatically.
+  - Optional `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) for Android SMS/notification forwarders alongside manual 1-click confirm.
+- **Production Seeding Guard (`seed.py`):** `docker-compose.yml` sets `APP_ENV=production` & `ENABLE_SEED=false` so demo shops/passwords (`admin123`) are never created on a live VPS; supports `ADMIN_EMAIL` + `ADMIN_PASSWORD` clean admin bootstrapping instead.
 - **Strict 3-Role Portals & Commission Tracking:**
   - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.
   - **Customer Storefront (`/s/{slug}`):** Isolated upload, options, live queue tracker, and token+phone-verified `My Orders`.
@@ -77,11 +79,11 @@ PrintQ ships ready for VPS deployment (`docker-compose.yml` + `Caddyfile` + Post
 # On VPS: copy example env and set SITE_ADDRESS, POSTGRES_PASSWORD, SECRET_KEY
 cp .env.example .env
 
-# Start PostgreSQL, FastAPI (runs Alembic + seed + Uvicorn), and Caddy automatic HTTPS
+# Start PostgreSQL, 2 FastAPI workers, dedicated LibreOffice worker, and Caddy HTTPS
 docker compose up -d --build
 ```
 
-For full VPS setup, DNS, and Caddy configuration, see [How.md](./How.md) and [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+For full VPS setup, `ENABLE_SEED=false` + `ADMIN_EMAIL` bootstrap, DNS, and Caddy configuration, see [How.md](./How.md) and [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -124,8 +126,9 @@ printq/
 │   │       ├── admin.py         # /api/admin/* shops, commission %, monthly settlement
 │   │       ├── payments.py      # /api/upi-webhook/{slug} & Razorpay webhook
 │   │       └── qr.py            # /api/shop/{slug}/qr.png downloadable poster
-│   ├── tests/                   # test_pricing.py + test_api.py (46 tests)
-│   ├── seed.py                  # Seeds demo shop, users, and default pricing
+│   ├── tests/                   # test_pricing.py + test_api.py (47 tests)
+│   ├── seed.py                  # Dev seeder (guarded by ENABLE_SEED in prod)
+│   ├── worker.py                # Dedicated LibreOffice/PDF conversion + cleanup worker
 │   └── Dockerfile               # Python 3.11 + LibreOffice + Liberation/DejaVu fonts
 ├── agent/
 │   ├── agent.py                 # Shop print agent, separator PDF, WhatsApp, auto-collect

@@ -169,7 +169,8 @@ def _finalize_uploaded_file(
     db.add(job_file)
     db.commit()
     db.refresh(job_file)
-    background_tasks.add_task(process_job_file, job_file.id)
+    if settings.CONVERSION_MODE != "worker":
+        background_tasks.add_task(process_job_file, job_file.id)
     return {
         "job_file_id": job_file.id,
         "original_filename": filename,

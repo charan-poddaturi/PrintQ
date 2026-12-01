@@ -60,13 +60,13 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 - **Automatic Lifecycle (`printing → ready → collected`):** Once printing completes, the agent sets `ready`, starts the `auto_collect_seconds` timer (default `120s`, set `-1` for manual collection only), and automatically marks `collected` once the pickup window elapses.
 
 #### D. Shop Owner Direct WhatsApp Notification
-- **Print Agent (`auto_whatsapp = true`):** Immediately when an order finishes printing and becomes `ready`, the shop PC opens `whatsapp://send?phone=91<10digits>&text=...` inside the shop owner's own **WhatsApp Desktop** app (with `https://wa.me/...` fallback), pre-filled with the customer's Token and ₹ total.
-- **Browser Dashboard (`Auto-WhatsApp` toggle):** Enabling `Auto-WhatsApp` in `/dashboard` automatically opens pre-filled `https://wa.me/91...` from the shop owner's browser when an order flips to `ready`, plus every row has a manual `💬 WhatsApp` button.
+- **Browser Dashboard (`💬 WhatsApp` button & `Auto-WhatsApp` toggle):** Every row has a 1-click `💬 WhatsApp` button (pre-filled pickup alert from the shop's own WhatsApp), and the Queue toolbar includes an optional `Auto-WhatsApp` browser toggle.
+- **Print Agent (`auto_whatsapp = false` by default):** Disabled by default on the counter PC so `whatsapp://send` never steals window focus while the shopkeeper is billing or editing files. Opt-in via `--setup` (`y/N`) or `agent/config.ini` if dedicated counter focus is desired.
 
 #### E. Rush-Proof `Paid / Unpaid` Counter Control & Zero-KYC Auto-UPI
-1. **Shop Owner Payment Box (`/dashboard`):**
+1. **Shop Owner Payment Box (`/dashboard` — Primary Daily Workflow):**
    - Every row shows **`🔴 UNPAID`**, **`🟡 UPI CLAIMED`** (with last-4/UTR if entered), or **`🟢 PAID (Cash / UPI)`**.
-   - Owner marks cash paid in 1 click (`💵 Cash`), confirms UPI (`📲 UPI` / `✓ Confirm UPI`), or clicks `Undo` if tapped by mistake.
+   - **1-click primary confirmation:** When a customer pays cash or their Soundbox/PhonePe/GPay Business chimes, the owner clicks **`💵 Cash`** or **`✓ Confirm UPI` / `📲 UPI`** — zero third-party fragility. Clicking `Undo` reverts mistakes.
    - **`🔴 Unpaid (N)`** toolbar chip filters only unpaid orders during peak rush.
    - **Anti-Escape Guard:** Clicking `Collected` on any unpaid order triggers a confirmation warning (`Token X (₹Y) is still UNPAID!`).
 2. **Customer Payment Box (`/s/{shop_slug}` Confirmation & `My Orders`):**
@@ -74,8 +74,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    - Customer can tap **"✓ I Paid via UPI"** (switches order to `🟡 Verifying UPI` — never self-marks `paid`) or **"💵 Paying Cash"** (`POST /s/{slug}/jobs/{token}/pay-intent`, phone-verified).
 3. **Optional Auto-UPI Webhook (`POST /api/upi-webhook/{shop_slug}`):**
    - Visible with shop `X-API-Key` in **Dashboard → Settings**.
-   - An Android SMS / notification forwarder app on the shop owner's phone forwards incoming bank/UPI alerts (`amount`, `12-digit UTR`, `PrintQ-{token}`, or `raw_text`) to `POST /api/upi-webhook/{shop_slug}`.
-   - PrintQ deduplicates by `upi_utr`, matches unique unpaid orders, and automatically flips `🔴 UNPAID` → `🟢 PAID (UPI)`.
+   - Optionally use an Android SMS/notification forwarder on the counter phone (remember to **disable Android battery optimization** so the OS doesn't kill it in background). Note that SMS formats differ across banks, so keep manual **`✓ Confirm UPI`** as your primary fast fallback.
 
 ---
 
@@ -122,16 +121,21 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    ..\backend\.venv\Scripts\python.exe test_agent.py --port 8000
    ```
 
-### C. Deploying to Production VPS (Docker + PostgreSQL + Caddy HTTPS)
-Files included in repository root: `docker-compose.yml`, `Caddyfile`, `.env.example`, `backend/Dockerfile`.
+### C. Deploying to Production VPS (Docker + Dedicated Worker + Caddy HTTPS)
+Files included in repository root: `docker-compose.yml`, `Caddyfile`, `backend/.env.example`, `backend/Dockerfile`, `backend/worker.py`.
 1. Point your domain's DNS `A` record to your VPS public IP (e.g. DigitalOcean Bangalore / AWS Lightsail Mumbai).
-2. Copy `.env.example` to `.env` on the VPS and set strong values:
+2. Set strong environment variables (`.env` next to `docker-compose.yml`):
    - `SITE_ADDRESS=your-domain.com` (Caddy automatically provisions & renews Let's Encrypt HTTPS certificates)
    - `POSTGRES_PASSWORD=<strong-password>`
    - `SECRET_KEY=<long-random-secret>`
-3. Launch the stack:
+   - `ENABLE_SEED=false` *(Default in Docker — prevents `admin123` / `staff123` / `test-shop` from ever being seeded in production)*
+   - `ADMIN_EMAIL=you@yourdomain.com` & `ADMIN_PASSWORD=<strong-password>` *(First boot creates your real admin account cleanly without demo shops)*
+3. Launch the multi-container stack:
    ```bash
    docker compose up -d --build
    ```
-   The API container automatically runs `alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1`, backed by PostgreSQL 16 and LibreOffice + Liberation/DejaVu fonts for faithful Office document conversion.
-4. Immediately log in to `https://your-domain.com/admin` and change seeded passwords or create production shop accounts.
+   - `api`: Runs `alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2` with `CONVERSION_MODE=worker` (fast non-blocking API).
+   - `worker`: Dedicated container running `python worker.py` (claims `pending` files atomically via PostgreSQL `FOR UPDATE SKIP LOCKED`, runs LibreOffice/PDF conversion & hourly cleanup isolated from API RAM/CPU).
+   - `db`: PostgreSQL 16.
+   - `caddy`: Caddy 2 HTTPS reverse proxy.
+4. Once `ADMIN_EMAIL` is created, remove `ADMIN_PASSWORD` from `.env` if desired and manage shops at `https://your-domain.com/admin`.

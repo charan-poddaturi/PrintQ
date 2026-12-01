@@ -796,3 +796,52 @@ def test_counter_payment_and_upi_webhook():
     )
     assert r_wh2.status_code == 200
     assert r_wh2.json().get("already_processed") is True
+
+
+def test_seed_prod_guard_and_worker_claim(tmp_path):
+    """seed.py refuses demo credentials in production unless ENABLE_SEED=true, and worker claims pending JobFile."""
+    import subprocess
+    from app.models import Job, JobFile
+    import worker
+
+    # Production guard check in isolated temporary SQLite DB via subprocess
+    prod_db = tmp_path / "prod_guard.db"
+    env = dict(os.environ)
+    env.update({
+        "DATABASE_URL": f"sqlite:///{prod_db}",
+        "APP_ENV": "production",
+        "ENABLE_SEED": "false",
+        "ADMIN_EMAIL": "boss@realshop.in",
+        "ADMIN_PASSWORD": "StrongProdPassword!99",
+    })
+    res = subprocess.run([sys.executable, "seed.py"], cwd=os.path.dirname(os.path.dirname(__file__)), env=env, capture_output=True, text=True)
+    assert res.returncode == 0
+    assert "Demo seeding disabled" in res.stdout
+
+    # Verify real admin exists and demo test-shop/staff123 do NOT exist
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    e2 = create_engine(f"sqlite:///{prod_db}")
+    S2 = sessionmaker(bind=e2)
+    with S2() as db2:
+        assert db2.query(Shop).filter(Shop.slug == "test-shop").first() is None
+        assert db2.query(User).filter(User.email == "admin@printq.local").first() is None
+        real_admin = db2.query(User).filter(User.email == "boss@realshop.in").first()
+        assert real_admin is not None and real_admin.role == "admin"
+
+    # Worker atomic claim picks pending JobFile cleanly once
+    with _Session() as db:
+        s = db.query(Shop).first()
+        j = Job(shop_id=s.id, token="W-001", customer_name="Worker Test", customer_phone="9000000000", status="uploaded")
+        db.add(j)
+        db.flush()
+        jf = JobFile(job_id=j.id, original_filename="pending.txt", stored_path="nonexistent.txt", upload_status="pending")
+        db.add(jf)
+        db.commit()
+        jf_id = jf.id
+
+    claimed_1 = worker.claim_next_pending_job_file_id()
+    assert claimed_1 == jf_id
+    # Second claim sees none pending (atomicity)
+    claimed_2 = worker.claim_next_pending_job_file_id()
+    assert claimed_2 is None

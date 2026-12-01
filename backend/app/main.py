@@ -41,7 +41,8 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info(f"Upload dir: {settings.UPLOAD_DIR}")
-    _start_cleanup_scheduler()
+    if settings.CONVERSION_MODE != "worker":
+        _start_cleanup_scheduler()
     yield
     logger.info("Shutting down PrintQ API.")
 

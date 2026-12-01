@@ -105,7 +105,7 @@ async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_
         index_path = frontend_dir / "index.html"
         if index_path.exists():
             html = index_path.read_text(encoding="utf-8")
-            config_json = json.dumps(_shop_config_json(shop, db))
+            config_json = json.dumps(_shop_config_json(shop, db)).replace("</", "<\\/")
             script_tag = f"<script>window.SHOP_CONFIG={config_json};</script>"
             html = html.replace("</body>", f"{script_tag}\n</body>")
             return HTMLResponse(content=html)

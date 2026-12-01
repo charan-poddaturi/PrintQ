@@ -638,6 +638,7 @@ if (!window.SHOP_CONFIG) {
     max_file_size_mb: 500,
     max_job_size_mb: 1024,
     max_files_per_job: 20,
+    upi_id: null,
     accepted_types: ".pdf,.docx,.pptx,.xlsx,.jpg,.jpeg,.png,.zip"
   };
 }
@@ -657,6 +658,7 @@ if (!window.SHOP_CONFIG) {
   let currentJobToken = null;
   let statusPollInterval = null;
   let myOrdersPollInterval = null;
+  let _lastPayBoxKey = '';
 
   function myOrdersKey() { return `printq_my_orders_${C.shop_slug}`; }
   function getSavedOrders() {
@@ -1307,8 +1309,11 @@ if (!window.SHOP_CONFIG) {
   function renderConfirmPayBox(token, phone, status, payStatus, totalPrice) {
     const box = document.getElementById('confirm-pay-box');
     if (!box) return;
-    if (status === 'cancelled' || status === 'failed') { box.innerHTML = ''; return; }
+    if (status === 'cancelled' || status === 'failed') { _lastPayBoxKey = ''; box.innerHTML = ''; return; }
     const amt = Number(totalPrice || 0).toFixed(2);
+    const key = `${token}|${payStatus}|${C.upi_id ? 1 : 0}|${amt}`;
+    if (key === _lastPayBoxKey) return;
+    _lastPayBoxKey = key;
     if (payStatus === 'paid') {
       box.innerHTML = `<div class="alert alert-success" style="margin:0;">✅ <strong>Payment Confirmed (₹${amt})</strong> — Collect your prints at the counter.</div>`;
       return;
@@ -1477,6 +1482,7 @@ if (!window.SHOP_CONFIG) {
     if (statusPollInterval) clearInterval(statusPollInterval);
     uploadedFiles = [];
     currentJobToken = null;
+    _lastPayBoxKey = '';
     document.getElementById('file-list').innerHTML = '';
     document.getElementById('upload-action').style.display = 'none';
     document.getElementById('upload-global-error').innerHTML = '';

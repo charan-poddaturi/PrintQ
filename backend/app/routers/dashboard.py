@@ -1004,6 +1004,8 @@ async def dashboard_job_detail(
         "commission_amount": job.commission_amount,
         "payment_method": job.payment_method,
         "payment_status": job.payment_status,
+        "upi_utr": job.upi_utr,
+        "priority": job.priority or 0,
         "notes": job.notes,
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,

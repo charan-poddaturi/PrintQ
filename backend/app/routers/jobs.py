@@ -84,6 +84,7 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
                     "paper_type": paper_name,
                     "copies": jf.copies,
                     "pages_per_sheet": jf.pages_per_sheet,
+                    "nup_applied": bool((jf.pages_per_sheet or 1) > 1),
                     "page_range": jf.page_range,
                     "orientation": jf.orientation,
                     "binding_type": binding_name,
@@ -293,8 +294,18 @@ async def stream_pdf(
     if not os.path.exists(abs_pdf):
         raise HTTPException(status_code=404, detail="PDF file missing on disk")
 
+    stream_path = abs_pdf
+    pps = int(jf.pages_per_sheet or 1)
+    if pps > 1:
+        from app import file_handler
+        range_sig = hashlib.sha256(str(jf.page_range or "").encode()).hexdigest()[:8]
+        nup_path = f"{abs_pdf}_nup{pps}_{range_sig}.pdf"
+        if not os.path.exists(nup_path):
+            file_handler.impose_nup_pdf(abs_pdf, pps, nup_path, page_range=jf.page_range)
+        stream_path = nup_path
+
     def iter_file():
-        with open(abs_pdf, "rb") as f:
+        with open(stream_path, "rb") as f:
             while chunk := f.read(65536):
                 yield chunk
 

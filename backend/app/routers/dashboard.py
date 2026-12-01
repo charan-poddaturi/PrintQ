@@ -138,10 +138,23 @@ async def get_queue(
         )
         file_counts = {jid: cnt for jid, cnt in rows}
 
+    stalled_cutoff = datetime.utcnow() - timedelta(minutes=10)
+    stalled_jobs = [
+        {
+            "id": j.id,
+            "token": j.token,
+            "customer_name": j.customer_name,
+            "minutes_stuck": max(10, int((datetime.utcnow() - (j.updated_at or j.created_at)).total_seconds() // 60)),
+        }
+        for j in jobs
+        if j.status == "printing" and (j.updated_at or j.created_at) and (j.updated_at or j.created_at) < stalled_cutoff
+    ]
+
     return {
         "agent_online": agent_online,
         "agent_paused": agent_paused,
         "paused_reason": paused_reason,
+        "stalled_jobs": stalled_jobs,
         "auto_print": auto_print,
         "printer_names": printer_names,
         "shop_name": shop.name,

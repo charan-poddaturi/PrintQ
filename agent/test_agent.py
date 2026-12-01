@@ -36,6 +36,8 @@ import sqlite3
 from agent import (
     ensure_blank_separator_pdf,
     build_whatsapp_url,
+    build_sumatra_settings,
+    enqueue_sync,
     init_db,
     mark_printed,
     already_printed,
@@ -67,14 +69,18 @@ def run_tests():
         jobs = jobs if isinstance(jobs, list) else jobs.get("jobs", [])
         check("Jobs list is a list", isinstance(jobs, list), f"count={len(jobs)}")
 
-    # 3. Blank separator PDF valid 1-page A4
+    # 3. Blank separator PDF valid 1-page A4 with clean xref (0 warnings)
     sep_path = ensure_blank_separator_pdf()
     sep_bytes = sep_path.read_bytes()
-    reader = pypdf.PdfReader(str(sep_path))
+    import warnings
+    with warnings.catch_warnings(record=True) as w_list:
+        warnings.simplefilter("always")
+        reader = pypdf.PdfReader(str(sep_path))
+        xref_clean = not any("startxref" in str(w.message).lower() for w in w_list)
     all_pass &= check(
         "Blank separator PDF",
-        sep_bytes.startswith(b"%PDF") and len(reader.pages) == 1,
-        f"pages={len(reader.pages)}, bytes={len(sep_bytes)}",
+        sep_bytes.startswith(b"%PDF") and len(reader.pages) == 1 and xref_clean,
+        f"pages={len(reader.pages)}, bytes={len(sep_bytes)}, clean_xref={xref_clean}",
     )
 
     # 4. Local idempotency & WhatsApp URL helper
@@ -105,6 +111,17 @@ def run_tests():
         "Virtual PDF printer health passes",
         get_printer_health("Microsoft Print to PDF")["ok"] is True,
     )
+
+    # 6. Sumatra settings never emit N-up 'Nx' flag & pending_sync outbox persists cleanly
+    s_str = build_sumatra_settings({"sides": "double", "color_mode": "bw", "paper_size": "A4", "pages_per_sheet": 4})
+    all_pass &= check(
+        "Sumatra settings exclude N-up Nx collision",
+        "4x" not in s_str and "duplex" in s_str,
+        s_str,
+    )
+    enqueue_sync(mem, "PATCH", "/api/jobs/999/status", {"status": "ready"})
+    queued_sync_cnt = mem.execute("SELECT COUNT(*) FROM pending_sync").fetchone()[0]
+    all_pass &= check("pending_sync outbox queues failed PATCH", queued_sync_cnt == 1, f"rows={queued_sync_cnt}")
 
     print()
     if all_pass:

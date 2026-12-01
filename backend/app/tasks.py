@@ -41,7 +41,12 @@ def process_job_file(job_file_id: int):
         if not job_file:
             raise ValueError(f"JobFile {job_file_id} not found")
 
+        from datetime import datetime
         job_file.upload_status = "processing"
+        if not job_file.processing_started_at:
+            job_file.processing_started_at = datetime.utcnow()
+        if not job_file.processing_attempts:
+            job_file.processing_attempts = 1
         db.commit()
         db.refresh(job_file)
 

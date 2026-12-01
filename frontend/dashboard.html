@@ -343,6 +343,7 @@
       <span class="refresh-info" id="refresh-info">Refreshes every 3s</span>
     </div>
     <div id="printer-fault-banner"></div>
+    <div id="stalled-jobs-banner"></div>
     <div id="queue-alert"></div>
     <div class="table-wrap">
       <table id="queue-table">
@@ -835,6 +836,23 @@
           }
           lastPausedReason = '';
           faultBanner.innerHTML = '';
+        }
+      }
+      const stalledBanner = document.getElementById('stalled-jobs-banner');
+      if (stalledBanner) {
+        const stalled = Array.isArray(data.stalled_jobs) ? data.stalled_jobs : [];
+        if (stalled.length) {
+          stalledBanner.innerHTML = stalled.map(s => `
+            <div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <span>⚠️ <strong>Interrupted Print Job:</strong> Token <strong>${esc(s.token)}</strong> (${esc(s.customer_name)}) stuck in <em>printing</em> for ${s.minutes_stuck}+ min.</span>
+              <span style="display:flex;gap:6px;">
+                <button class="btn btn-sm btn-secondary" onclick="triggerReprint(${s.id})">🔁 Reprint</button>
+                <button class="btn btn-sm btn-secondary" onclick="patchStatus(${s.id},'ready')">✅ Mark Ready</button>
+              </span>
+            </div>
+          `).join('');
+        } else {
+          stalledBanner.innerHTML = '';
         }
       }
       if (typeof data.auto_print === 'boolean') {

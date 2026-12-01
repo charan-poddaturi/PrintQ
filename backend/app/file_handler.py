@@ -166,7 +166,7 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=90,
                 env=env,
             )
             if result.returncode != 0:
@@ -278,6 +278,68 @@ def generate_thumbnail(pdf_path: str, out_path: str) -> str:
     placeholder = Image.new("RGB", (300, 400), color=(180, 180, 180))
     placeholder.save(out_path, "PNG")
     return out_path
+
+
+def impose_nup_pdf(
+    src_pdf_path: str,
+    pages_per_sheet: int,
+    out_pdf_path: str,
+    page_range: str | None = None,
+) -> str:
+    """
+    Create a print-ready N-up PDF (2-up, 4-up, or 6-up onto A4 sheets) using pypdf.
+    Filters `page_range` (1-based) BEFORE imposition so the physical printout matches pricing.
+    """
+    from app.pricing import parse_page_range
+
+    reader = pypdf.PdfReader(src_pdf_path)
+    total = len(reader.pages)
+    indices = [p - 1 for p in parse_page_range(page_range, total) if 1 <= p <= total]
+    selected = [reader.pages[i] for i in indices] if indices else list(reader.pages)
+
+    pps = int(pages_per_sheet or 1)
+    if pps <= 1:
+        writer = pypdf.PdfWriter()
+        for pg in selected:
+            writer.add_page(pg)
+        with open(out_pdf_path, "wb") as f:
+            writer.write(f)
+        return out_pdf_path
+
+    # Grid layout: 2-up = 2x1 landscape A4, 4-up = 2x2 portrait A4, 6-up = 3x2 landscape A4
+    if pps == 2:
+        cols, rows, sheet_w, sheet_h = 2, 1, 842.0, 595.0
+    elif pps <= 4:
+        cols, rows, sheet_w, sheet_h = 2, 2, 595.0, 842.0
+    else:
+        cols, rows, sheet_w, sheet_h = 3, 2, 842.0, 595.0
+
+    per_sheet = cols * rows
+    cell_w = sheet_w / cols
+    cell_h = sheet_h / rows
+    margin = 6.0
+
+    writer = pypdf.PdfWriter()
+    for start in range(0, len(selected), per_sheet):
+        batch = selected[start:start + per_sheet]
+        sheet = writer.add_blank_page(width=sheet_w, height=sheet_h)
+        for idx, page in enumerate(batch):
+            col = idx % cols
+            row_from_top = idx // cols
+            row_from_bottom = (rows - 1) - row_from_top
+
+            pw = float(page.mediabox.width) or 595.0
+            ph = float(page.mediabox.height) or 842.0
+            scale = min((cell_w - 2 * margin) / pw, (cell_h - 2 * margin) / ph)
+            tx = col * cell_w + (cell_w - pw * scale) / 2.0
+            ty = row_from_bottom * cell_h + (cell_h - ph * scale) / 2.0
+
+            op = pypdf.Transformation().scale(scale, scale).translate(tx, ty)
+            sheet.merge_transformed_page(page, op)
+
+    with open(out_pdf_path, "wb") as f:
+        writer.write(f)
+    return out_pdf_path
 
 
 def get_file_url(stored_path: str, base_url: str) -> str:

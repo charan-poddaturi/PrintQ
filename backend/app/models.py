@@ -134,6 +134,8 @@ class JobFile(Base):
     notes = Column(String, nullable=True)
     price = Column(Float, default=0.0)
     upload_status = Column(String, default="pending")
+    processing_attempts = Column(Integer, default=0)
+    processing_started_at = Column(DateTime, nullable=True)
     error_message = Column(String, nullable=True)
     thumbnail_path = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

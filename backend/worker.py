@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from datetime import datetime, timedelta
 from sqlalchemy import text
 
 from app.cleanup import cleanup_old_files
@@ -61,7 +62,13 @@ def claim_next_pending_job_file_id() -> int | None:
                 return None
             jf_id = int(row[0])
             db.execute(
-                text("UPDATE job_files SET upload_status = 'processing' WHERE id = :id"),
+                text(
+                    "UPDATE job_files "
+                    "SET upload_status = 'processing', "
+                    "    processing_attempts = COALESCE(processing_attempts, 0) + 1, "
+                    "    processing_started_at = NOW() AT TIME ZONE 'UTC' "
+                    "WHERE id = :id"
+                ),
                 {"id": jf_id},
             )
             db.commit()
@@ -77,13 +84,66 @@ def claim_next_pending_job_file_id() -> int | None:
         if not candidate:
             return None
         jf_id = int(candidate[0])
+        now = datetime.utcnow()
         updated = (
             db.query(JobFile)
             .filter(JobFile.id == jf_id, JobFile.upload_status == "pending")
-            .update({"upload_status": "processing"}, synchronize_session=False)
+            .update(
+                {
+                    "upload_status": "processing",
+                    "processing_attempts": (JobFile.processing_attempts or 0) + 1,
+                    "processing_started_at": now,
+                },
+                synchronize_session=False,
+            )
         )
         db.commit()
         return jf_id if updated == 1 else None
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def reclaim_stale_processing_files(stale_seconds: int = 300, max_attempts: int = 2) -> dict:
+    """
+    Reclaim JobFiles stuck in 'processing' >5 minutes (e.g. LibreOffice crash/OOM).
+    Retries once; marks permanently 'error' after 2 failed attempts so bad files
+    never clog the conversion worker.
+    """
+    db = SessionLocal()
+    requeued = 0
+    failed = 0
+    try:
+        cutoff = datetime.utcnow() - timedelta(seconds=stale_seconds)
+        stuck = (
+            db.query(JobFile)
+            .filter(
+                JobFile.upload_status == "processing",
+                (JobFile.processing_started_at < cutoff)
+                | (
+                    JobFile.processing_started_at.is_(None)
+                    & (JobFile.created_at < cutoff)
+                ),
+            )
+            .all()
+        )
+        for jf in stuck:
+            attempts = int(jf.processing_attempts or 1)
+            if attempts < max_attempts:
+                jf.upload_status = "pending"
+                jf.processing_started_at = None
+                requeued += 1
+                logger.warning("Reclaimed stale JobFile id=%d for retry (attempt %d)", jf.id, attempts + 1)
+            else:
+                jf.upload_status = "error"
+                jf.error_message = f"Conversion timed out after {attempts} attempts"
+                failed += 1
+                logger.error("Marked stale JobFile id=%d as error after %d attempts", jf.id, attempts)
+        if stuck:
+            db.commit()
+        return {"requeued": requeued, "failed": failed}
     except Exception:
         db.rollback()
         raise
@@ -100,12 +160,16 @@ def run_worker(poll_seconds: float = 1.0):
     logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
 
     last_cleanup = 0.0
+    last_reap = 0.0
     while not _STOP:
         try:
             now = time.time()
             if now - last_cleanup >= 3600:
                 cleanup_old_files()
                 last_cleanup = now
+            if now - last_reap >= 30:
+                reclaim_stale_processing_files()
+                last_reap = now
 
             jf_id = claim_next_pending_job_file_id()
             if jf_id is not None:

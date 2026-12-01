@@ -16,6 +16,7 @@ Features
 """
 
 import configparser
+import ctypes
 import json
 import logging
 import os
@@ -113,7 +114,42 @@ def init_db(conn: sqlite3.Connection):
             collected   INTEGER NOT NULL DEFAULT 0
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS pending_sync (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            method      TEXT NOT NULL,
+            path        TEXT NOT NULL,
+            payload     TEXT NOT NULL,
+            created_at  TEXT NOT NULL
+        )
+    """)
     conn.commit()
+
+def enqueue_sync(conn: sqlite3.Connection, method: str, path: str, payload: dict):
+    conn.execute(
+        "INSERT INTO pending_sync (method, path, payload, created_at) VALUES (?, ?, ?, ?)",
+        (method.upper(), path, json.dumps(payload), datetime.utcnow().isoformat()),
+    )
+    conn.commit()
+
+def flush_pending_sync(conn: sqlite3.Connection):
+    """Retry any status/sync calls queued during temporary Wi-Fi outages."""
+    rows = conn.execute(
+        "SELECT id, method, path, payload FROM pending_sync ORDER BY id ASC"
+    ).fetchall()
+    for row_id, method, path, payload_raw in rows:
+        try:
+            payload = json.loads(payload_raw)
+        except Exception:
+            conn.execute("DELETE FROM pending_sync WHERE id = ?", (row_id,))
+            conn.commit()
+            continue
+        ok = api_patch(path, payload) if method == "PATCH" else api_post(path, payload)
+        if not ok:
+            break  # server still unreachable — retry on next cycle
+        conn.execute("DELETE FROM pending_sync WHERE id = ?", (row_id,))
+        conn.commit()
+        log.info("Flushed queued %s %s ✓", method, path)
 
 def mark_printed(conn: sqlite3.Connection, job_id: int, status: str, print_attempt: int = 1):
     now = datetime.utcnow().isoformat()
@@ -162,7 +198,15 @@ def process_auto_collect(conn: sqlite3.Connection):
         res = api_get(f"/api/jobs/{job_id}")
         if res is None or not res.ok:
             continue
-        cur_status = (res.json() or {}).get("status")
+        job_data = res.json() or {}
+        cur_status = job_data.get("status")
+        if cur_status in ("collected", "cancelled", "failed"):
+            conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
+            conn.commit()
+            continue
+        # Safety: never auto-collect an unpaid order so rush unpaid debt stays pinned
+        if (job_data.get("payment_status") or "").lower() != "paid":
+            continue
         if cur_status in ("ready", "printed"):
             if api_patch(f"/api/jobs/{job_id}/status", {
                 "status": "collected",
@@ -171,9 +215,6 @@ def process_auto_collect(conn: sqlite3.Connection):
                 conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
                 conn.commit()
                 log.info("Job id=%d → auto-collected ✓", job_id)
-        elif cur_status in ("collected", "cancelled", "failed"):
-            conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
-            conn.commit()
 
 # ── API helpers ───────────────────────────────────────────────────────────────
 
@@ -316,7 +357,9 @@ def download_file(job_id: int, file_id: int) -> Optional[Path]:
 def build_sumatra_settings(file_opts: dict) -> str:
     """
     Build -print-settings string for SumatraPDF.
-    E.g. "duplex,color,paper=A4,2x,odd"
+    E.g. "duplex,monochrome,paper=A4,portrait"
+    Note: N-up imposition (pages_per_sheet) is imposed server-side into the PDF;
+    {N}x in SumatraPDF is reserved exclusively for copy count.
     """
     parts = []
 
@@ -337,11 +380,6 @@ def build_sumatra_settings(file_opts: dict) -> str:
     # Paper size
     paper_size = (file_opts.get("paper_size") or "A4").upper()
     parts.append(f"paper={paper_size}")
-
-    # Pages per sheet
-    pps = int(file_opts.get("pages_per_sheet") or 1)
-    if pps > 1:
-        parts.append(f"{pps}x")
 
     # Orientation
     orientation = (file_opts.get("orientation") or "auto").lower()
@@ -367,7 +405,7 @@ def build_lp_args(file_opts: dict, printer: str, pdf_path: Path, copies: int) ->
         "-o", color,
         "-o", f"media={paper}",
     ]
-    if pps > 1:
+    if pps > 1 and not file_opts.get("nup_applied"):
         args += ["-o", f"number-up={pps}"]
     return args
 
@@ -597,8 +635,10 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int) -> bool:
         file_opts.get("page_range"), file_opts.get("page_count", 9999)
     )
     settings_str = build_sumatra_settings(file_opts)
-    if page_range:
-        settings_str = f"{settings_str},page={page_range}"
+    # SumatraPDF takes bare page ranges (e.g. "1-5,8"), NEVER a "page=" prefix.
+    # If N-up was already imposed on the server PDF, page_range was already applied.
+    if page_range and not file_opts.get("nup_applied"):
+        settings_str = f"{settings_str},{page_range}"
 
     if IS_WINDOWS:
         sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
@@ -741,19 +781,30 @@ def print_job_ticket(job: dict):
 
 # ── Blank separator page (zero-ink order divider) ─────────────────────────────
 
-_BLANK_A4_PDF = (
-    b"%PDF-1.4\n"
-    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n"
-    b"xref\n0 4\n"
-    b"0000000000 65535 f \n"
-    b"0000000009 00000 n \n"
-    b"0000000052 00000 n \n"
-    b"0000000101 00000 n \n"
-    b"trailer<</Size 4/Root 1 0 R>>\n"
-    b"startxref\n164\n%%EOF\n"
-)
+def build_blank_a4_pdf() -> bytes:
+    """Build a spec-compliant 1-page blank A4 PDF with exact byte xref offsets."""
+    objs = [
+        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n",
+        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n",
+        b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n",
+    ]
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_offset = len(buf)
+    buf.extend(f"xref\n0 {len(objs) + 1}\n".encode())
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \n".encode())
+    buf.extend(
+        f"trailer<</Size {len(objs) + 1}/Root 1 0 R>>\nstartxref\n{xref_offset}\n%%EOF\n".encode()
+    )
+    return bytes(buf)
+
+
+_BLANK_A4_PDF = build_blank_a4_pdf()
 
 
 def ensure_blank_separator_pdf() -> Path:
@@ -899,13 +950,15 @@ def process_job(job: dict, conn: sqlite3.Connection):
         mark_printed(conn, job_id, "ready", attempt)
         log.warning("Job %s → partial ready (%d ok, %d failed)", token, printed_count, failed_count)
 
-    ok = api_patch(f"/api/jobs/{job_id}/status", {
+    sync_payload = {
         "status": new_status,
         "agent_note": f"Agent: {printed_count}/{len(files)} files printed"
-    })
+    }
+    ok = api_patch(f"/api/jobs/{job_id}/status", sync_payload)
     if not ok:
-        log.warning("Could not report status for job %s — will retry next poll", token)
-    elif new_status == "ready":
+        enqueue_sync(conn, "PATCH", f"/api/jobs/{job_id}/status", sync_payload)
+        log.warning("Could not report status for job %s — queued in pending_sync", token)
+    if new_status == "ready":
         record_ready_job(conn, job_id)
         notify_owner_whatsapp(job)
 
@@ -919,6 +972,45 @@ def process_job(job: dict, conn: sqlite3.Connection):
 
 # ── Main poll loop ────────────────────────────────────────────────────────────
 
+def check_interrupted_printing_jobs():
+    """
+    On agent startup after a crash/power-cut, warn in logs for any jobs stuck
+    in 'printing' >10 minutes instead of blindly auto-reprinting half-done stacks.
+    Shop staff get a 1-click Reprint / Mark Ready alert banner in /dashboard.
+    """
+    r = api_get("/api/jobs", params={"status": "printing"})
+    if not r or not r.ok:
+        return
+    try:
+        jobs = r.json() if isinstance(r.json(), list) else r.json().get("jobs", [])
+    except Exception:
+        return
+    now = datetime.utcnow()
+    for j in jobs:
+        upd = j.get("updated_at")
+        try:
+            dt = datetime.fromisoformat(upd) if upd else None
+        except Exception:
+            dt = None
+        if dt and (now - dt).total_seconds() > 600:
+            log.warning(
+                "Interrupted job %s (id=%s) still in 'printing' (>10m) — review in Dashboard to Reprint or Mark Ready.",
+                j.get("token_number", j.get("id")),
+                j.get("id"),
+            )
+
+
+def _set_windows_keep_awake(active: bool):
+    if not IS_WINDOWS:
+        return
+    try:
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED = 0x80000001; reset = 0x80000000
+        flags = 0x80000001 if active else 0x80000000
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception as e:
+        log.debug("SetThreadExecutionState failed: %s", e)
+
+
 def run():
     log.info("PrintQ Agent starting — server=%s (spooler_monitor=%s)", SERVER_URL, HAS_WIN32PRINT)
     if API_KEY == "PASTE_YOUR_API_KEY_HERE":
@@ -927,70 +1019,100 @@ def run():
 
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     init_db(conn)
+    _set_windows_keep_awake(True)
+    flush_pending_sync(conn)
+    check_interrupted_printing_jobs()
 
     backoff = POLL_INTERVAL
     consecutive_errors = 0
     was_paused = False
 
-    while True:
-        try:
-            printers_ok, pause_reason, health_map = check_all_printers_health()
-            if not printers_ok:
-                if not was_paused:
-                    log.warning("AUTO-PAUSED queue due to hardware fault: %s", pause_reason)
-                maybe_heartbeat(force=not was_paused, pause_reason=pause_reason, health_map=health_map)
-                was_paused = True
+    try:
+        while True:
+            try:
+                flush_pending_sync(conn)
+                printers_ok, pause_reason, health_map = check_all_printers_health()
+                if not printers_ok:
+                    if not was_paused:
+                        log.warning("AUTO-PAUSED queue due to hardware fault: %s", pause_reason)
+                    maybe_heartbeat(force=not was_paused, pause_reason=pause_reason, health_map=health_map)
+                    was_paused = True
+                    process_auto_collect(conn)
+                    time.sleep(POLL_INTERVAL)
+                    continue
+
+                if was_paused:
+                    log.info("Printer fault cleared — AUTO-RESUMING print queue ✓")
+                    maybe_heartbeat(force=True, pause_reason=None, health_map=health_map)
+                    was_paused = False
+                else:
+                    maybe_heartbeat(health_map=health_map)
+
                 process_auto_collect(conn)
-                time.sleep(POLL_INTERVAL)
-                continue
+                jobs = fetch_queued_jobs()
+                consecutive_errors = 0
+                backoff = POLL_INTERVAL
 
-            if was_paused:
-                log.info("Printer fault cleared — AUTO-RESUMING print queue ✓")
-                maybe_heartbeat(force=True, pause_reason=None, health_map=health_map)
-                was_paused = False
-            else:
-                maybe_heartbeat(health_map=health_map)
+                next_job = None
+                for job in jobs:
+                    attempt = int(job.get("print_attempt") or 1)
+                    if not already_printed(conn, job["id"], attempt):
+                        next_job = job
+                        break
 
-            process_auto_collect(conn)
-            jobs = fetch_queued_jobs()
-            consecutive_errors = 0
-            backoff = POLL_INTERVAL
+                if next_job is not None:
+                    job_id = next_job["id"]
+                    attempt = int(next_job.get("print_attempt") or 1)
+                    try:
+                        process_job(next_job, conn)
+                    except Exception as e:
+                        log.exception("Unexpected error processing job %d: %s", job_id, e)
+                        err_payload = {
+                            "status": "failed",
+                            "agent_note": f"Agent exception: {e}"
+                        }
+                        mark_printed(conn, job_id, "failed", attempt)
+                        if not api_patch(f"/api/jobs/{job_id}/status", err_payload):
+                            enqueue_sync(conn, "PATCH", f"/api/jobs/{job_id}/status", err_payload)
+                    continue
 
-            next_job = None
-            for job in jobs:
-                attempt = int(job.get("print_attempt") or 1)
-                if not already_printed(conn, job["id"], attempt):
-                    next_job = job
-                    break
+            except Exception as e:
+                consecutive_errors += 1
+                backoff = min(backoff * 2, MAX_BACKOFF)
+                log.warning("Poll error #%d: %s — sleeping %ds", consecutive_errors, e, backoff)
 
-            if next_job is not None:
-                job_id = next_job["id"]
-                attempt = int(next_job.get("print_attempt") or 1)
-                try:
-                    process_job(next_job, conn)
-                except Exception as e:
-                    log.exception("Unexpected error processing job %d: %s", job_id, e)
-                    api_patch(f"/api/jobs/{job_id}/status", {
-                        "status": "failed",
-                        "agent_note": f"Agent exception: {e}"
-                    })
-                    mark_printed(conn, job_id, "failed", attempt)
-                continue
-
-        except Exception as e:
-            consecutive_errors += 1
-            backoff = min(backoff * 2, MAX_BACKOFF)
-            log.warning("Poll error #%d: %s — sleeping %ds", consecutive_errors, e, backoff)
-
-        time.sleep(backoff)
+            time.sleep(backoff)
+    finally:
+        _set_windows_keep_awake(False)
 
 # ── Windows auto-start ────────────────────────────────────────────────────────
 
 def install_autostart():
-    """Add agent to Windows startup registry (run as admin not required for HKCU)."""
+    """Register PrintQAgent in Windows Task Scheduler (with HKCU Run fallback)."""
     if not IS_WINDOWS:
         print("Auto-start only implemented for Windows.")
         return
+    exe_path = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        cmd = f'"{exe_path}"'
+    else:
+        script_path = Path(__file__).resolve()
+        # Use pythonw.exe if available so closing black cmd windows won't kill agent
+        pyw = exe_path.with_name("pythonw.exe")
+        runner = pyw if pyw.exists() else exe_path
+        cmd = f'"{runner}" "{script_path}"'
+
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Create", "/F", "/TN", "PrintQAgent", "/SC", "ONLOGON", "/TR", cmd],
+            capture_output=True, text=True, timeout=10,
+        )
+        if res.returncode == 0:
+            print(f"Task Scheduler auto-start registered: PrintQAgent -> {cmd}")
+            return
+    except Exception:
+        pass
+
     try:
         import winreg
         key = winreg.OpenKey(
@@ -998,21 +1120,19 @@ def install_autostart():
             r"Software\Microsoft\Windows\CurrentVersion\Run",
             0, winreg.KEY_SET_VALUE
         )
-        exe_path = Path(sys.executable).resolve()
-        if getattr(sys, "frozen", False):
-            cmd = f'"{exe_path}"'
-        else:
-            script_path = Path(__file__).resolve()
-            cmd = f'"{exe_path}" "{script_path}"'
         winreg.SetValueEx(key, "PrintQAgent", 0, winreg.REG_SZ, cmd)
         winreg.CloseKey(key)
-        print(f"Auto-start registered: {cmd}")
+        print(f"Registry auto-start registered: {cmd}")
     except Exception as e:
         print(f"Could not register auto-start: {e}")
 
 def uninstall_autostart():
     if not IS_WINDOWS:
         return
+    try:
+        subprocess.run(["schtasks", "/Delete", "/F", "/TN", "PrintQAgent"], capture_output=True, timeout=10)
+    except Exception:
+        pass
     try:
         import winreg
         key = winreg.OpenKey(

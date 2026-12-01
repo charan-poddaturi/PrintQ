@@ -16,6 +16,17 @@ pyinstaller ^
   --hidden-import "win32print" ^
   agent.py
 
+pyinstaller ^
+  --onefile ^
+  --noconsole ^
+  --name "PrintQAgentBackground" ^
+  --icon NONE ^
+  --add-data "config.ini;." ^
+  --hidden-import "win32api" ^
+  --hidden-import "win32print" ^
+  agent.py
+
 echo.
-echo Done! Distribute: dist\PrintQAgent.exe + config.ini
-echo Edit config.ini with your server URL and API key before running.
+echo Done!
+echo  - Interactive setup: dist\PrintQAgent.exe --setup
+echo  - Windowless service: dist\PrintQAgentBackground.exe

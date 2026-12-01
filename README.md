@@ -90,7 +90,7 @@ For full VPS setup, `ENABLE_SEED=false` + `ADMIN_EMAIL` bootstrap, DNS, and Cadd
 ## Running Tests
 
 ```powershell
-# All backend unit + live API integration tests (47 tests)
+# All backend unit + live API integration tests (49 tests)
 cd backend
 .venv\Scripts\pytest.exe tests/ -v --tb=short
 
@@ -126,7 +126,7 @@ printq/
 │   │       ├── admin.py         # /api/admin/* shops, commission %, monthly settlement
 │   │       ├── payments.py      # /api/upi-webhook/{slug} & Razorpay webhook
 │   │       └── qr.py            # /api/shop/{slug}/qr.png downloadable poster
-│   ├── tests/                   # test_pricing.py + test_api.py (47 tests)
+│   ├── tests/                   # test_pricing.py + test_api.py (49 tests)
 │   ├── seed.py                  # Dev seeder (guarded by ENABLE_SEED in prod)
 │   ├── worker.py                # Dedicated LibreOffice/PDF conversion + cleanup worker
 │   └── Dockerfile               # Python 3.11 + LibreOffice + Liberation/DejaVu fonts

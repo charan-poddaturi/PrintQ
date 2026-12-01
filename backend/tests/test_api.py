@@ -874,3 +874,53 @@ def test_agent_hardware_fault_heartbeat_alert():
     q_resumed = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
     assert q_resumed["agent_paused"] is False
     assert q_resumed["paused_reason"] is None
+
+
+def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
+    """Server-side N-up imposition reduces sheet count cleanly, stale JobFile reaps after 2 attempts, and stalled printing >10m flags Dashboard."""
+    from datetime import datetime, timedelta
+    import pypdf
+    from app import file_handler
+    from app.models import Job, JobFile
+    import worker
+
+    # 1. N-up imposition: 4 portrait pages @ 2-per-sheet -> 2 imposed pages
+    src_pdf = tmp_path / "four.pdf"
+    w = pypdf.PdfWriter()
+    for _ in range(4):
+        w.add_blank_page(width=595, height=842)
+    with open(src_pdf, "wb") as f:
+        w.write(f)
+
+    out_nup = tmp_path / "two_up.pdf"
+    file_handler.impose_nup_pdf(str(src_pdf), 2, str(out_nup), page_range="1-4")
+    r_nup = pypdf.PdfReader(str(out_nup))
+    assert len(r_nup.pages) == 2
+
+    # 2. Worker stale processing reaper: attempt 1 -> requeued, attempt 2 -> error
+    with _Session() as db:
+        s = db.query(Shop).first()
+        j = Job(shop_id=s.id, token="R-001", customer_name="Reaper User", customer_phone="9000000000", status="printing")
+        j.updated_at = datetime.utcnow() - timedelta(minutes=15)
+        db.add(j)
+        db.flush()
+
+        old_ts = datetime.utcnow() - timedelta(minutes=10)
+        jf1 = JobFile(job_id=j.id, original_filename="r1.pdf", stored_path="x.pdf", upload_status="processing", processing_attempts=1, processing_started_at=old_ts)
+        jf2 = JobFile(job_id=j.id, original_filename="r2.pdf", stored_path="y.pdf", upload_status="processing", processing_attempts=2, processing_started_at=old_ts)
+        db.add_all([jf1, jf2])
+        db.commit()
+        jf1_id, jf2_id = jf1.id, jf2.id
+
+    res_reap = worker.reclaim_stale_processing_files(stale_seconds=300, max_attempts=2)
+    assert res_reap["requeued"] >= 1 and res_reap["failed"] >= 1
+
+    with _Session() as db:
+        assert db.query(JobFile).filter(JobFile.id == jf1_id).first().upload_status == "pending"
+        assert db.query(JobFile).filter(JobFile.id == jf2_id).first().upload_status == "error"
+
+    # 3. Dashboard reports stalled job stuck in 'printing' > 10 minutes
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    q_data = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
+    assert any(st["token"] == "R-001" for st in q_data.get("stalled_jobs", []))

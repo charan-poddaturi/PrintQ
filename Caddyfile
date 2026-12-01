@@ -1,6 +1,7 @@
-# Replace {$DOMAIN} with your domain (e.g. printq.yourdomain.com)
-# Caddy automatically provisions Let's Encrypt HTTPS certificates.
-{$DOMAIN:localhost} {
+# Set SITE_ADDRESS in .env:
+#   - Before pointing DNS: SITE_ADDRESS=:80       (serves HTTP on VPS IP directly)
+#   - With a real domain: SITE_ADDRESS=printq.in (automatic Let's Encrypt HTTPS)
+{$SITE_ADDRESS::80} {
     request_body {
         max_size 600MB
     }

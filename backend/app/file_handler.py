@@ -2,11 +2,12 @@ import os
 import shutil
 import subprocess
 import pathlib
-import io
 import tempfile
+import textwrap
+import xml.etree.ElementTree as ET
 import zipfile
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 try:
     import pypdf
@@ -16,11 +17,100 @@ except ImportError:
     PDF_LIB = "pypdf2"
 
 
-SUPPORTED_LIBRE = {".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".odt", ".odp", ".ods"}
+SUPPORTED_LIBRE = {
+    ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls",
+    ".odt", ".odp", ".ods", ".rtf", ".csv", ".txt",
+}
 SUPPORTED_IMAGE = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".webp"}
 SUPPORTED_PDF   = {".pdf"}
 SUPPORTED_ZIP   = {".zip"}
 SUPPORTED_ALL   = SUPPORTED_PDF | SUPPORTED_LIBRE | SUPPORTED_IMAGE | SUPPORTED_ZIP
+
+
+def _find_libreoffice() -> str | None:
+    for cmd in ("libreoffice", "soffice"):
+        found = shutil.which(cmd)
+        if found:
+            return found
+    for win_path in (
+        r"C:\Program Files\LibreOffice\program\soffice.exe",
+        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+    ):
+        if os.path.exists(win_path):
+            return win_path
+    return None
+
+
+def _render_text_pages_to_pdf(lines: list[str], out_pdf: pathlib.Path) -> str:
+    """Render plain text lines into an A4-proportioned multi-page PDF using Pillow."""
+    page_w, page_h = 1240, 1754
+    margin_x, margin_y = 80, 90
+    line_h = 28
+    max_lines_per_page = (page_h - 2 * margin_y) // line_h
+
+    wrapped: list[str] = []
+    for raw in lines:
+        if not raw.strip():
+            wrapped.append("")
+        else:
+            wrapped.extend(textwrap.wrap(raw, width=85) or [""])
+    if not wrapped:
+        wrapped = ["(Empty document)"]
+
+    pages: list[Image.Image] = []
+    for i in range(0, len(wrapped), max_lines_per_page):
+        chunk = wrapped[i:i + max_lines_per_page]
+        img = Image.new("RGB", (page_w, page_h), "white")
+        draw = ImageDraw.Draw(img)
+        y = margin_y
+        for line in chunk:
+            draw.text((margin_x, y), line, fill="black")
+            y += line_h
+        pages.append(img)
+
+    pages[0].save(str(out_pdf), "PDF", resolution=150.0, save_all=True, append_images=pages[1:])
+    return str(out_pdf.resolve())
+
+
+def _extract_office_xml_fallback(input_path: pathlib.Path, out_pdf: pathlib.Path) -> str:
+    """
+    Dev fallback when LibreOffice is not installed locally (e.g. Windows without LibreOffice):
+    extracts text from .docx/.pptx/.txt/.csv and renders a readable multi-page PDF.
+    """
+    suffix = input_path.suffix.lower()
+    if suffix in (".txt", ".csv", ".rtf"):
+        text = input_path.read_text(encoding="utf-8", errors="replace")
+        return _render_text_pages_to_pdf(text.splitlines(), out_pdf)
+
+    if suffix == ".docx":
+        lines: list[str] = []
+        with zipfile.ZipFile(input_path, "r") as zf:
+            if "word/document.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("word/document.xml"))
+                for p in root.iter():
+                    if p.tag.endswith("}p"):
+                        texts = [t.text for t in p.iter() if t.tag.endswith("}t") and t.text]
+                        lines.append("".join(texts))
+        return _render_text_pages_to_pdf(lines or [input_path.name], out_pdf)
+
+    if suffix == ".pptx":
+        lines = []
+        with zipfile.ZipFile(input_path, "r") as zf:
+            slides = sorted(
+                n for n in zf.namelist()
+                if n.startswith("ppt/slides/slide") and n.endswith(".xml")
+            )
+            for idx, slide_name in enumerate(slides, 1):
+                lines.append(f"--- Slide {idx} ---")
+                root = ET.fromstring(zf.read(slide_name))
+                texts = [t.text for t in root.iter() if t.tag.endswith("}t") and t.text]
+                lines.extend(texts)
+                lines.append("")
+        return _render_text_pages_to_pdf(lines or [input_path.name], out_pdf)
+
+    raise RuntimeError(
+        "LibreOffice is required on the server to convert legacy Office files (.doc/.ppt/.xls)."
+    )
 
 
 def save_upload(file_data: bytes, filename: str, shop_id: int, job_id: int, upload_dir: str) -> str:
@@ -32,7 +122,6 @@ def save_upload(file_data: bytes, filename: str, shop_id: int, job_id: int, uplo
     absolute_dir = os.path.join(upload_dir, relative_dir)
     os.makedirs(absolute_dir, exist_ok=True)
 
-    # Sanitize filename
     safe_filename = pathlib.Path(filename).name
     absolute_path = os.path.join(absolute_dir, safe_filename)
 
@@ -46,9 +135,9 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
     """
     Convert a file to PDF. Returns the absolute PDF path.
     - PDF: return as-is.
-    - LibreOffice types: convert via libreoffice --headless.
-    - Image types: use Pillow to save as PDF.
-    - Other: raise ValueError.
+    - Office/text types: LibreOffice headless (with isolated profile), or Python fallback in dev.
+    - Image types: Pillow -> PDF.
+    - ZIP: safe unpack + recursive convert + merge.
     """
     p = pathlib.Path(input_path)
     suffix = p.suffix.lower()
@@ -58,28 +147,35 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
 
     if suffix in SUPPORTED_LIBRE:
         out_dir = str(p.parent.resolve())
-        result = subprocess.run(
-            [
-                "libreoffice",
-                "--headless",
-                "--convert-to", "pdf",
-                "--outdir", out_dir,
-                str(p.resolve()),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"LibreOffice conversion failed: {result.stderr}"
-            )
         pdf_path = p.parent / (p.stem + ".pdf")
-        if not pdf_path.exists():
-            raise FileNotFoundError(
-                f"Expected converted PDF not found: {pdf_path}"
+        lo_bin = _find_libreoffice()
+        if lo_bin:
+            lo_profile = pathlib.Path(tempfile.gettempdir()) / f"lo_profile_{os.getpid()}"
+            env = dict(os.environ)
+            env.setdefault("HOME", tempfile.gettempdir())
+            result = subprocess.run(
+                [
+                    lo_bin,
+                    "--headless",
+                    "--norestore",
+                    "--nofirststartwizard",
+                    f"-env:UserInstallation={lo_profile.as_uri()}",
+                    "--convert-to", "pdf",
+                    "--outdir", out_dir,
+                    str(p.resolve()),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env=env,
             )
-        return str(pdf_path.resolve())
+            if result.returncode != 0:
+                raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
+            if not pdf_path.exists():
+                raise FileNotFoundError(f"Expected converted PDF not found: {pdf_path}")
+            return str(pdf_path.resolve())
+
+        return _extract_office_xml_fallback(p, pdf_path)
 
     if suffix in SUPPORTED_IMAGE:
         img = Image.open(input_path)
@@ -110,7 +206,6 @@ def _convert_zip_to_pdf(zip_path: pathlib.Path, upload_dir: str) -> str:
 
             total_uncompressed = 0
             for idx, info in enumerate(sorted(infos, key=lambda x: x.filename)):
-                # Skip macOS resource forks / hidden metadata
                 norm = info.filename.replace("\\", "/")
                 if norm.startswith("__MACOSX/") or pathlib.Path(norm).name.startswith("."):
                     continue
@@ -127,7 +222,6 @@ def _convert_zip_to_pdf(zip_path: pathlib.Path, upload_dir: str) -> str:
                 if inner_ext not in (SUPPORTED_PDF | SUPPORTED_LIBRE | SUPPORTED_IMAGE):
                     continue
 
-                # Extract safely with unique prefix to prevent name collisions
                 out_file = extract_dir / f"{idx:04d}_{pathlib.Path(rel.name).name}"
                 with zf.open(info, "r") as src, open(out_file, "wb") as dst:
                     shutil.copyfileobj(src, dst)
@@ -173,7 +267,6 @@ def generate_thumbnail(pdf_path: str, out_path: str) -> str:
         pages = convert_from_path(pdf_path, first_page=1, last_page=1, dpi=72)
         if pages:
             img = pages[0]
-            # Resize to 300px wide maintaining aspect ratio
             w, h = img.size
             new_h = int(h * 300 / w) if w > 0 else 400
             img = img.resize((300, new_h), Image.LANCZOS)
@@ -182,7 +275,6 @@ def generate_thumbnail(pdf_path: str, out_path: str) -> str:
     except (ImportError, Exception):
         pass
 
-    # Fallback: grey placeholder
     placeholder = Image.new("RGB", (300, 400), color=(180, 180, 180))
     placeholder.save(out_path, "PNG")
     return out_path

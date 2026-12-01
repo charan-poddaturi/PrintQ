@@ -20,7 +20,10 @@ class Shop(Base):
     plan = Column(String, default="trial")
     plan_expiry = Column(DateTime, nullable=True)
     open = Column(Boolean, default=True)
-    accepted_file_types = Column(String, default="pdf,docx,pptx,xlsx,jpg,jpeg,png,zip")
+    accepted_file_types = Column(
+        String,
+        default="pdf,doc,docx,ppt,pptx,xls,xlsx,odt,odp,ods,txt,csv,rtf,jpg,jpeg,png,webp,bmp,gif,tiff,zip",
+    )
     max_file_size_mb = Column(Integer, default=500)
     max_job_size_mb = Column(Integer, default=1024)
     max_files_per_job = Column(Integer, default=20)

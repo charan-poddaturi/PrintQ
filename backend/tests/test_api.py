@@ -582,3 +582,59 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     r_gz = requests.get(f"{BASE}/", headers={"Accept-Encoding": "gzip"})
     assert r_gz.status_code == 200
     assert r_gz.headers.get("Content-Encoding") == "gzip"
+
+    # 8. Upload .txt, .docx, and .pptx documents and verify conversion -> ready PDF
+    # .txt upload
+    r_txt = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("notes.txt", b"Hello PrintQ\nLine 2\nLine 3", "text/plain")},
+    )
+    assert r_txt.status_code == 200
+    txt_id = r_txt.json()["job_file_id"]
+
+    # Minimal valid .docx (OOXML)
+    docx_buf = io.BytesIO()
+    with zipfile.ZipFile(docx_buf, "w") as dz:
+        dz.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>PrintQ Sample Word Document</w:t></w:r></w:p></w:body>'
+            '</w:document>',
+        )
+    r_docx = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("assignment.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert r_docx.status_code == 200
+    docx_id = r_docx.json()["job_file_id"]
+
+    # Minimal valid .pptx (OOXML)
+    pptx_buf = io.BytesIO()
+    with zipfile.ZipFile(pptx_buf, "w") as pz:
+        pz.writestr(
+            "ppt/slides/slide1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>PrintQ Slide 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
+            '</p:sld>',
+        )
+    r_pptx = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("deck.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
+    )
+    assert r_pptx.status_code == 200
+    pptx_id = r_pptx.json()["job_file_id"]
+
+    for doc_id in (txt_id, docx_id, pptx_id):
+        info = None
+        for _ in range(30):
+            res = requests.get(f"{BASE}/s/test-shop/files/{doc_id}")
+            assert res.status_code == 200
+            info = res.json()
+            if info["upload_status"] == "ready":
+                break
+            time.sleep(0.25)
+        assert info["upload_status"] == "ready"
+        assert info["page_count"] >= 1

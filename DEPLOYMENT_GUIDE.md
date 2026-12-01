@@ -13,9 +13,17 @@
 1. Create a free PostgreSQL DB at [neon.tech](https://neon.tech) and copy its `DATABASE_URL`.
 2. Deploy `backend/Dockerfile` on [koyeb.com](https://www.koyeb.com) (Free Web Service, 512 MB RAM) setting `DATABASE_URL`, `SECRET_KEY`, and `UPLOAD_DIR=/tmp/printq_uploads`.
 
-### Option C: Oracle Cloud Always Free VM (Best Free Production Option — Zero Sleep)
-- Oracle Cloud's Always Free tier gives up to 4 ARM OCPUs, 24 GB RAM, and 200 GB storage with **$0/month forever and no sleep/cold starts**.
-- Run `docker compose up -d` with `Caddyfile` + your free/cheap domain for automatic Let's Encrypt HTTPS.
+### Option C: VPS (DigitalOcean Bangalore / AWS Lightsail Mumbai) + Docker + Caddy — Recommended Production Setup
+1. Spin up an Ubuntu 22.04/24.04 VPS in **Bangalore (`blr1`)** or **Mumbai (`ap-south-1`)** (1 GB+ RAM recommended; open ports `22`, `80`, `443`).
+2. SSH into your VPS and run:
+```bash
+git clone https://github.com/charan-poddaturi/PrintQ.git
+cd PrintQ
+chmod +x vps_setup.sh
+./vps_setup.sh
+```
+3. `vps_setup.sh` installs Docker, generates strong secrets in `.env`, starts **PostgreSQL 16 + FastAPI (with LibreOffice) + Caddy**, runs `alembic upgrade head`, and seeds the initial shop.
+   - Enter your domain (e.g. `printq.in` pointed via A-record to your VPS IP) for automatic Let's Encrypt HTTPS, **or** press Enter to test over HTTP on `http://<VPS_IP>/`.
 
 ---
 

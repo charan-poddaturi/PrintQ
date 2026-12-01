@@ -734,14 +734,14 @@ if (!window.SHOP_CONFIG) {
     }
 
     // Accepted file types normalization
-    const acceptedRaw = C.accepted_types || C.accepted_file_types || 'pdf,docx,pptx,xlsx,jpg,jpeg,png,zip';
+    const acceptedRaw = C.accepted_types || C.accepted_file_types || 'pdf,doc,docx,ppt,pptx,xls,xlsx,odt,odp,ods,txt,csv,rtf,jpg,jpeg,png,webp,bmp,gif,tiff,zip';
     const acceptedList = acceptedRaw.split(',').map(t => '.' + t.trim().replace(/^\./, '')).filter(Boolean).join(',');
 
     // Limits
     document.getElementById('max-file-txt').textContent  = (C.max_file_size_mb || 500) + ' MB';
     document.getElementById('max-job-txt').textContent   = (C.max_job_size_mb >= 1024 ? (C.max_job_size_mb/1024).toFixed(0)+' GB' : (C.max_job_size_mb || 1024)+' MB');
     document.getElementById('max-files-txt').textContent = C.max_files_per_job || 20;
-    document.getElementById('upload-hint').textContent   = 'Accepted: ' + acceptedList.replace(/\./g,'').toUpperCase().replace(/,/g,', ');
+    document.getElementById('upload-hint').textContent   = 'Accepted: PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, TXT, Images, ZIP';
 
     // File input accept
     document.getElementById('file-input').setAttribute('accept', acceptedList);

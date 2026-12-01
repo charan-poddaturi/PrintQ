@@ -1,43 +1,63 @@
-version: "3.9"
-
 services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=printq
+      - POSTGRES_USER=printq
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-printq_strong_password}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U printq -d printq"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   api:
     build: ./backend
     restart: unless-stopped
-    ports:
-      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "8000"
     volumes:
-      - ./uploads:/app/uploads
-      - ./printq.db:/app/printq.db
+      - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=sqlite:///./printq.db
-      - SECRET_KEY=${SECRET_KEY:-change-me}
+      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
       - UPLOAD_DIR=/app/uploads
-      - BASE_URL=${BASE_URL:-http://localhost:8000}
-      - PLATFORM_COMMISSION_PCT=5.0
+      - BASE_URL=${BASE_URL:-}
+      - PLATFORM_COMMISSION_PCT=${PLATFORM_COMMISSION_PCT:-5.0}
       - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-rzp_test_XXXX}
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-rzp_secret_XXXX}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 30s
+      interval: 20s
       timeout: 5s
       retries: 3
 
-  # Optional: Caddy for HTTPS (comment out if using your own reverse proxy)
-  # caddy:
-  #   image: caddy:2-alpine
-  #   restart: unless-stopped
-  #   ports:
-  #     - "80:80"
-  #     - "443:443"
-  #   volumes:
-  #     - ./Caddyfile:/etc/caddy/Caddyfile
-  #     - caddy_data:/data
-  #   depends_on:
-  #     - api
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - SITE_ADDRESS=${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
-# volumes:
-#   caddy_data:
+volumes:
+  pg_data:
+  uploads_data:
+  caddy_data:
+  caddy_config:

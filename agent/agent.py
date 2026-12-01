@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -65,8 +67,10 @@ if "--key" in sys.argv:
 PRINTERS        = dict(CFG["printers"])          # bw, color, a3
 POLL_INTERVAL   = int(CFG["agent"].get("poll_interval", 3))
 MAX_BACKOFF     = int(CFG["agent"].get("max_backoff", 60))
-SEPARATOR_PAGE  = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
-SUMATRA_PATH    = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
+SEPARATOR_PAGE      = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
+AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "true").strip().lower() in ("1", "true", "yes", "on")
+AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
+SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
 CACHE_DIR       = Path(CFG["agent"].get("cache_dir", "./cache"))
 DB_PATH         = Path(CFG["agent"].get("db_path", "./agent_state.db"))
 LOG_FILE        = CFG["agent"].get("log_file", "./agent.log")
@@ -102,6 +106,13 @@ def init_db(conn: sqlite3.Connection):
             status      TEXT NOT NULL
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ready_queue (
+            job_id      INTEGER PRIMARY KEY,
+            ready_ts    REAL NOT NULL,
+            collected   INTEGER NOT NULL DEFAULT 0
+        )
+    """)
     conn.commit()
 
 def mark_printed(conn: sqlite3.Connection, job_id: int, status: str, print_attempt: int = 1):
@@ -118,18 +129,51 @@ def mark_printed(conn: sqlite3.Connection, job_id: int, status: str, print_attem
 
 def already_printed(conn: sqlite3.Connection, job_id: int, print_attempt: int = 1) -> bool:
     row = conn.execute(
-        "SELECT 1 FROM printed_attempts WHERE print_key = ? AND status = 'printed'",
+        "SELECT 1 FROM printed_attempts WHERE print_key = ? AND status IN ('printed','ready','collected')",
         (f"{job_id}:{print_attempt}",)
     ).fetchone()
     if row is not None:
         return True
     if print_attempt == 1:
         legacy = conn.execute(
-            "SELECT 1 FROM printed_jobs WHERE job_id = ? AND status = 'printed'",
+            "SELECT 1 FROM printed_jobs WHERE job_id = ? AND status IN ('printed','ready','collected')",
             (job_id,)
         ).fetchone()
         return legacy is not None
     return False
+
+def record_ready_job(conn: sqlite3.Connection, job_id: int):
+    conn.execute(
+        "INSERT OR REPLACE INTO ready_queue (job_id, ready_ts, collected) VALUES (?, ?, 0)",
+        (job_id, time.time()),
+    )
+    conn.commit()
+
+def process_auto_collect(conn: sqlite3.Connection):
+    """Automatically advance ready -> collected after pickup window passes."""
+    if AUTO_COLLECT_SECS < 0:
+        return
+    cutoff = time.time() - AUTO_COLLECT_SECS
+    rows = conn.execute(
+        "SELECT job_id FROM ready_queue WHERE collected = 0 AND ready_ts <= ?",
+        (cutoff,),
+    ).fetchall()
+    for (job_id,) in rows:
+        res = api_get(f"/api/jobs/{job_id}")
+        if res is None or not res.ok:
+            continue
+        cur_status = (res.json() or {}).get("status")
+        if cur_status in ("ready", "printed"):
+            if api_patch(f"/api/jobs/{job_id}/status", {
+                "status": "collected",
+                "agent_note": "Auto-collected by PrintQ Agent",
+            }):
+                conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
+                conn.commit()
+                log.info("Job id=%d → auto-collected ✓", job_id)
+        elif cur_status in ("collected", "cancelled", "failed"):
+            conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
+            conn.commit()
 
 # ── API helpers ───────────────────────────────────────────────────────────────
 
@@ -219,9 +263,10 @@ def maybe_heartbeat():
 # ── Fetch queued jobs (ETag / 304 aware) ─────────────────────────────────────
 
 _last_jobs_etag: Optional[str] = None
+_cached_queued_jobs: list[dict] = []
 
 def fetch_queued_jobs() -> list[dict]:
-    global _last_jobs_etag
+    global _last_jobs_etag, _cached_queued_jobs
     extra_headers = dict(HEADERS)
     if _last_jobs_etag:
         extra_headers["If-None-Match"] = _last_jobs_etag
@@ -236,12 +281,13 @@ def fetch_queued_jobs() -> list[dict]:
         log.warning("GET /api/jobs failed: %s", e)
         return []
     if r.status_code == 304:
-        return []
+        return list(_cached_queued_jobs)
     if not r.ok:
         return []
     _last_jobs_etag = r.headers.get("ETag") or _last_jobs_etag
     data = r.json()
-    return data if isinstance(data, list) else data.get("jobs", [])
+    _cached_queued_jobs = data if isinstance(data, list) else data.get("jobs", [])
+    return list(_cached_queued_jobs)
 
 # ── Download PDF ──────────────────────────────────────────────────────────────
 
@@ -537,6 +583,46 @@ def print_separator_page(printer: str) -> bool:
     return res.returncode == 0
 
 
+# ── Direct WhatsApp notification from shop owner's PC ─────────────────────────
+
+def build_whatsapp_url(job: dict, use_desktop_scheme: bool = True) -> Optional[str]:
+    """Build WhatsApp pre-filled send link using customer phone & ready notice."""
+    raw_digits = "".join(ch for ch in str(job.get("customer_phone") or "") if ch.isdigit())
+    if len(raw_digits) < 10:
+        return None
+    phone = f"91{raw_digits[-10:]}"
+    name = job.get("customer_name") or "Customer"
+    token = job.get("token_number") or job.get("token") or f"J{job.get('id', '')}"
+    amt = float(job.get("total_price") or 0)
+    msg = f"Hi {name}, your print order (Token: {token}) is READY for pickup! Total: Rs.{amt:.2f}"
+    q_phone = urllib.parse.quote(phone)
+    q_msg = urllib.parse.quote(msg)
+    if use_desktop_scheme and IS_WINDOWS:
+        return f"whatsapp://send?phone={q_phone}&text={q_msg}"
+    return f"https://wa.me/{q_phone}?text={q_msg}"
+
+
+def notify_owner_whatsapp(job: dict):
+    """Open shop owner's WhatsApp app/tab with customer's pickup message ready to send."""
+    if not AUTO_WHATSAPP:
+        return
+    wa_url = build_whatsapp_url(job, use_desktop_scheme=True)
+    if not wa_url:
+        return
+    try:
+        if IS_WINDOWS and wa_url.startswith("whatsapp://"):
+            os.startfile(wa_url)
+        else:
+            webbrowser.open(wa_url)
+        log.info("Opened shop owner WhatsApp for token %s", job.get("token_number") or job.get("id"))
+    except Exception as e:
+        log.debug("WhatsApp desktop launch skipped (%s); trying wa.me link", e)
+        try:
+            webbrowser.open(build_whatsapp_url(job, use_desktop_scheme=False))
+        except Exception:
+            pass
+
+
 # ── Process a single job ──────────────────────────────────────────────────────
 
 def process_job(job: dict, conn: sqlite3.Connection):
@@ -596,20 +682,20 @@ def process_job(job: dict, conn: sqlite3.Connection):
         for p_name in used_printers:
             print_separator_page(p_name)
 
-    # Report final status
+    # Report final status: automatically advance printing → ready
     attempt = int(job.get("print_attempt") or 1)
     if failed_count == 0:
-        new_status = "printed"
-        mark_printed(conn, job_id, "printed", attempt)
-        log.info("Job %s → printed ✓", token)
+        new_status = "ready"
+        mark_printed(conn, job_id, "ready", attempt)
+        log.info("Job %s → ready ✓", token)
     elif printed_count == 0:
         new_status = "failed"
         mark_printed(conn, job_id, "failed", attempt)
         log.error("Job %s → ALL files failed", token)
     else:
-        new_status = "printed"  # partial print — still mark printed; ticket covers rest
-        mark_printed(conn, job_id, "printed", attempt)
-        log.warning("Job %s → partial (%d ok, %d failed)", token, printed_count, failed_count)
+        new_status = "ready"  # partial print — mark ready; ticket covers manual/retry
+        mark_printed(conn, job_id, "ready", attempt)
+        log.warning("Job %s → partial ready (%d ok, %d failed)", token, printed_count, failed_count)
 
     ok = api_patch(f"/api/jobs/{job_id}/status", {
         "status": new_status,
@@ -617,6 +703,9 @@ def process_job(job: dict, conn: sqlite3.Connection):
     })
     if not ok:
         log.warning("Could not report status for job %s — will retry next poll", token)
+    elif new_status == "ready":
+        record_ready_job(conn, job_id)
+        notify_owner_whatsapp(job)
 
     # Clean up cached PDF
     for jf in files:
@@ -643,18 +732,25 @@ def run():
     while True:
         try:
             maybe_heartbeat()
+            process_auto_collect(conn)
             jobs = fetch_queued_jobs()
             consecutive_errors = 0
             backoff = POLL_INTERVAL  # reset on success
 
+            # Pick only the single highest-priority unprinted job so mid-queue
+            # priority changes take effect immediately before the next print!
+            next_job = None
             for job in jobs:
-                job_id = job["id"]
                 attempt = int(job.get("print_attempt") or 1)
-                if already_printed(conn, job_id, attempt):
-                    log.debug("Skipping already-printed job %d (attempt %d)", job_id, attempt)
-                    continue
+                if not already_printed(conn, job["id"], attempt):
+                    next_job = job
+                    break
+
+            if next_job is not None:
+                job_id = next_job["id"]
+                attempt = int(next_job.get("print_attempt") or 1)
                 try:
-                    process_job(job, conn)
+                    process_job(next_job, conn)
                 except Exception as e:
                     log.exception("Unexpected error processing job %d: %s", job_id, e)
                     api_patch(f"/api/jobs/{job_id}/status", {
@@ -662,6 +758,7 @@ def run():
                         "agent_note": f"Agent exception: {e}"
                     })
                     mark_printed(conn, job_id, "failed", attempt)
+                continue  # re-fetch live priority queue right away
 
         except Exception as e:
             consecutive_errors += 1
@@ -744,6 +841,10 @@ def run_setup_wizard():
     a3_p    = _pick("A3 Printer (Enter = same as B&W)", PRINTERS.get("a3", bw_p))
     sep_ans = input("\nDrop reusable blank separator sheet after each order? [Y/n]: ").strip().lower()
     sep_val = "false" if sep_ans in ("n", "no") else "true"
+    wa_ans = input("Open shop WhatsApp automatically when each order finishes printing? [Y/n]: ").strip().lower()
+    wa_val = "false" if wa_ans in ("n", "no") else "true"
+    col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [120]: ").strip()
+    col_val = col_raw if col_raw.lstrip("-").isdigit() else "120"
 
     cfg = configparser.ConfigParser()
     cfg["server"] = {"url": url.rstrip("/"), "api_key": key}
@@ -752,6 +853,8 @@ def run_setup_wizard():
         "poll_interval": "3",
         "max_backoff": "60",
         "separator_page": sep_val,
+        "auto_whatsapp": wa_val,
+        "auto_collect_seconds": col_val,
         "sumatra_path": SUMATRA_PATH,
         "cache_dir": "./cache",
         "db_path": "./agent_state.db",

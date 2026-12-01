@@ -32,7 +32,14 @@ API_KEY = cfg["server"]["api_key"]
 HEADERS = {"X-API-Key": API_KEY}
 
 import pypdf
-from agent import ensure_blank_separator_pdf
+import sqlite3
+from agent import (
+    ensure_blank_separator_pdf,
+    build_whatsapp_url,
+    init_db,
+    mark_printed,
+    already_printed,
+)
 
 def check(label: str, condition: bool, detail: str = ""):
     icon = "✅" if condition else "❌"
@@ -66,6 +73,23 @@ def run_tests():
         "Blank separator PDF",
         sep_bytes.startswith(b"%PDF") and len(reader.pages) == 1,
         f"pages={len(reader.pages)}, bytes={len(sep_bytes)}",
+    )
+
+    # 4. Local idempotency & WhatsApp URL helper
+    mem = sqlite3.connect(":memory:")
+    init_db(mem)
+    mark_printed(mem, 999, "ready", 1)
+    all_pass &= check("Idempotency skips 'ready' job", already_printed(mem, 999, 1))
+    mark_printed(mem, 1000, "collected", 1)
+    all_pass &= check("Idempotency skips 'collected' job", already_printed(mem, 1000, 1))
+    wa_desktop = build_whatsapp_url(
+        {"customer_phone": "9876543210", "customer_name": "Ravi", "token_number": "A-007", "total_price": 24.5},
+        use_desktop_scheme=True,
+    )
+    all_pass &= check(
+        "Shop WhatsApp URL builder",
+        bool(wa_desktop and "919876543210" in wa_desktop and "A-007" in wa_desktop),
+        wa_desktop or "",
     )
 
     print()

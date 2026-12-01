@@ -691,3 +691,22 @@ def test_priority_queue_ordering():
     assert st_m["queue_position"] >= 1
     st_n = requests.get(f"{BASE}/s/test-shop/jobs/{j_norm['token']}/status").json()
     assert st_n["queue_position"] > st_m["queue_position"]
+
+    # Default priority check: newly created job always starts at Normal (0)
+    j_mid = place("MidQueue Customer")
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{j_mid['token']}/status").json()["priority"] == 0
+
+    # First urgent job starts printing; bump j_mid in the middle of the queue to Urgent (2)
+    agent_h = {"X-Api-Key": TEST_API_KEY}
+    assert requests.patch(f"{BASE}/api/jobs/{j_urg['job_id']}/status", headers=agent_h, json={"status": "printing"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j_mid['job_id']}/priority", headers=owner_h, json={"priority": 2}).status_code == 200
+
+    # j_mid jumps immediately to the front of remaining queued jobs
+    q_mid = [j["customer_name"] for j in requests.get(f"{BASE}/api/jobs?status=queued", headers=agent_h).json()]
+    assert q_mid[0] == "MidQueue Customer"
+
+    # Full automatic agent lifecycle: printing -> ready -> collected
+    assert requests.patch(f"{BASE}/api/jobs/{j_urg['job_id']}/status", headers=agent_h, json={"status": "ready"}).status_code == 200
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{j_urg['token']}/status").json()["status"] == "ready"
+    assert requests.patch(f"{BASE}/api/jobs/{j_urg['job_id']}/status", headers=agent_h, json={"status": "collected"}).status_code == 200
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{j_urg['token']}/status").json()["status"] == "collected"

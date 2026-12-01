@@ -311,6 +311,13 @@
         </label>
         <span class="toggle-label">Auto-Print</span>
       </div>
+      <div class="toggle-wrap" title="Open shop owner WhatsApp when order becomes Ready">
+        <label class="toggle">
+          <input type="checkbox" id="auto-whatsapp" />
+          <span class="toggle-slider"></span>
+        </label>
+        <span class="toggle-label">Auto-WhatsApp</span>
+      </div>
       <button class="btn btn-secondary btn-sm" id="btn-refresh-queue">↻ Refresh</button>
       <span class="refresh-info" id="refresh-info">Refreshes every 3s</span>
     </div>
@@ -331,7 +338,7 @@
           </tr>
         </thead>
         <tbody id="queue-tbody">
-          <tr><td colspan="8"><div class="empty"><span class="spinner"></span></div></td></tr>
+          <tr><td colspan="9"><div class="empty"><span class="spinner"></span></div></td></tr>
         </tbody>
       </table>
     </div>
@@ -561,8 +568,31 @@
   let shopName    = '';
   let queueData   = [];
   let knownIds    = new Set();
+  const prevStatuses = new Map();
+  let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
   let autoPrint   = false;
+  let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
+
+  function buildWaUrl(j) {
+    const waPhone = (j.customer_phone || '').replace(/\D/g, '');
+    if (waPhone.length < 10) return '';
+    const amt = Number(j.total_price ?? j.price ?? 0).toFixed(2);
+    const msg = encodeURIComponent(
+      `Hi ${j.customer_name || ''}, your print order (Token: ${j.token}) is READY for pickup! Total: Rs.${amt}`
+    );
+    return `https://wa.me/91${waPhone.slice(-10)}?text=${msg}`;
+  }
+
+  function maybeOpenOwnerWhatsapp(j) {
+    if (!autoWhatsApp || waNotifiedIds.has(j.id)) return;
+    const url = buildWaUrl(j);
+    if (!url) return;
+    waNotifiedIds.add(j.id);
+    localStorage.setItem('printq_wa_sent', JSON.stringify([...waNotifiedIds].slice(-100)));
+    window.open(url, '_blank', 'noopener');
+    showAlert('queue-alert', `📲 Opened WhatsApp for Token ${j.token || j.id}`, 'info');
+  }
 
   /* ── Audio beep ── */
   function playBeep() {
@@ -696,6 +726,16 @@
       } catch(_) {}
     });
 
+    // Auto-WhatsApp toggle (shop owner browser)
+    const waToggle = document.getElementById('auto-whatsapp');
+    if (waToggle) {
+      waToggle.checked = autoWhatsApp;
+      waToggle.addEventListener('change', e => {
+        autoWhatsApp = e.target.checked;
+        localStorage.setItem('printq_auto_wa', autoWhatsApp ? '1' : '0');
+      });
+    }
+
     // Refresh button
     document.getElementById('btn-refresh-queue').addEventListener('click', fetchQueue);
 
@@ -744,12 +784,18 @@
         if (apEl) apEl.checked = autoPrint;
       }
 
-      // Detect new jobs
-      const incoming = new Set(jobs.map(j => j.id));
+      // Detect new jobs & ready transitions for shop owner WhatsApp
       const isFirstLoad = knownIds.size === 0;
       let hasNew = false;
-      incoming.forEach(id => {
-        if (!knownIds.has(id)) { knownIds.add(id); if (!isFirstLoad) hasNew = true; }
+      jobs.forEach(j => {
+        const prev = prevStatuses.get(j.id);
+        if (!knownIds.has(j.id)) {
+          knownIds.add(j.id);
+          if (!isFirstLoad) hasNew = true;
+        } else if (prev && prev !== 'ready' && j.status === 'ready') {
+          maybeOpenOwnerWhatsapp(j);
+        }
+        prevStatuses.set(j.id, j.status);
       });
       if (hasNew) {
         playBeep();
@@ -773,10 +819,9 @@
       const prio = Number(j.priority ?? 0);
       const isActiveJob = ['queued','printing','uploaded'].includes(j.status);
       const rowCls = isActiveJob && prio > 0 ? ` class="row-prio-${prio}"` : '';
-      const waPhone = (j.customer_phone || '').replace(/\D/g, '');
-      const waMsg = encodeURIComponent(`Hi ${j.customer_name || ''}, your print order (Token: ${j.token}) is ready for collection! Total: Rs.${Number(amt).toFixed(2)}`);
-      const waLink = waPhone.length >= 10
-        ? `<a class="btn btn-sm btn-secondary" href="https://wa.me/91${waPhone.slice(-10)}?text=${waMsg}" target="_blank" rel="noopener" title="Notify on WhatsApp">💬 WhatsApp</a>`
+      const waUrl = buildWaUrl(j);
+      const waLink = waUrl
+        ? `<a class="btn btn-sm btn-secondary" href="${waUrl}" target="_blank" rel="noopener" title="Send WhatsApp from shop account">💬 WhatsApp</a>`
         : '';
       return `
         <tr data-id="${j.id}"${rowCls}>
@@ -787,7 +832,7 @@
           <td>₹${esc(Number(amt).toFixed(2))}</td>
           <td style="text-transform:capitalize;">${esc(j.payment_status || 'unpaid')}</td>
           <td>
-            <select class="prio-select prio-${prio}" onchange="patchPriority(${j.id}, this.value)" aria-label="Order Priority">
+            <select class="prio-select prio-${prio}" onchange="patchPriority(${j.id}, this.value)" title="Default: Normal — change only when requested" aria-label="Order Priority">
               <option value="0"${prio === 0 ? ' selected' : ''}>Normal</option>
               <option value="1"${prio === 1 ? ' selected' : ''}>⏫ Medium</option>
               <option value="2"${prio === 2 ? ' selected' : ''}>⚡ Urgent</option>

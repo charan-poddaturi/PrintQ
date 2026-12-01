@@ -157,10 +157,10 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Shop</th><th>GMV</th><th>Commission</th><th>Settled</th><th>Pending</th></tr>
+            <tr><th>Shop</th><th>GMV</th><th>Commission</th><th>Settled</th><th>Pending</th><th>Action</th></tr>
           </thead>
           <tbody id="commBody">
-            <tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:2rem">Loading…</td></tr>
+            <tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:2rem">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -403,20 +403,41 @@ async function loadCommission() {
 
     const tbody = document.getElementById('commBody');
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:1.5rem">No commission data yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:1.5rem">No commission data yet.</td></tr>';
       return;
     }
-    tbody.innerHTML = rows.map(s => `
+    tbody.innerHTML = rows.map(s => {
+      const pend = Math.max(0, (s.commission || 0) - (s.settled || 0));
+      return `
       <tr>
         <td><b>${s.shop_name}</b></td>
         <td>${fmt(s.gmv)}</td>
         <td>${fmt(s.commission)}</td>
         <td>${fmt(s.settled || 0)}</td>
-        <td style="color:${(s.commission-(s.settled||0))>0?'#dc2626':'#059669'}">${fmt(s.commission - (s.settled||0))}</td>
-      </tr>
-    `).join('');
+        <td style="color:${pend>0?'#dc2626':'#059669'}">${fmt(pend)}</td>
+        <td>
+          ${pend > 0
+            ? `<button class="btn btn-sm btn-success" onclick="settleCommission(${s.shop_id}, '${s.shop_name.replace(/'/g,"\\'")}', ${pend.toFixed(2)})">✅ Mark Settled</button>`
+            : '<span class="badge badge-green">Settled</span>'}
+        </td>
+      </tr>`;
+    }).join('');
   } catch(e) {
     console.error(e);
+  }
+}
+
+async function settleCommission(shopId, shopName, amount) {
+  if (!confirm(`Confirm you collected ₹${amount} commission from ${shopName} for this month?`)) return;
+  try {
+    const r = await fetch(`${API}/api/admin/shops/${shopId}/settle-commission`, {
+      method: 'POST',
+      headers: authHeaders()
+    });
+    if (!r.ok) throw new Error('Failed to mark settled');
+    loadCommission();
+  } catch(e) {
+    alert('Error: ' + e.message);
   }
 }
 

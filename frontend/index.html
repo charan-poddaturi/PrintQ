@@ -551,33 +551,12 @@
       </div>
     </div>
 
-    <!-- Payment method -->
-    <div class="customer-card">
-      <div class="card-title">💳 Payment Method</div>
-      <div class="payment-options" id="payment-options">
-        <label class="payment-option">
-          <input type="radio" name="payment" value="counter" checked />
-          <div>
-            <div class="payment-option-title">💵 Pay at Counter (Cash / UPI on pickup)</div>
-            <div class="payment-option-desc">Pay when you pick up your prints.</div>
-          </div>
-        </label>
-        <label class="payment-option">
-          <input type="radio" name="payment" value="upi" />
-          <div>
-            <div class="payment-option-title">📱 UPI / Online</div>
-            <div class="payment-option-desc">Pay now via UPI, card, or net banking.</div>
-          </div>
-        </label>
-      </div>
-    </div>
-
     <div id="submit-error" style="margin-bottom:12px;"></div>
     <button class="btn btn-primary btn-block" id="btn-submit" style="font-size:16px;padding:14px;">
       <span class="spinner" id="submit-spinner" style="display:none;"></span>
       Place Order
     </button>
-    <p style="text-align:center;font-size:12px;color:var(--grey-400);margin-top:8px;">By placing this order you agree to our terms of service.</p>
+    <p style="text-align:center;font-size:12px;color:var(--grey-400);margin-top:8px;">Pay directly at the shop counter when collecting your prints.</p>
   </div>
 
 
@@ -1270,12 +1249,11 @@ if (!window.SHOP_CONFIG) {
     btn.disabled = true;
 
     try {
-      const payMethod = document.querySelector('input[name="payment"]:checked')?.value || 'counter';
       const payload = {
         customer_name:  name,
         customer_phone: phone,
         notes:          document.getElementById('cust-notes').value.trim(),
-        payment_method: payMethod,
+        payment_method: 'counter',
         files: collectOptionsPayload()
       };
 
@@ -1291,37 +1269,6 @@ if (!window.SHOP_CONFIG) {
       }
 
       const data = await res.json();
-
-      // If UPI selected, initiate payment order
-      if (payMethod === 'upi' && data.job_id) {
-        const ordRes = await fetch('/api/payments/create-order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: data.job_id, shop_slug: C.shop_slug })
-        });
-        if (ordRes.ok) {
-          const ord = await ordRes.json();
-          if (ord.demo_mode) {
-            // Confirm demo UPI payment immediately after user confirmation
-            const confirmed = confirm(`Demo UPI Payment: ₹${(ord.amount/100).toFixed(2)}\nClick OK to simulate successful UPI payment.`);
-            if (confirmed) {
-              const verRes = await fetch('/api/payments/verify', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  razorpay_order_id: ord.order_id,
-                  razorpay_payment_id: 'pay_DEMO_' + data.job_id,
-                  razorpay_signature: 'demo',
-                  job_id: data.job_id
-                })
-              });
-              if (verRes.ok) {
-                data.status = 'queued';
-              }
-            }
-          }
-        }
-      }
 
       currentJobToken = data.token || data.job_token;
       saveConsumerOrder(currentJobToken, phone);

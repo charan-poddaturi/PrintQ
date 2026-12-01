@@ -284,40 +284,20 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     assert prev.status_code == 200
     assert prev.json()["total_price"] == pytest.approx(30.0)
 
-    # 4. Submit UPI job using job_file_id -> awaits payment, then verify demo payment -> queued
+    # 4. Submit order directly (counter checkout — goes straight to queued)
     created = requests.post(
         f"{BASE}/s/test-shop/jobs",
         json={
             "customer_name": "E2E User",
             "customer_phone": "9988776655",
-            "payment_method": "upi",
+            "payment_method": "counter",
             "files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
         },
     )
     assert created.status_code == 200
     c_data = created.json()
-    assert c_data["status"] == "awaiting_payment"
+    assert c_data["status"] == "queued"
     assert c_data["total_price"] == pytest.approx(30.0)
-
-    ord_res = requests.post(
-        f"{BASE}/api/payments/create-order",
-        json={"job_id": c_data["job_id"], "shop_slug": "test-shop"},
-    )
-    assert ord_res.status_code == 200
-    ord_data = ord_res.json()
-    assert ord_data["demo_mode"] is True
-
-    ver_res = requests.post(
-        f"{BASE}/api/payments/verify",
-        json={
-            "razorpay_order_id": ord_data["order_id"],
-            "razorpay_payment_id": "pay_demo_1",
-            "razorpay_signature": "demo",
-            "job_id": c_data["job_id"],
-        },
-    )
-    assert ver_res.status_code == 200
-    assert ver_res.json()["status"] == "queued"
 
     # 5. Agent sees queued job with token_number & nested options and downloads PDF
     agent_jobs = requests.get(f"{BASE}/api/jobs", params={"status": "queued"}, headers={"X-Api-Key": TEST_API_KEY})
@@ -582,6 +562,17 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     r_gz = requests.get(f"{BASE}/", headers={"Accept-Encoding": "gzip"})
     assert r_gz.status_code == 200
     assert r_gz.headers.get("Content-Encoding") == "gzip"
+
+    # 9. Admin monthly commission settlement marks pending entries as settled
+    settle_res = requests.post(f"{BASE}/api/admin/shops/{new_shop_id}/settle-commission", headers=admin_h)
+    assert settle_res.status_code == 200
+    assert settle_res.json()["ok"] is True
+    assert settle_res.json()["settled_amount"] > 0
+
+    comm_after = requests.get(f"{BASE}/api/admin/commission", headers=admin_h).json()
+    fresh_comm = [s for s in comm_after["per_shop"] if s["shop_id"] == new_shop_id][0]
+    assert fresh_comm["pending"] == pytest.approx(0.0)
+    assert fresh_comm["settled"] == pytest.approx(settle_res.json()["settled_amount"])
 
     # 8. Upload .txt, .docx, and .pptx documents and verify conversion -> ready PDF
     # .txt upload

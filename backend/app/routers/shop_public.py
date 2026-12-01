@@ -619,11 +619,8 @@ async def create_job(
     commission_amount = round(total_price * shop.commission_pct / 100, 2)
     total_pages = sum(f.get("page_count", 0) for f in files_data)
 
-    # Determine status
-    if body.payment_method in ("counter", "cash"):
-        status_val = "queued"
-    else:
-        status_val = "awaiting_payment"
+    # All customer jobs queue directly for printing; payment is settled at the shop counter
+    status_val = "queued"
 
     # Generate token
     token = _generate_token(shop.id, db)

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from slugify import slugify
 
 from app.database import get_db
-from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule
+from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule, Settlement
 from app.auth import get_current_user, require_admin, hash_password, create_access_token
 from app.config import settings
 
@@ -289,4 +289,47 @@ async def get_commission(
         "total_gmv": total_gmv,
         "total_commission": total_commission,
         "per_shop": per_shop,
+    }
+
+
+@router.post("/shops/{shop_id}/settle-commission")
+async def settle_shop_commission(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Mark all pending monthly commission entries for a shop as settled."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    pending_entries = (
+        db.query(CommissionLedger)
+        .filter(CommissionLedger.shop_id == shop_id, CommissionLedger.status == "pending")
+        .all()
+    )
+    if not pending_entries:
+        return {"ok": True, "settled_amount": 0.0, "entries_settled": 0}
+
+    now = datetime.utcnow()
+    period_start = min(e.created_at for e in pending_entries if e.created_at) or now
+    total_settled = round(sum(e.commission_amount for e in pending_entries), 2)
+
+    for e in pending_entries:
+        e.status = "settled"
+
+    db.add(Settlement(
+        shop_id=shop_id,
+        period_start=period_start,
+        period_end=now,
+        total_commission=total_settled,
+        status="paid",
+        paid_at=now,
+    ))
+    db.commit()
+    return {
+        "ok": True,
+        "shop_id": shop_id,
+        "settled_amount": total_settled,
+        "entries_settled": len(pending_entries),
     }

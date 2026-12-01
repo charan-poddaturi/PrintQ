@@ -1,10 +1,34 @@
-# PrintQ — QR-Based Print Shop SaaS
+# PrintQ — Fast QR Print Queue & Shop Automation SaaS
 
-A production-ready multi-tenant SaaS for xerox/print/binding shops. Customers scan a shop QR code → upload files → pick options → see live price → submit. The shop agent auto-prints with the correct settings.
+A lightweight, slow-network-optimized multi-tenant SaaS for print, xerox, and binding shops. Customers scan a shop QR code, upload documents from their phone (no WhatsApp Web login or USB drives), choose print options, see live pricing, and pay via Cash or Counter UPI — while the shop's Windows PC agent automatically prints by priority with reusable blank sheet dividers and notifies customers via the owner's own WhatsApp.
+
+For complete step-by-step usage, onboarding, and deployment instructions, see **[How.md](./How.md)**.
 
 ---
 
-## Quick Start (Dev)
+## Key Features
+
+- **Zero External JS CDNs & Slow-Network Ready:** Pure vanilla HTML/JS frontends, inline SVG favicon & dynamic UPI QR (`~1.5 KB`), `GZip` compression, `ETag / 304 Not Modified` agent polling, SQLite WAL + composite indexes, and PostgreSQL 16 for VPS scale.
+- **Broad Document Support:** Accepts PDF, Word (`.doc`/`.docx`), PowerPoint (`.ppt`/`.pptx`), Excel (`.xls`/`.xlsx`), OpenDocument (`.odt`/`.odp`/`.ods`), text/CSV/RTF, images (`.jpg`/`.png`/`.webp`/`.bmp`/`.gif`/`.tiff`), and `.zip` archives with LibreOffice headless + Liberation/DejaVu fonts.
+- **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
+- **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**
+  - Routes B&W, Colour, and A3 print jobs to configured printers.
+  - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
+  - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
+  - Launches pre-filled customer pickup alerts directly from the shop owner's WhatsApp (`whatsapp://send` / `wa.me`) plus an `Auto-WhatsApp` dashboard toggle.
+- **Rush-Proof Counter Payments & Zero-KYC Auto-UPI:**
+  - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order, an `🔴 Unpaid (N)` filter chip, and a confirmation guard before marking unpaid orders `Collected`.
+  - Setting a **Shop UPI ID** displays a dynamic pre-filled UPI QR (`/s/{slug}/jobs/{token}/upi-qr.svg`) and `upi://pay` button directly to customers without gateway KYC or MDR fees.
+  - `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) supports Android SMS/notification forwarders to mark UPI payments `PAID` automatically.
+- **Strict 3-Role Portals & Commission Tracking:**
+  - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.
+  - **Customer Storefront (`/s/{slug}`):** Isolated upload, options, live queue tracker, and token+phone-verified `My Orders`.
+  - **Shop Dashboard (`/dashboard`):** Queue management, live `Printer Online` status, inline Pricing & Min-Order editor, Reports, Commission ledger, Settings (UPI ID + webhook details), and downloadable Shop QR poster.
+  - **Platform Admin (`/admin`):** Multi-tenant shop creation, per-shop negotiable commission %, subscription plans, and monthly `Mark Settled` reconciliation.
+
+---
+
+## Quick Start (Local Development)
 
 ```powershell
 cd backend
@@ -12,32 +36,65 @@ python -m venv .venv
 .venv\Scripts\activate
 
 pip install -r requirements.txt
-python seed.py
+.venv\Scripts\python.exe -m alembic upgrade head
+.venv\Scripts\python.exe seed.py
 
-uvicorn app.main:app --reload --port 8000
+.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000
 ```
 
-| URL | Purpose |
-|-----|---------|
-| `http://localhost:8000/s/test-shop` | Customer upload page |
-| `http://localhost:8000/dashboard` | Staff dashboard |
-| `http://localhost:8000/admin` | Admin panel |
-| `http://localhost:8000/docs` | API docs |
-
-**Default credentials**
-- Staff: `staff@test-shop.local` / `staff123`
-- Admin: `admin@printq.local` / `admin123`
+| URL | Portal | Seeded Login |
+| :--- | :--- | :--- |
+| `http://localhost:8000/` | Portal Directory | — |
+| `http://localhost:8000/s/test-shop` | Customer Order & My Orders | Public |
+| `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` |
+| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` |
+| `http://localhost:8000/docs` | OpenAPI / Swagger Docs | — |
 
 ---
 
-## Architecture
+## Shop Agent Setup (Windows / CUPS)
 
+1. Install **SumatraPDF** (`https://www.sumatrapdfreader.org/`) on the shop's Windows PC (on Linux/macOS, CUPS `lp` is used).
+2. Run the 2-minute interactive wizard:
+   ```powershell
+   cd agent
+   python agent.py --setup
+   ```
+   Set the Cloud Server URL, the Shop `X-API-Key` (visible in `/dashboard` → **Settings**), B&W / Colour / A3 printers, separator sheet, auto-WhatsApp, and auto-collect delay.
+3. Start the agent:
+   ```powershell
+   python agent.py
+   ```
+   Or build a standalone Windows executable using `agent\build.bat` (`dist\PrintQAgent.exe`).
+
+---
+
+## Production Deploy (VPS + Docker + Caddy HTTPS)
+
+PrintQ ships ready for VPS deployment (`docker-compose.yml` + `Caddyfile` + PostgreSQL 16):
+
+```bash
+# On VPS: copy example env and set SITE_ADDRESS, POSTGRES_PASSWORD, SECRET_KEY
+cp .env.example .env
+
+# Start PostgreSQL, FastAPI (runs Alembic + seed + Uvicorn), and Caddy automatic HTTPS
+docker compose up -d --build
 ```
-Customer (phone browser)
-        ↓  HTTPS
-  Cloud API (FastAPI + SQLite/PostgreSQL + file storage)
-        ↓  polls every 3–5 s
-  Shop Agent (Windows PC)  →  SumatraPDF  →  Printer
+
+For full VPS setup, DNS, and Caddy configuration, see [How.md](./How.md) and [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+
+---
+
+## Running Tests
+
+```powershell
+# All backend unit + live API integration tests (46 tests)
+cd backend
+.venv\Scripts\pytest.exe tests/ -v --tb=short
+
+# Print agent smoke test against running server on port 8000
+cd ..\agent
+..\backend\.venv\Scripts\python.exe test_agent.py --port 8000
 ```
 
 ---
@@ -47,130 +104,40 @@ Customer (phone browser)
 ```
 printq/
 ├── backend/
+│   ├── alembic/                 # Alembic schema migrations
 │   ├── app/
-│   │   ├── main.py          # FastAPI app, routers, lifespan
-│   │   ├── config.py        # Settings (pydantic-settings, .env)
-│   │   ├── database.py      # SQLAlchemy engine + session
-│   │   ├── models.py        # ORM models
-│   │   ├── schemas.py       # Pydantic schemas
-│   │   ├── auth.py          # JWT + bcrypt
-│   │   ├── pricing.py       # Pure pricing engine (unit-tested)
-│   │   ├── file_handler.py  # Upload, PDF conversion, thumbnails
-│   │   ├── tasks.py         # Background: convert → count → price
-│   │   ├── cleanup.py       # Auto-delete old files (runs hourly)
+│   │   ├── main.py              # FastAPI app, GZip middleware, portal routes
+│   │   ├── config.py            # Environment settings
+│   │   ├── database.py          # SQLite WAL / PostgreSQL engine & session
+│   │   ├── models.py            # 11 ORM models + composite indexes
+│   │   ├── schemas.py           # Pydantic v2 schemas
+│   │   ├── auth.py              # JWT auth + HMAC signed thumbnail URLs
+│   │   ├── network.py           # LAN / X-Forwarded-Host base URL resolver
+│   │   ├── pricing.py           # Deterministic pricing & page-range engine
+│   │   ├── file_handler.py      # PDF/Office/image/ZIP conversion & thumbnails
+│   │   ├── tasks.py             # Semaphore-bounded background file processing
+│   │   ├── cleanup.py           # Hourly expired-file cleanup scheduler
 │   │   └── routers/
-│   │       ├── shop_public.py  # /s/{slug}/* — customer-facing
-│   │       ├── jobs.py         # /api/jobs/* — agent API
-│   │       ├── dashboard.py    # /api/dashboard/* — staff JWT
-│   │       ├── admin.py        # /api/admin/* — admin JWT
-│   │       ├── payments.py     # /api/payments/* — Razorpay
-│   │       └── qr.py           # /api/shop/{slug}/qr.png
-│   ├── seed.py              # Creates test shop + users + pricing
-│   ├── requirements.txt
-│   ├── .env.example         # Copy to .env and fill in secrets
-│   └── Dockerfile
+│   │       ├── shop_public.py   # /s/{slug}/* consumer storefront, pay-intent, UPI QR
+│   │       ├── jobs.py          # /api/jobs/* agent polling (ETag/304) & status
+│   │       ├── dashboard.py     # /api/dashboard/* staff queue, priority, payment, settings
+│   │       ├── admin.py         # /api/admin/* shops, commission %, monthly settlement
+│   │       ├── payments.py      # /api/upi-webhook/{slug} & Razorpay webhook
+│   │       └── qr.py            # /api/shop/{slug}/qr.png downloadable poster
+│   ├── tests/                   # test_pricing.py + test_api.py (46 tests)
+│   ├── seed.py                  # Seeds demo shop, users, and default pricing
+│   └── Dockerfile               # Python 3.11 + LibreOffice + Liberation/DejaVu fonts
 ├── agent/
-│   ├── agent.py             # Shop agent (polls → prints → reports)
-│   ├── config.ini           # Server URL, API key, printer names
-│   ├── build.bat            # PyInstaller → dist/PrintQAgent.exe
-│   ├── test_agent.py        # Smoke test
-│   └── requirements_agent.txt
+│   ├── agent.py                 # Shop print agent, separator PDF, WhatsApp, auto-collect
+│   ├── test_agent.py            # Live agent smoke tests
+│   └── build.bat                # PyInstaller Windows build script
 ├── frontend/
-│   ├── index.html           # Customer upload + order page
-│   ├── dashboard.html       # Staff queue + pricing + settings
-│   └── admin.html           # Admin panel (create shops, GMV)
-├── docker-compose.yml
+│   ├── portal.html              # / Portal Directory
+│   ├── index.html               # /s/{slug} Customer upload, UPI QR & My Orders
+│   ├── dashboard.html           # /dashboard Shop queue, priority, Paid/Unpaid, pricing
+│   └── admin.html               # /admin Platform shop & commission management
+├── docker-compose.yml           # PostgreSQL 16 + FastAPI + Caddy 2 HTTPS
+├── Caddyfile                    # Automatic HTTPS reverse proxy (600MB upload limit)
+├── How.md                       # Complete user & operations guide
 └── README.md
 ```
-
----
-
-## Milestones
-
-| # | Milestone | Status |
-|---|-----------|--------|
-| 1 | Core MVP (upload, pricing, queue) | ✅ Done |
-| 2 | Shop Agent (poll, print, ticket) | ✅ Done |
-| 3 | Multi-tenant + auth + QR poster | ✅ Done |
-| 4 | Payments + 5% commission (Razorpay) | ✅ Done |
-| 5 | Polish (live status, notifications, auto-delete) | ✅ Done |
-| 6 | Docker + packaging (PyInstaller) | ✅ Done |
-| 7 | Admin panel + subscription plans | ✅ Done |
-
----
-
-## Running Tests
-
-```powershell
-# Unit tests (no network, runs in sandbox)
-cd backend
-.venv\Scripts\pytest tests/test_pricing.py -v
-
-# API integration tests (requires port binding)
-.venv\Scripts\pytest tests/test_api.py -v
-```
-
----
-
-## Shop Agent Setup
-
-1. Download `SumatraPDF` from https://www.sumatrapdfreader.org/ and install it.
-2. Edit `agent/config.ini`:
-   - Set `url` to your cloud server URL
-   - Set `api_key` from your shop dashboard → Settings → API Key
-   - Set `bw` and `color` to your Windows printer names (exactly as shown in Devices & Printers)
-3. Run: `python agent/agent.py`
-4. For auto-start: `python agent/agent.py --install-autostart`
-
-**Build .exe for distribution:**
-```bat
-cd agent
-build.bat
-# Output: dist\PrintQAgent.exe
-```
-
----
-
-## Payments (Razorpay)
-
-1. Create a Razorpay account at https://dashboard.razorpay.com
-2. Copy your Key ID and Secret to `.env`
-3. For split payments: set up a Razorpay Route linked account for each shop, then set `razorpay_account_id` on the Shop record via admin API.
-4. Set webhook URL to `https://your-domain.com/api/payments/webhook` in Razorpay dashboard.
-
-**Demo mode:** If `RAZORPAY_KEY_ID=rzp_test_XXXX`, payments run in demo mode (no real money moves, useful for testing).
-
----
-
-## Production Deploy
-
-```bash
-# Copy and fill in secrets
-cp backend/.env.example backend/.env
-# Edit backend/.env — set SECRET_KEY, BASE_URL, RAZORPAY_* etc.
-
-docker compose up -d
-docker compose exec api python seed.py
-```
-
-For HTTPS: use Caddy (uncomment in docker-compose.yml) or Nginx with Let's Encrypt.
-
----
-
-## Commission & Monetisation
-
-- Platform earns **5%** on every job (configurable per shop).
-- **Online payments:** Razorpay Route auto-splits 95% → shop, 5% → platform.
-- **Counter/cash:** Commission ledger entry created at job time. Shop dashboard shows "Commission due". Monthly invoice generated for settlement.
-- All commission tracked in `commission_ledger` table. View in admin panel.
-
----
-
-## Security
-
-- Files stored with random UUIDs, never publicly browsable.
-- Signed short-lived URLs for thumbnails (TODO: add presigned S3 for prod).
-- Auto-delete after 24h (configurable).
-- Per-shop data isolation enforced at every query.
-- Rate limiting: add nginx `limit_req` or use a WAF in production.
-- HTTPS enforced via Caddy/Nginx.

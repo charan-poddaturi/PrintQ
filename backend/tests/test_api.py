@@ -629,3 +629,65 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
             time.sleep(0.25)
         assert info["upload_status"] == "ready"
         assert info["page_count"] >= 1
+
+
+def test_priority_queue_ordering():
+    """Owner sets Urgent (2) / Medium (1) / Normal (0) priority and queue + ETA update immediately."""
+    # Login as owner of test-shop (admin user in seed belongs to shop_id=1)
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    def place(name):
+        r = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": name,
+                "customer_phone": "9000011111",
+                "payment_method": "counter",
+                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            },
+        )
+        assert r.status_code == 200
+        return r.json()
+
+    j_norm = place("Normal Customer")
+    j_med = place("Medium Customer")
+    j_urg = place("Urgent Customer")
+
+    # Ensure ETag before priority change
+    r_before = requests.get(f"{BASE}/api/jobs?status=queued", headers={"X-Api-Key": TEST_API_KEY})
+    assert r_before.status_code == 200
+    etag_before = r_before.headers.get("ETag")
+
+    # Invalid priority returns 422
+    assert requests.patch(
+        f"{BASE}/api/dashboard/jobs/{j_urg['job_id']}/priority",
+        headers=owner_h,
+        json={"priority": 9},
+    ).status_code == 422
+
+    # Set Medium=1, Urgent=2
+    r_m = requests.patch(f"{BASE}/api/dashboard/jobs/{j_med['job_id']}/priority", headers=owner_h, json={"priority": 1})
+    assert r_m.status_code == 200 and r_m.json()["priority"] == 1
+    r_u = requests.patch(f"{BASE}/api/dashboard/jobs/{j_urg['job_id']}/priority", headers=owner_h, json={"priority": 2})
+    assert r_u.status_code == 200 and r_u.json()["priority"] == 2
+
+    # Agent queued endpoint orders Urgent -> Medium -> Normal, and ETag changed
+    r_after = requests.get(
+        f"{BASE}/api/jobs?status=queued",
+        headers={"X-Api-Key": TEST_API_KEY, "If-None-Match": etag_before},
+    )
+    assert r_after.status_code == 200
+    names_in_order = [j["customer_name"] for j in r_after.json() if j["customer_name"] in {"Normal Customer", "Medium Customer", "Urgent Customer"}]
+    assert names_in_order == ["Urgent Customer", "Medium Customer", "Normal Customer"]
+
+    # Consumer status for Urgent Customer shows priority=2 and queue_position=0 among queued jobs
+    st_u = requests.get(f"{BASE}/s/test-shop/jobs/{j_urg['token']}/status").json()
+    assert st_u["priority"] == 2
+    assert st_u["queue_position"] == 0
+    st_m = requests.get(f"{BASE}/s/test-shop/jobs/{j_med['token']}/status").json()
+    assert st_m["priority"] == 1
+    assert st_m["queue_position"] >= 1
+    st_n = requests.get(f"{BASE}/s/test-shop/jobs/{j_norm['token']}/status").json()
+    assert st_n["queue_position"] > st_m["queue_position"]

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PrintQ - Upload &amp; Order</title>
-  <script src="https://cdn.jsdelivr.net/npm/tus-js-client@latest/dist/tus.min.js"></script>
+  <title>PrintQ — Fast Print Orders</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%234F46E5'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -327,25 +327,10 @@
     .btn-block { width: 100%; }
     .btn-sm { padding: 6px 12px; font-size: 12px; }
 
-    /* Payment choice */
-    .payment-options { display: flex; flex-direction: column; gap: 8px; }
-    .payment-option {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 12px 14px;
-      border: 1.5px solid var(--grey-300);
-      border-radius: 8px;
-      cursor: pointer;
-      transition: border-color .15s, background .15s;
-    }
-    .payment-option:has(input:checked) {
-      border-color: var(--indigo);
-      background: var(--indigo-light);
-    }
-    .payment-option input { accent-color: var(--indigo); }
-    .payment-option-title { font-weight: 600; font-size: 14px; }
-    .payment-option-desc  { font-size: 12px; color: var(--grey-400); }
+    /* Minimal priority pill */
+    .prio-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .prio-pill-2 { background: var(--red-light); color: var(--red); }
+    .prio-pill-1 { background: var(--amber-light); color: var(--amber); }
 
     /* Confirmation */
     .confirmation { text-align: center; padding: 20px 0; }
@@ -572,6 +557,7 @@
       <div class="token-box">
         <div class="token" id="confirm-token">——</div>
         <div class="token-label">Your Order Token</div>
+        <div id="confirm-queue-eta" style="margin-top:8px;font-size:13px;font-weight:600;color:var(--indigo-dark);"></div>
       </div>
 
       <div class="alert alert-info" id="confirm-phone-msg"></div>
@@ -1293,8 +1279,9 @@ if (!window.SHOP_CONFIG) {
 
     const phone = document.getElementById('cust-phone').value.trim();
     document.getElementById('confirm-phone-msg').textContent =
-      `📱 You'll receive a notification on ${phone} when your prints are ready.`;
+      `📱 Counter pickup updates linked to ${phone}.`;
 
+    renderQueueEta(data.status || 'queued', data.queue_position ?? 0, (data.queue_position ?? 0) * 5, data.priority || 0);
     updateStatusSteps(data.status || 'queued');
 
     // Start polling
@@ -1304,11 +1291,25 @@ if (!window.SHOP_CONFIG) {
     statusPollInterval = setInterval(() => pollStatus(token), 5000);
   }
 
+  function renderQueueEta(status, pos, mins, prio) {
+    const el = document.getElementById('confirm-queue-eta');
+    if (!el) return;
+    if (!['queued','printing','uploaded'].includes(status)) {
+      el.innerHTML = '';
+      return;
+    }
+    const prioBadge = prio === 2 ? '<span class="prio-pill prio-pill-2">⚡ Urgent</span> '
+      : (prio === 1 ? '<span class="prio-pill prio-pill-1">⏫ Express</span> ' : '');
+    const waitTxt = pos === 0 ? 'Next in queue' : `${pos} ahead • ~${mins} min wait`;
+    el.innerHTML = prioBadge + escHtml(waitTxt);
+  }
+
   async function pollStatus(token) {
     try {
       const res = await fetch(`/s/${C.shop_slug}/jobs/${token}/status`);
       if (!res.ok) return;
       const data = await res.json();
+      renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.estimated_minutes ?? 0, data.priority || 0);
       updateStatusSteps(data.status || 'queued');
       if (['collected','cancelled','failed'].includes(data.status)) {
         clearInterval(statusPollInterval);
@@ -1422,22 +1423,29 @@ if (!window.SHOP_CONFIG) {
         listEl.innerHTML = '<div style="text-align:center;color:var(--grey-400);padding:24px;">No matching active orders found for this shop.</div>';
         return;
       }
-      listEl.innerHTML = orders.map(o => `
+      listEl.innerHTML = orders.map(o => {
+        const prioBadge = o.priority === 2
+          ? '<span class="prio-pill prio-pill-2">⚡ Urgent</span>'
+          : (o.priority === 1 ? '<span class="prio-pill prio-pill-1">⏫ Medium</span>' : '');
+        const waitTxt = o.queue_position === 0 ? 'Next up!' : `Queue ahead: <b>${o.queue_position}</b> • Est. <b>~${o.estimated_minutes} min</b>`;
+        return `
         <div class="options-card" style="margin-bottom:10px;">
-          <div class="options-card-header">
+          <div class="options-card-header" style="gap:8px;">
             <strong style="color:var(--indigo);font-size:15px;">Token: ${escHtml(o.token)}</strong>
+            ${prioBadge}
             <span class="badge badge-indigo" style="margin-left:auto;">${escHtml(o.status)}</span>
           </div>
           <div style="padding:12px 16px;font-size:13px;display:grid;gap:4px;">
             <div>Customer: <b>${escHtml(o.customer_name)}</b> • Files: <b>${o.files_count}</b> • Pages: <b>${o.total_pages}</b></div>
-            <div>Total: <b>₹${Number(o.total_price || 0).toFixed(2)}</b> • Payment: <b style="text-transform:capitalize;">${escHtml(o.payment_method)} (${escHtml(o.payment_status)})</b></div>
+            <div>Total: <b>₹${Number(o.total_price || 0).toFixed(2)}</b> • Counter Pickup</div>
             ${['queued','printing'].includes(o.status)
-              ? `<div style="color:var(--indigo-dark);">Queue ahead: <b>${o.queue_position}</b> • Est. wait: <b>~${o.estimated_minutes} min</b></div>`
+              ? `<div style="color:var(--indigo-dark);">${waitTxt}</div>`
               : ''}
             ${o.status === 'ready' ? '<div style="color:var(--green);font-weight:700;">✅ Ready for pickup at counter!</div>' : ''}
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     } catch(e) {
       listEl.innerHTML = `<div class="alert alert-error">${escHtml(e.message)}</div>`;
     }

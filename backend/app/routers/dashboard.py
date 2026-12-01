@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -72,6 +72,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
         "total_price": job.total_price,
         "payment_method": job.payment_method,
         "payment_status": job.payment_status,
+        "priority": job.priority or 0,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_count": files_count,
     }
@@ -87,13 +88,21 @@ async def get_queue(
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
-    jobs = (
+    is_active = case((Job.status.in_(["queued", "printing", "uploaded"]), 0), else_=1)
+    raw_jobs = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.customer_name != "__upload__")
-        .order_by(Job.created_at.desc())
+        .order_by(is_active.asc(), func.coalesce(Job.priority, 0).desc(), Job.created_at.desc())
         .limit(100)
         .all()
     )
+    active_statuses = {"queued", "printing", "uploaded"}
+    active_jobs = sorted(
+        (j for j in raw_jobs if j.status in active_statuses),
+        key=lambda j: (-(j.priority or 0), j.created_at or datetime.min),
+    )
+    other_jobs = [j for j in raw_jobs if j.status not in active_statuses]
+    jobs = active_jobs + other_jobs
 
     # Agent online check + shop auto_print + printers
     agent_online = False
@@ -173,6 +182,55 @@ async def update_job_status(
         job_id=job.id,
         action="status_change",
         detail=json.dumps({"from": old_status, "to": new_status}),
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(job)
+    return _job_summary(job, db)
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/jobs/{job_id}/priority"
+# ---------------------------------------------------------------------------
+
+PRIORITY_ALIASES = {"normal": 0, "medium": 1, "urgent": 2, "top": 2}
+
+
+@router.patch("/jobs/{job_id}/priority")
+async def update_job_priority(
+    job_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set order print priority: 0 = Normal, 1 = Medium, 2 = Urgent (Top)."""
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    raw_prio = body.get("priority")
+    if isinstance(raw_prio, str) and raw_prio.strip().lower() in PRIORITY_ALIASES:
+        new_prio = PRIORITY_ALIASES[raw_prio.strip().lower()]
+    else:
+        try:
+            new_prio = int(raw_prio)
+        except (TypeError, ValueError):
+            new_prio = -1
+
+    if new_prio not in (0, 1, 2):
+        raise HTTPException(status_code=422, detail="Priority must be 0 (Normal), 1 (Medium), or 2 (Urgent)")
+
+    old_prio = job.priority or 0
+    job.priority = new_prio
+    job.updated_at = datetime.utcnow()
+
+    audit = AuditLog(
+        shop_id=job.shop_id,
+        user_id=current_user.id,
+        job_id=job.id,
+        action="priority_change",
+        detail=json.dumps({"from": old_prio, "to": new_prio}),
     )
     db.add(audit)
     db.commit()

@@ -86,6 +86,7 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
+        Index("ix_jobs_shop_status_prio_created", "shop_id", "status", "priority", "created_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -102,6 +103,7 @@ class Job(Base):
     razorpay_order_id = Column(String, nullable=True)
     razorpay_payment_id = Column(String, nullable=True)
     notes = Column(String, nullable=True)
+    priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)

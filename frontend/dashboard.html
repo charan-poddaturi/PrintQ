@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PrintQ Dashboard</title>
+  <title>PrintQ — Shop Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%234F46E5'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -164,6 +165,20 @@
     .badge-new       { background: var(--indigo); color: #fff; font-size: 10px; padding: 1px 6px; vertical-align: middle; margin-left:4px; animation: badgePop .5s ease; }
     @keyframes badgePop { from { transform: scale(0); } to { transform: scale(1); } }
 
+    /* Priority field selector & row emphasis */
+    .prio-select {
+      padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 700;
+      font-family: inherit; cursor: pointer; outline: none; border: 1.5px solid var(--grey-300);
+      background: #fff; color: var(--grey-700); transition: border-color .15s, background .15s;
+    }
+    .prio-select.prio-0 { background: var(--grey-50); color: var(--grey-600); border-color: var(--grey-200); }
+    .prio-select.prio-1 { background: var(--amber-light); color: var(--amber); border-color: #F59E0B; }
+    .prio-select.prio-2 { background: var(--red-light); color: var(--red); border-color: #EF4444; }
+    tr.row-prio-1 td { background: #FFFBEB; }
+    tr.row-prio-2 td { background: #FEF2F2; }
+    tr.row-prio-1 td:first-child { box-shadow: inset 3px 0 0 #F59E0B; }
+    tr.row-prio-2 td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+
     /* Table */
     .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--grey-200); }
     table { width: 100%; border-collapse: collapse; min-width: 640px; }
@@ -309,7 +324,8 @@
             <th>Phone</th>
             <th>Pages</th>
             <th>Price (Rs.)</th>
-            <th>Payment</th>
+            <th>Counter</th>
+            <th>Priority</th>
             <th>Status</th>
             <th>Actions</th>
           </tr>
@@ -748,25 +764,35 @@
   function renderQueue(jobs) {
     const tbody = document.getElementById('queue-tbody');
     if (!jobs.length) {
-      tbody.innerHTML = '<tr><td colspan="8"><div class="empty"><div class="empty-icon">📭</div><div>No jobs yet</div></div></td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="empty-icon">📭</div><div>No orders in queue</div></div></td></tr>';
       return;
     }
     tbody.innerHTML = jobs.map(j => {
       const isNew = !knownIds.has('seen_' + j.id) && j._is_new;
       const amt = j.total_price ?? j.price ?? 0;
+      const prio = Number(j.priority ?? 0);
+      const isActiveJob = ['queued','printing','uploaded'].includes(j.status);
+      const rowCls = isActiveJob && prio > 0 ? ` class="row-prio-${prio}"` : '';
       const waPhone = (j.customer_phone || '').replace(/\D/g, '');
       const waMsg = encodeURIComponent(`Hi ${j.customer_name || ''}, your print order (Token: ${j.token}) is ready for collection! Total: Rs.${Number(amt).toFixed(2)}`);
       const waLink = waPhone.length >= 10
         ? `<a class="btn btn-sm btn-secondary" href="https://wa.me/91${waPhone.slice(-10)}?text=${waMsg}" target="_blank" rel="noopener" title="Notify on WhatsApp">💬 WhatsApp</a>`
         : '';
       return `
-        <tr data-id="${j.id}">
+        <tr data-id="${j.id}"${rowCls}>
           <td><strong>${esc(j.token || j.id)}</strong>${isNew ? '<span class="badge badge-new">NEW</span>' : ''}</td>
           <td>${esc(j.customer_name || '—')}</td>
           <td>${esc(j.customer_phone || '—')}</td>
           <td>${esc(j.total_pages ?? '—')}</td>
           <td>₹${esc(Number(amt).toFixed(2))}</td>
-          <td style="text-transform:capitalize;">${esc(j.payment_method || '—')} <span style="font-size:11px;color:var(--grey-400);">(${esc(j.payment_status || 'unpaid')})</span></td>
+          <td style="text-transform:capitalize;">${esc(j.payment_status || 'unpaid')}</td>
+          <td>
+            <select class="prio-select prio-${prio}" onchange="patchPriority(${j.id}, this.value)" aria-label="Order Priority">
+              <option value="0"${prio === 0 ? ' selected' : ''}>Normal</option>
+              <option value="1"${prio === 1 ? ' selected' : ''}>⏫ Medium</option>
+              <option value="2"${prio === 2 ? ' selected' : ''}>⚡ Urgent</option>
+            </select>
+          </td>
           <td>${statusBadge(j.status)}</td>
           <td>
             <div class="actions-cell">
@@ -786,6 +812,22 @@
       `;
     }).join('');
   }
+
+  /* Priority PATCH */
+  window.patchPriority = async function (jobId, priority) {
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/priority`, {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ priority: Number(priority) })
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Priority update failed');
+      fetchQueue();
+    } catch(e) {
+      showAlert('queue-alert', e.message, 'error');
+    }
+  };
 
   /* Status PATCH */
   window.patchStatus = async function (jobId, status) {

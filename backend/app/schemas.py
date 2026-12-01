@@ -109,6 +109,7 @@ class JobOut(BaseModel):
     payment_status: str
     customer_name: str
     customer_phone: str
+    priority: int = 0
     created_at: datetime
 
 
@@ -117,6 +118,7 @@ class JobStatusOut(BaseModel):
 
     token: str
     status: str
+    priority: int = 0
     queue_position: int
     estimated_minutes: int
     created_at: datetime

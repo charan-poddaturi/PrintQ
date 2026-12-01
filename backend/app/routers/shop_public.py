@@ -7,6 +7,7 @@ from datetime import datetime, date
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -528,6 +529,25 @@ def _generate_token(shop_id: int, db: Session) -> str:
     return f"{letter}-{sequence:03d}"
 
 
+def _count_queue_ahead(db: Session, shop_id: int, job: Job) -> int:
+    """Count queued/printing jobs scheduled ahead of `job` (priority desc, FIFO within priority)."""
+    prio = job.priority or 0
+    prio_col = func.coalesce(Job.priority, 0)
+    return (
+        db.query(Job)
+        .filter(
+            Job.shop_id == shop_id,
+            Job.id != job.id,
+            Job.status.in_(["queued", "printing"]),
+            or_(
+                prio_col > prio,
+                and_(prio_col == prio, Job.created_at < job.created_at),
+            ),
+        )
+        .count()
+    )
+
+
 # ---------------------------------------------------------------------------
 # POST "/jobs"
 # ---------------------------------------------------------------------------
@@ -720,15 +740,7 @@ async def create_job(
     db.refresh(job)
 
     # Queue position
-    queue_position = (
-        db.query(Job)
-        .filter(
-            Job.shop_id == shop.id,
-            Job.status.in_(["queued", "printing"]),
-            Job.created_at < job.created_at,
-        )
-        .count()
-    )
+    queue_position = _count_queue_ahead(db, shop.id, job)
 
     return {
         "token": token,
@@ -750,20 +762,13 @@ async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    queue_position = (
-        db.query(Job)
-        .filter(
-            Job.shop_id == shop.id,
-            Job.status.in_(["queued", "printing"]),
-            Job.created_at < job.created_at,
-        )
-        .count()
-    )
+    queue_position = _count_queue_ahead(db, shop.id, job)
     estimated_minutes = queue_position * 5
 
     return JobStatusOut(
         token=job.token,
         status=job.status,
+        priority=job.priority or 0,
         queue_position=queue_position,
         estimated_minutes=estimated_minutes,
         created_at=job.created_at,
@@ -809,20 +814,13 @@ async def get_consumer_orders(
             continue
         seen.add(token)
 
-        q_pos = (
-            db.query(Job)
-            .filter(
-                Job.shop_id == shop.id,
-                Job.status.in_(["queued", "printing"]),
-                Job.created_at < job.created_at,
-            )
-            .count()
-        )
+        q_pos = _count_queue_ahead(db, shop.id, job)
         files_count = db.query(JobFile).filter(JobFile.job_id == job.id).count()
         results.append({
             "token": job.token,
             "customer_name": job.customer_name,
             "status": job.status,
+            "priority": job.priority or 0,
             "total_pages": job.total_pages,
             "total_price": job.total_price,
             "payment_method": job.payment_method,

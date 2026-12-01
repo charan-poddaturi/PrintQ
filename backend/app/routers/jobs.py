@@ -5,6 +5,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -102,6 +103,7 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
             "payment_method": job.payment_method,
             "payment_status": job.payment_status,
             "notes": job.notes,
+            "priority": job.priority or 0,
             "print_attempt": job.print_attempt or 1,
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "updated_at": job.updated_at.isoformat() if job.updated_at else None,
@@ -133,10 +135,15 @@ async def list_jobs(
         query = query.filter(Job.status == status)
     if agent_poll and not shop.auto_print:
         query = query.filter(Job.manual_print_approved == True)
-    jobs = query.order_by(Job.created_at.desc()).offset(offset).limit(limit).all()
+    order_cols = (
+        (func.coalesce(Job.priority, 0).desc(), Job.created_at.asc())
+        if (status == "queued" or agent_poll)
+        else (func.coalesce(Job.priority, 0).desc(), Job.created_at.desc())
+    )
+    jobs = query.order_by(*order_cols).offset(offset).limit(limit).all()
 
     sig_src = "|".join(
-        f"{j.id}:{j.status}:{j.print_attempt}:{j.updated_at.isoformat() if j.updated_at else ''}"
+        f"{j.id}:{j.status}:{j.priority or 0}:{j.print_attempt}:{j.updated_at.isoformat() if j.updated_at else ''}"
         for j in jobs
     )
     etag = f'"{hashlib.sha256(f"{shop.id}:{status}:{agent_poll}:{sig_src}".encode()).hexdigest()[:16]}"'

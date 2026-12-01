@@ -90,7 +90,7 @@ For full VPS setup, `ENABLE_SEED=false` + `ADMIN_EMAIL` bootstrap, DNS, and Cadd
 ## Running Tests
 
 ```powershell
-# All backend unit + live API integration tests (46 tests)
+# All backend unit + live API integration tests (47 tests)
 cd backend
 .venv\Scripts\pytest.exe tests/ -v --tb=short
 

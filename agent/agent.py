@@ -34,15 +34,21 @@ import requests
 
 # ── Load config ──────────────────────────────────────────────────────────────
 
-CONFIG_FILE = Path(__file__).parent / "config.ini"
+BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
+CONFIG_FILE = BASE_DIR / "config.ini"
 
 def load_config() -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
-    if not CONFIG_FILE.exists():
-        logging.critical("config.ini not found next to agent.py. Exiting.")
-        sys.exit(1)
-    cfg.read(CONFIG_FILE)
-    return cfg
+    if CONFIG_FILE.exists():
+        cfg.read(CONFIG_FILE)
+        return cfg
+    if "--setup" in sys.argv or "--list-printers" in sys.argv:
+        cfg["server"] = {"url": "http://localhost:8000", "api_key": "PASTE_YOUR_API_KEY_HERE"}
+        cfg["printers"] = {"bw": "Microsoft Print to PDF", "color": "Microsoft Print to PDF", "a3": "Microsoft Print to PDF"}
+        cfg["agent"] = {"poll_interval": "3", "max_backoff": "60", "separator_page": "true"}
+        return cfg
+    logging.critical("config.ini not found next to agent. Run with --setup first. Exiting.")
+    sys.exit(1)
 
 CFG = load_config()
 
@@ -59,6 +65,7 @@ if "--key" in sys.argv:
 PRINTERS        = dict(CFG["printers"])          # bw, color, a3
 POLL_INTERVAL   = int(CFG["agent"].get("poll_interval", 3))
 MAX_BACKOFF     = int(CFG["agent"].get("max_backoff", 60))
+SEPARATOR_PAGE  = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
 SUMATRA_PATH    = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
 CACHE_DIR       = Path(CFG["agent"].get("cache_dir", "./cache"))
 DB_PATH         = Path(CFG["agent"].get("db_path", "./agent_state.db"))
@@ -484,6 +491,52 @@ def print_job_ticket(job: dict):
     except OSError:
         pass
 
+# ── Blank separator page (zero-ink order divider) ─────────────────────────────
+
+_BLANK_A4_PDF = (
+    b"%PDF-1.4\n"
+    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n"
+    b"xref\n0 4\n"
+    b"0000000000 65535 f \n"
+    b"0000000009 00000 n \n"
+    b"0000000052 00000 n \n"
+    b"0000000101 00000 n \n"
+    b"trailer<</Size 4/Root 1 0 R>>\n"
+    b"startxref\n164\n%%EOF\n"
+)
+
+
+def ensure_blank_separator_pdf() -> Path:
+    sep_path = CACHE_DIR / "blank_separator.pdf"
+    if not sep_path.exists() or sep_path.read_bytes() != _BLANK_A4_PDF:
+        sep_path.write_bytes(_BLANK_A4_PDF)
+    return sep_path
+
+
+def print_separator_page(printer: str) -> bool:
+    """Drop 1 completely blank A4 sheet on `printer` to separate stacked orders (zero ink)."""
+    if not printer:
+        return False
+    sep_pdf = ensure_blank_separator_pdf()
+    log.info("Printing blank separator page on printer: %s", printer)
+    if IS_WINDOWS:
+        sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
+        if sumatra:
+            res = subprocess.run(
+                [sumatra, "-print-to", printer, "-print-settings", "simplex,monochrome,paper=A4", "-silent", str(sep_pdf)],
+                timeout=60, capture_output=True, text=True
+            )
+            return res.returncode == 0
+        return False
+    res = subprocess.run(
+        ["lp", str(sep_pdf), "-d", printer, "-o", "sides=one-sided", "-o", "media=a4"],
+        timeout=60, capture_output=True, text=True
+    )
+    return res.returncode == 0
+
+
 # ── Process a single job ──────────────────────────────────────────────────────
 
 def process_job(job: dict, conn: sqlite3.Connection):
@@ -498,6 +551,7 @@ def process_job(job: dict, conn: sqlite3.Connection):
 
     printed_count = 0
     failed_count  = 0
+    used_printers: set[str] = set()
 
     for jf in files:
         file_id   = jf["id"]
@@ -515,12 +569,16 @@ def process_job(job: dict, conn: sqlite3.Connection):
         ok = print_file(pdf_path, file_opts, copies)
         if ok:
             printed_count += 1
+            p_name = pick_printer(file_opts)
+            if p_name:
+                used_printers.add(p_name)
             log.info("Printed file %d of job %s ✓", file_id, token)
         else:
             failed_count += 1
             log.error("Print FAILED for file %d of job %s", file_id, token)
 
-    # Print job ticket if any manual steps needed
+    # Print job ticket if any manual steps needed (covers B&W printer);
+    # otherwise drop a reusable blank separator sheet on each printer used.
     needs_ticket = any(
         (jf.get("options") or {}).get("binding_type") or
         (jf.get("options") or {}).get("paper_type") or
@@ -529,6 +587,14 @@ def process_job(job: dict, conn: sqlite3.Connection):
     )
     if needs_ticket:
         print_job_ticket(job)
+        bw_p = PRINTERS.get("bw", "")
+        if SEPARATOR_PAGE:
+            for p_name in used_printers:
+                if p_name != bw_p:
+                    print_separator_page(p_name)
+    elif SEPARATOR_PAGE and printed_count > 0:
+        for p_name in used_printers:
+            print_separator_page(p_name)
 
     # Report final status
     attempt = int(job.get("print_attempt") or 1)
@@ -619,8 +685,11 @@ def install_autostart():
             0, winreg.KEY_SET_VALUE
         )
         exe_path = Path(sys.executable).resolve()
-        script_path = Path(__file__).resolve()
-        cmd = f'"{exe_path}" "{script_path}"'
+        if getattr(sys, "frozen", False):
+            cmd = f'"{exe_path}"'
+        else:
+            script_path = Path(__file__).resolve()
+            cmd = f'"{exe_path}" "{script_path}"'
         winreg.SetValueEx(key, "PrintQAgent", 0, winreg.REG_SZ, cmd)
         winreg.CloseKey(key)
         print(f"Auto-start registered: {cmd}")
@@ -643,9 +712,68 @@ def uninstall_autostart():
     except Exception as e:
         print(f"Could not remove auto-start: {e}")
 
+# ── Interactive Shop PC Setup Wizard ──────────────────────────────────────────
+
+def run_setup_wizard():
+    print("\n====================================================")
+    print("  PrintQ Shop Agent - 2-Minute Printer Setup Wizard")
+    print("====================================================\n")
+
+    default_url = SERVER_URL if SERVER_URL else "https://printq.in"
+    url = input(f"Cloud Server URL [{default_url}]: ").strip() or default_url
+    key = input(f"Shop API Key [{API_KEY}]: ").strip() or API_KEY
+
+    printers = discover_printers(force=True)
+    if printers:
+        print("\nDetected Printers on this PC:")
+        for i, p in enumerate(printers, 1):
+            print(f"  [{i}] {p}")
+    else:
+        print("\nNo printers auto-detected. You can type exact printer names.")
+
+    def _pick(label: str, default_val: str) -> str:
+        raw = input(f"{label} (number or name) [{default_val}]: ").strip()
+        if not raw:
+            return default_val
+        if raw.isdigit() and 1 <= int(raw) <= len(printers):
+            return printers[int(raw) - 1]
+        return raw
+
+    bw_p    = _pick("\nB&W Printer", PRINTERS.get("bw", printers[0] if printers else "Microsoft Print to PDF"))
+    color_p = _pick("Colour Printer", PRINTERS.get("color", bw_p))
+    a3_p    = _pick("A3 Printer (Enter = same as B&W)", PRINTERS.get("a3", bw_p))
+    sep_ans = input("\nDrop reusable blank separator sheet after each order? [Y/n]: ").strip().lower()
+    sep_val = "false" if sep_ans in ("n", "no") else "true"
+
+    cfg = configparser.ConfigParser()
+    cfg["server"] = {"url": url.rstrip("/"), "api_key": key}
+    cfg["printers"] = {"bw": bw_p, "color": color_p, "a3": a3_p}
+    cfg["agent"] = {
+        "poll_interval": "3",
+        "max_backoff": "60",
+        "separator_page": sep_val,
+        "sumatra_path": SUMATRA_PATH,
+        "cache_dir": "./cache",
+        "db_path": "./agent_state.db",
+        "log_file": "./agent.log",
+    }
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        cfg.write(f)
+    print(f"\nSaved config to {CONFIG_FILE}")
+
+    if IS_WINDOWS:
+        auto_ans = input("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").strip().lower()
+        if auto_ans not in ("n", "no"):
+            install_autostart()
+    print("\nSetup complete! Run the agent now (no arguments needed).")
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    if "--setup" in sys.argv:
+        run_setup_wizard()
+        sys.exit(0)
     if "--list-printers" in sys.argv:
         for p in discover_printers(force=True):
             print(p)

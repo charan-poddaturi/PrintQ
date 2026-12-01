@@ -31,6 +31,9 @@ if "--port" in sys.argv:
 API_KEY = cfg["server"]["api_key"]
 HEADERS = {"X-API-Key": API_KEY}
 
+import pypdf
+from agent import ensure_blank_separator_pdf
+
 def check(label: str, condition: bool, detail: str = ""):
     icon = "✅" if condition else "❌"
     print(f"  {icon}  {label}" + (f" — {detail}" if detail else ""))
@@ -54,6 +57,16 @@ def run_tests():
         jobs = r.json()
         jobs = jobs if isinstance(jobs, list) else jobs.get("jobs", [])
         check("Jobs list is a list", isinstance(jobs, list), f"count={len(jobs)}")
+
+    # 3. Blank separator PDF valid 1-page A4
+    sep_path = ensure_blank_separator_pdf()
+    sep_bytes = sep_path.read_bytes()
+    reader = pypdf.PdfReader(str(sep_path))
+    all_pass &= check(
+        "Blank separator PDF",
+        sep_bytes.startswith(b"%PDF") and len(reader.pages) == 1,
+        f"pages={len(reader.pages)}, bytes={len(sep_bytes)}",
+    )
 
     print()
     if all_pass:

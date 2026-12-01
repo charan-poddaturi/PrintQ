@@ -710,3 +710,89 @@ def test_priority_queue_ordering():
     assert requests.get(f"{BASE}/s/test-shop/jobs/{j_urg['token']}/status").json()["status"] == "ready"
     assert requests.patch(f"{BASE}/api/jobs/{j_urg['job_id']}/status", headers=agent_h, json={"status": "collected"}).status_code == 200
     assert requests.get(f"{BASE}/s/test-shop/jobs/{j_urg['token']}/status").json()["status"] == "collected"
+
+
+def test_counter_payment_and_upi_webhook():
+    """Owner Paid/Unpaid controls, dynamic UPI QR, pay-intent isolation, and SMS/UPI webhook matching."""
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    # 1. Invalid UPI ID rejected (422), valid saved & exposed in shop config
+    assert requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=owner_h, json={"upi_id": "bad_upi"}).status_code == 422
+    r_cfg_set = requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=owner_h, json={"upi_id": "testshop@okicici"})
+    assert r_cfg_set.status_code == 200 and r_cfg_set.json()["upi_id"] == "testshop@okicici"
+    assert requests.get(f"{BASE}/s/test-shop/config").json()["upi_id"] == "testshop@okicici"
+
+    # 2. Place two orders (different page counts so prices differ cleanly)
+    def make_order(name, phone, pages):
+        r = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": name,
+                "customer_phone": phone,
+                "payment_method": "counter",
+                "files": [{"page_count": pages, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            },
+        )
+        assert r.status_code == 200
+        return r.json()
+
+    j_cash = make_order("Cash User", "9876500001", 3)   # Rs. 4.50
+    j_upi  = make_order("UPI User", "9876500002", 11)   # Rs. 16.50
+
+    # 3. Dynamic inline SVG UPI QR
+    qr_svg = requests.get(f"{BASE}/s/test-shop/jobs/{j_upi['token']}/upi-qr.svg")
+    assert qr_svg.status_code == 200
+    assert "image/svg+xml" in qr_svg.headers.get("Content-Type", "")
+    assert "<svg" in qr_svg.text
+
+    # 4. Customer pay-intent: wrong phone blocked (403); UPI intent marks verifying (NOT paid)
+    assert requests.post(
+        f"{BASE}/s/test-shop/jobs/{j_upi['token']}/pay-intent",
+        json={"method": "upi", "phone": "9999999999"},
+    ).status_code == 403
+
+    r_intent = requests.post(
+        f"{BASE}/s/test-shop/jobs/{j_upi['token']}/pay-intent",
+        json={"method": "upi", "utr": "8899", "phone": "9876500002"},
+    )
+    assert r_intent.status_code == 200
+    assert r_intent.json()["payment_status"] == "verifying"
+
+    # 5. Owner manually marks Cash order as Paid (cash) and can revert if needed
+    r_paid = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{j_cash['job_id']}/payment",
+        headers=owner_h,
+        json={"payment_status": "paid", "payment_method": "cash"},
+    )
+    assert r_paid.status_code == 200
+    assert r_paid.json()["payment_status"] == "paid"
+    assert r_paid.json()["payment_method"] == "cash"
+
+    # 6. Auto-UPI webhook rejects bad API key (401), matches raw SMS alert, deduplicates UTR
+    assert requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        headers={"X-API-Key": "wrong-key"},
+        json={"raw_text": "Credited Rs 16.50 Ref 412345678901"},
+    ).status_code == 401
+
+    amt_upi = f"{j_upi['total_price']:.2f}"
+    r_wh = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        headers={"X-API-Key": TEST_API_KEY},
+        json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901 PrintQ-{j_upi['token']}"},
+    )
+    assert r_wh.status_code == 200
+    assert r_wh.json()["matched"] is True
+    assert r_wh.json()["token"] == j_upi["token"]
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{j_upi['token']}/status").json()["payment_status"] == "paid"
+
+    # Duplicate UTR webhook is idempotent
+    r_wh2 = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        headers={"X-API-Key": TEST_API_KEY},
+        json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901"},
+    )
+    assert r_wh2.status_code == 200
+    assert r_wh2.json().get("already_processed") is True

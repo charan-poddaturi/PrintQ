@@ -179,6 +179,26 @@
     tr.row-prio-1 td:first-child { box-shadow: inset 3px 0 0 #F59E0B; }
     tr.row-prio-2 td:first-child { box-shadow: inset 3px 0 0 var(--red); }
 
+    /* Payment box inside Queue row */
+    .pay-box { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+    .pay-pill {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .3px; white-space: nowrap;
+    }
+    .pay-unpaid    { background: var(--red-light); color: var(--red); }
+    .pay-verifying { background: var(--amber-light); color: var(--amber); }
+    .pay-paid      { background: var(--green-light); color: var(--green-dark); }
+    .pay-btns      { display: flex; gap: 4px; flex-wrap: wrap; }
+    .pay-mini {
+      padding: 3px 7px; font-size: 11px; font-weight: 700; border-radius: 5px;
+      border: 1px solid var(--grey-300); background: #fff; color: var(--grey-700);
+      cursor: pointer; font-family: inherit;
+    }
+    .pay-mini:hover { background: var(--grey-100); border-color: var(--grey-400); }
+    .pay-mini-ok { border-color: #16A34A; color: var(--green-dark); background: #F0FDF4; }
+    .pay-mini-ok:hover { background: var(--green-light); }
+    .btn-filter-active { background: var(--red-light) !important; color: var(--red) !important; border-color: var(--red) !important; }
+
     /* Table */
     .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--grey-200); }
     table { width: 100%; border-collapse: collapse; min-width: 640px; }
@@ -318,6 +338,7 @@
         </label>
         <span class="toggle-label">Auto-WhatsApp</span>
       </div>
+      <button class="btn btn-secondary btn-sm" id="btn-unpaid-filter" title="Show only unpaid orders">🔴 Unpaid (0)</button>
       <button class="btn btn-secondary btn-sm" id="btn-refresh-queue">↻ Refresh</button>
       <span class="refresh-info" id="refresh-info">Refreshes every 3s</span>
     </div>
@@ -331,7 +352,7 @@
             <th>Phone</th>
             <th>Pages</th>
             <th>Price (Rs.)</th>
-            <th>Counter</th>
+            <th>Payment</th>
             <th>Priority</th>
             <th>Status</th>
             <th>Actions</th>
@@ -374,6 +395,11 @@
         <input class="input" type="text" id="set-shop-name" placeholder="My Print Shop" />
       </div>
       <div class="form-group">
+        <label class="label" for="set-upi-id">Shop UPI ID (for instant counter QR)</label>
+        <input class="input" type="text" id="set-upi-id" placeholder="e.g. myprintshop@okicici" />
+        <span style="font-size:11px;color:var(--grey-400);">Zero gateway fees — shows dynamic amount + token QR directly to customers.</span>
+      </div>
+      <div class="form-group">
         <div class="toggle-wrap">
           <label class="toggle">
             <input type="checkbox" id="set-open" />
@@ -383,6 +409,16 @@
         </div>
       </div>
       <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
+
+      <div style="margin-top:20px;padding:12px;background:var(--grey-50);border:1px solid var(--grey-200);border-radius:8px;font-size:12px;">
+        <div style="font-weight:700;color:var(--grey-700);margin-bottom:4px;">📲 Auto-UPI SMS Webhook (Optional, Zero KYC)</div>
+        <div style="color:var(--grey-600);margin-bottom:6px;">Forward incoming UPI SMS/notifications from your Android phone to automatically mark orders Paid:</div>
+        <div style="font-family:monospace;font-size:11px;word-break:break-all;background:#fff;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;margin-bottom:6px;" id="set-webhook-url">—</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <span style="color:var(--grey-600);">Header <code>X-API-Key</code>:</span>
+          <code id="set-api-key" style="font-size:11px;background:#fff;padding:2px 6px;border:1px solid var(--grey-200);border-radius:4px;">—</code>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -573,6 +609,7 @@
   let queueTimer  = null;
   let autoPrint   = false;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
+  let unpaidOnly  = false;
 
   function buildWaUrl(j) {
     const waPhone = (j.customer_phone || '').replace(/\D/g, '');
@@ -736,7 +773,12 @@
       });
     }
 
-    // Refresh button
+    // Unpaid-only filter & Refresh button
+    document.getElementById('btn-unpaid-filter').addEventListener('click', () => {
+      unpaidOnly = !unpaidOnly;
+      document.getElementById('btn-unpaid-filter').classList.toggle('btn-filter-active', unpaidOnly);
+      renderQueue(queueData);
+    });
     document.getElementById('btn-refresh-queue').addEventListener('click', fetchQueue);
 
     // Logout
@@ -803,14 +845,52 @@
         setTimeout(() => showAlert('queue-alert','',''), 4000);
       }
 
+      queueData = jobs;
       renderQueue(jobs);
     } catch(e) { /* silent */ }
   }
 
-  function renderQueue(jobs) {
+  function renderPaymentCell(j) {
+    const pStatus = (j.payment_status || 'unpaid').toLowerCase();
+    const pMethod = (j.payment_method || 'counter').toLowerCase();
+    if (pStatus === 'paid') {
+      const mLabel = pMethod === 'upi' ? 'UPI' : (pMethod === 'cash' ? 'Cash' : pMethod.toUpperCase());
+      return `<div class="pay-box">
+        <span class="pay-pill pay-paid">🟢 PAID (${esc(mLabel)})</span>
+        <button class="pay-mini" onclick="patchPayment(${j.id},'unpaid','counter')" title="Revert to Unpaid">Undo</button>
+      </div>`;
+    }
+    if (pStatus === 'verifying') {
+      const utrTag = j.upi_utr ? ` #${esc(j.upi_utr)}` : '';
+      return `<div class="pay-box">
+        <span class="pay-pill pay-verifying">🟡 UPI CLAIMED${utrTag}</span>
+        <div class="pay-btns">
+          <button class="pay-mini pay-mini-ok" onclick="patchPayment(${j.id},'paid','upi')" title="Confirm UPI payment received">✓ Confirm UPI</button>
+          <button class="pay-mini" onclick="patchPayment(${j.id},'paid','cash')" title="Mark Cash Paid">💵 Cash</button>
+        </div>
+      </div>`;
+    }
+    const intentTag = pMethod === 'cash' ? ' <span style="font-size:10px;color:var(--grey-600);">(Cash)</span>' : '';
+    return `<div class="pay-box">
+      <span class="pay-pill pay-unpaid">🔴 UNPAID${intentTag}</span>
+      <div class="pay-btns">
+        <button class="pay-mini pay-mini-ok" onclick="patchPayment(${j.id},'paid','cash')" title="Customer gave cash">💵 Cash</button>
+        <button class="pay-mini pay-mini-ok" onclick="patchPayment(${j.id},'paid','upi')" title="Verified on counter UPI">📲 UPI</button>
+      </div>
+    </div>`;
+  }
+
+  function renderQueue(allJobs) {
+    const unpaidCount = allJobs.filter(j => j.payment_status !== 'paid' && j.status !== 'cancelled').length;
+    const filterBtn = document.getElementById('btn-unpaid-filter');
+    if (filterBtn) filterBtn.textContent = `🔴 Unpaid (${unpaidCount})`;
+
+    const jobs = unpaidOnly
+      ? allJobs.filter(j => j.payment_status !== 'paid' && j.status !== 'cancelled')
+      : allJobs;
     const tbody = document.getElementById('queue-tbody');
     if (!jobs.length) {
-      tbody.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="empty-icon">📭</div><div>No orders in queue</div></div></td></tr>';
+      tbody.innerHTML = `<tr><td colspan="9"><div class="empty"><div class="empty-icon">📭</div><div>${unpaidOnly ? 'All orders are paid!' : 'No orders in queue'}</div></div></td></tr>`;
       return;
     }
     tbody.innerHTML = jobs.map(j => {
@@ -830,7 +910,7 @@
           <td>${esc(j.customer_phone || '—')}</td>
           <td>${esc(j.total_pages ?? '—')}</td>
           <td>₹${esc(Number(amt).toFixed(2))}</td>
-          <td style="text-transform:capitalize;">${esc(j.payment_status || 'unpaid')}</td>
+          <td>${renderPaymentCell(j)}</td>
           <td>
             <select class="prio-select prio-${prio}" onchange="patchPriority(${j.id}, this.value)" title="Default: Normal — change only when requested" aria-label="Order Priority">
               <option value="0"${prio === 0 ? ' selected' : ''}>Normal</option>
@@ -874,8 +954,33 @@
     }
   };
 
-  /* Status PATCH */
+  /* Payment PATCH (Cash / UPI / Unpaid) */
+  window.patchPayment = async function (jobId, paymentStatus, paymentMethod) {
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/payment`, {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ payment_status: paymentStatus, payment_method: paymentMethod })
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Payment update failed');
+      fetchQueue();
+    } catch(e) {
+      showAlert('queue-alert', e.message, 'error');
+    }
+  };
+
+  /* Status PATCH with Unpaid anti-escape guard */
   window.patchStatus = async function (jobId, status) {
+    if (status === 'collected') {
+      const job = queueData.find(x => x.id === jobId);
+      if (job && job.payment_status !== 'paid' && job.status !== 'cancelled') {
+        const amt = Number(job.total_price || 0).toFixed(2);
+        if (!confirm(`⚠️ Token ${job.token || jobId} (₹${amt}) is still UNPAID!\nMark as Collected anyway?`)) {
+          return;
+        }
+      }
+    }
     try {
       const res = await fetch(`/api/dashboard/jobs/${jobId}/status`, {
         method: 'PATCH',
@@ -1072,7 +1177,12 @@
       if (!res.ok) throw new Error('Could not load settings');
       const data = await res.json();
       document.getElementById('set-shop-name').value = data.name || data.shop_name || '';
+      document.getElementById('set-upi-id').value    = data.upi_id || '';
       document.getElementById('set-open').checked    = !!(data.open ?? data.is_open);
+      const whEl = document.getElementById('set-webhook-url');
+      if (whEl && data.slug) whEl.textContent = `${location.origin}/api/upi-webhook/${data.slug}`;
+      const keyEl = document.getElementById('set-api-key');
+      if (keyEl && data.api_key) keyEl.textContent = data.api_key;
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
     }
@@ -1088,10 +1198,14 @@
         headers: authHeaders(),
         body: JSON.stringify({
           name: document.getElementById('set-shop-name').value.trim(),
+          upi_id: document.getElementById('set-upi-id').value.trim(),
           open: document.getElementById('set-open').checked
         })
       });
-      if (!res.ok) throw new Error('Save failed');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Save failed');
+      }
       showAlert('settings-alert', '✅ Settings saved!', 'success');
       const data = await res.json();
       shopName = data.name || data.shop_name || shopName;

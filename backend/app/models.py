@@ -31,6 +31,7 @@ class Shop(Base):
 
     # Razorpay Route linked account for split payments
     razorpay_account_id = Column(String, nullable=True)
+    upi_id = Column(String, nullable=True)
     auto_print = Column(Boolean, default=True)
 
 
@@ -102,6 +103,7 @@ class Job(Base):
     payment_status = Column(String, default="unpaid")
     razorpay_order_id = Column(String, nullable=True)
     razorpay_payment_id = Column(String, nullable=True)
+    upi_utr = Column(String, nullable=True, index=True)
     notes = Column(String, nullable=True)
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)

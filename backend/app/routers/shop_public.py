@@ -3,10 +3,11 @@ import json
 import math
 import os
 import pathlib
+import urllib.parse
 from datetime import datetime, date
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
@@ -75,6 +76,7 @@ def _build_shop_config(shop: Shop, db: Session) -> dict:
         max_job_size_mb=shop.max_job_size_mb,
         max_files_per_job=shop.max_files_per_job,
         min_order=shop.min_order or 0.0,
+        upi_id=shop.upi_id,
         open=shop.open,
         shop_slug=shop.slug,
         paper_sizes=PAPER_SIZES,
@@ -769,10 +771,101 @@ async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
         token=job.token,
         status=job.status,
         priority=job.priority or 0,
+        payment_status=job.payment_status or "unpaid",
+        payment_method=job.payment_method,
+        total_price=float(job.total_price or 0.0),
         queue_position=queue_position,
         estimated_minutes=estimated_minutes,
         created_at=job.created_at,
     )
+
+
+@router.get("/jobs/{token}/upi-qr.svg")
+async def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_db)):
+    """Tiny (~1.5 KB) inline SVG UPI QR pre-filled with exact ₹ amount + Token."""
+    shop = get_shop_or_404(shop_slug, db)
+    if not shop.upi_id:
+        raise HTTPException(status_code=400, detail="Shop UPI ID not configured")
+    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token.upper()).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    import io
+    import qrcode
+    import qrcode.image.svg
+
+    amt = f"{float(job.total_price or 0.0):.2f}"
+    upi_uri = (
+        f"upi://pay?pa={urllib.parse.quote(shop.upi_id)}"
+        f"&pn={urllib.parse.quote(shop.name or 'PrintQ Shop')}"
+        f"&am={amt}&cu=INR"
+        f"&tn={urllib.parse.quote(f'PrintQ-{job.token}')}"
+    )
+    img = qrcode.make(upi_uri, image_factory=qrcode.image.svg.SvgPathImage, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(
+        content=buf.getvalue(),
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "private, max-age=60"},
+    )
+
+
+@router.post("/jobs/{token}/pay-intent")
+async def customer_pay_intent(
+    shop_slug: str,
+    token: str,
+    body: dict,
+    db: Session = Depends(get_db),
+):
+    """
+    Customer declares counter payment choice (cash vs UPI claimed).
+    Security: Never marks an order 'paid' directly; UPI intent transitions to
+    'verifying' so the owner confirms or the SMS/notification webhook matches it.
+    """
+    shop = get_shop_or_404(shop_slug, db)
+    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token.upper()).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())[-10:]
+    job_phone = "".join(ch for ch in (job.customer_phone or "") if ch.isdigit())[-10:]
+    if not phone or not job_phone or (phone != job_phone and not job_phone.endswith(phone)):
+        raise HTTPException(status_code=403, detail="Phone does not match this order")
+
+    if job.payment_status == "paid":
+        return {"ok": True, "payment_status": "paid", "payment_method": job.payment_method}
+
+    method = str(body.get("method") or "").strip().lower()
+    if method not in ("cash", "upi"):
+        raise HTTPException(status_code=422, detail="method must be 'cash' or 'upi'")
+
+    utr = str(body.get("utr") or "").strip()[:32]
+    if method == "upi":
+        job.payment_method = "upi"
+        job.payment_status = "verifying"
+        if utr and not job.upi_utr:
+            job.upi_utr = utr
+    else:
+        job.payment_method = "cash"
+        job.payment_status = "unpaid"
+
+    job.updated_at = datetime.utcnow()
+    db.add(AuditLog(
+        shop_id=shop.id,
+        job_id=job.id,
+        action="customer_pay_intent",
+        detail=json.dumps({"method": method, "utr": utr or None}),
+    ))
+    db.commit()
+    db.refresh(job)
+    return {
+        "ok": True,
+        "token": job.token,
+        "payment_status": job.payment_status,
+        "payment_method": job.payment_method,
+        "upi_utr": job.upi_utr,
+    }
 
 
 @router.post("/my-orders")

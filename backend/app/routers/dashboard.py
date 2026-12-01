@@ -72,6 +72,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
         "total_price": job.total_price,
         "payment_method": job.payment_method,
         "payment_status": job.payment_status,
+        "upi_utr": job.upi_utr,
         "priority": job.priority or 0,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_count": files_count,
@@ -239,6 +240,66 @@ async def update_job_priority(
 
 
 # ---------------------------------------------------------------------------
+# PATCH "/jobs/{job_id}/payment"
+# ---------------------------------------------------------------------------
+
+VALID_PAYMENT_STATUSES = {"unpaid", "verifying", "paid"}
+VALID_PAYMENT_METHODS = {"counter", "cash", "upi", "razorpay"}
+
+
+@router.patch("/jobs/{job_id}/payment")
+async def update_job_payment(
+    job_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Shop owner marks an order Paid (Cash / UPI) or Unpaid manually."""
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    new_status = str(body.get("payment_status") or "").strip().lower()
+    if new_status not in VALID_PAYMENT_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid payment_status. Must be one of: {sorted(VALID_PAYMENT_STATUSES)}",
+        )
+
+    old_status = job.payment_status
+    job.payment_status = new_status
+    if "payment_method" in body and body["payment_method"]:
+        method = str(body["payment_method"]).strip().lower()
+        if method not in VALID_PAYMENT_METHODS:
+            raise HTTPException(status_code=422, detail="Invalid payment_method")
+        job.payment_method = method
+    elif new_status == "unpaid":
+        job.payment_method = "counter"
+
+    if "upi_utr" in body and body["upi_utr"]:
+        job.upi_utr = str(body["upi_utr"]).strip()[:32]
+    job.updated_at = datetime.utcnow()
+
+    audit = AuditLog(
+        shop_id=job.shop_id,
+        user_id=current_user.id,
+        job_id=job.id,
+        action="payment_change",
+        detail=json.dumps({
+            "from": old_status,
+            "to": new_status,
+            "method": job.payment_method,
+            "utr": job.upi_utr,
+        }),
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(job)
+    return _job_summary(job, db)
+
+
+# ---------------------------------------------------------------------------
 # GET "/reports/daily"
 # ---------------------------------------------------------------------------
 
@@ -307,6 +368,8 @@ async def get_shop_settings(
         "is_open": shop.open,
         "auto_print": bool(shop.auto_print),
         "min_order": shop.min_order or 0.0,
+        "upi_id": shop.upi_id,
+        "api_key": shop.api_key,
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
         "commission_pct": shop.commission_pct,
@@ -351,6 +414,11 @@ async def update_shop_settings(
         if mo < 0:
             raise HTTPException(status_code=422, detail="min_order cannot be negative")
         shop.min_order = mo
+    if "upi_id" in body:
+        raw_upi = str(body["upi_id"] or "").strip()
+        if raw_upi and ("@" not in raw_upi or " " in raw_upi):
+            raise HTTPException(status_code=422, detail="Invalid UPI ID format (expected e.g. shop@okicici)")
+        shop.upi_id = raw_upi or None
 
     db.commit()
     db.refresh(shop)
@@ -363,6 +431,7 @@ async def update_shop_settings(
         "is_open": shop.open,
         "auto_print": bool(shop.auto_print),
         "min_order": shop.min_order or 0.0,
+        "upi_id": shop.upi_id,
     }
 
 

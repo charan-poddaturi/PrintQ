@@ -67,6 +67,7 @@ app.include_router(jobs.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
 app.include_router(payments_router.router)
+app.include_router(payments_router.upi_router)
 app.include_router(qr_router.router)
 
 # Uploaded files are intentionally NOT mounted publicly; served only via

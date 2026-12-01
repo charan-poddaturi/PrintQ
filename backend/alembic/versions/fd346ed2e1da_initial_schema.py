@@ -40,6 +40,7 @@ def upgrade() -> None:
     sa.Column('max_files_per_job', sa.Integer(), nullable=True),
     sa.Column('created_at', sa.DateTime(), nullable=True),
     sa.Column('razorpay_account_id', sa.String(), nullable=True),
+    sa.Column('upi_id', sa.String(), nullable=True),
     sa.Column('auto_print', sa.Boolean(), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
@@ -89,6 +90,7 @@ def upgrade() -> None:
     sa.Column('payment_status', sa.String(), nullable=True),
     sa.Column('razorpay_order_id', sa.String(), nullable=True),
     sa.Column('razorpay_payment_id', sa.String(), nullable=True),
+    sa.Column('upi_utr', sa.String(), nullable=True),
     sa.Column('notes', sa.String(), nullable=True),
     sa.Column('priority', sa.Integer(), nullable=True),
     sa.Column('print_attempt', sa.Integer(), nullable=True),
@@ -104,6 +106,7 @@ def upgrade() -> None:
         batch_op.create_index(batch_op.f('ix_jobs_token'), ['token'], unique=False)
         batch_op.create_index('ix_jobs_shop_status_created', ['shop_id', 'status', 'created_at'], unique=False)
         batch_op.create_index('ix_jobs_shop_status_prio_created', ['shop_id', 'status', 'priority', 'created_at'], unique=False)
+        batch_op.create_index(batch_op.f('ix_jobs_upi_utr'), ['upi_utr'], unique=False)
 
     op.create_table('paper_options',
     sa.Column('id', sa.Integer(), nullable=False),

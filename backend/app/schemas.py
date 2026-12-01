@@ -13,6 +13,7 @@ class ShopPublicOut(BaseModel):
     max_job_size_mb: int
     max_files_per_job: int
     min_order: float = 0.0
+    upi_id: Optional[str] = None
     open: bool
 
 
@@ -119,6 +120,9 @@ class JobStatusOut(BaseModel):
     token: str
     status: str
     priority: int = 0
+    payment_status: str = "unpaid"
+    payment_method: Optional[str] = None
+    total_price: float = 0.0
     queue_position: int
     estimated_minutes: int
     created_at: datetime

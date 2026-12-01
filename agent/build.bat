@@ -5,7 +5,7 @@ REM Output: dist\agent.exe  (single file, no installer needed)
 
 echo Building PrintQ Agent...
 
-pip install pyinstaller requests reportlab --quiet
+pip install pyinstaller requests pywin32 --quiet
 
 pyinstaller ^
   --onefile ^

@@ -147,6 +147,9 @@ class AgentHeartbeat(Base):
     last_seen = Column(DateTime, nullable=False)
     version = Column(String, nullable=True)
     printer_names = Column(String, nullable=True)
+    paused = Column(Boolean, default=False)
+    paused_reason = Column(String, nullable=True)
+    printer_health = Column(Text, nullable=True)
 
 
 class AuditLog(Base):

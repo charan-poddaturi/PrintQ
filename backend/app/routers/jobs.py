@@ -235,17 +235,25 @@ async def heartbeat(
 ):
     hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
     printer_names_str = json.dumps(body.printer_names) if body.printer_names else "[]"
+    health_str = json.dumps(body.printer_health) if body.printer_health is not None else None
 
     if hb:
         hb.last_seen = datetime.utcnow()
         hb.version = body.version
         hb.printer_names = printer_names_str
+        hb.paused = bool(body.paused)
+        hb.paused_reason = body.paused_reason if body.paused else None
+        if health_str is not None:
+            hb.printer_health = health_str
     else:
         hb = AgentHeartbeat(
             shop_id=shop.id,
             last_seen=datetime.utcnow(),
             version=body.version,
             printer_names=printer_names_str,
+            paused=bool(body.paused),
+            paused_reason=body.paused_reason if body.paused else None,
+            printer_health=health_str,
         )
         db.add(hb)
 

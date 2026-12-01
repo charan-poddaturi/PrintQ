@@ -39,6 +39,8 @@ from agent import (
     init_db,
     mark_printed,
     already_printed,
+    decode_printer_status_flags,
+    get_printer_health,
 )
 
 def check(label: str, condition: bool, detail: str = ""):
@@ -90,6 +92,18 @@ def run_tests():
         "Shop WhatsApp URL builder",
         bool(wa_desktop and "919876543210" in wa_desktop and "A-007" in wa_desktop),
         wa_desktop or "",
+    )
+
+    # 5. Hardware fault bitmask decoder & virtual PDF printer health
+    faults = decode_printer_status_flags(0x00000010 | 0x00000080)  # PAPER_OUT | OFFLINE
+    all_pass &= check(
+        "Hardware fault bitmask decoder",
+        faults == ["Out of Paper", "Printer Offline"],
+        str(faults),
+    )
+    all_pass &= check(
+        "Virtual PDF printer health passes",
+        get_printer_health("Microsoft Print to PDF")["ok"] is True,
     )
 
     print()

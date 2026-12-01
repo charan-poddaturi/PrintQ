@@ -133,6 +133,9 @@ class HeartbeatIn(BaseModel):
 
     version: Optional[str] = None
     printer_names: List[str] = []
+    paused: bool = False
+    paused_reason: Optional[str] = None
+    printer_health: Optional[dict] = None
 
 
 class LoginRequest(BaseModel):

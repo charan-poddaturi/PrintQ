@@ -845,3 +845,32 @@ def test_seed_prod_guard_and_worker_claim(tmp_path):
     # Second claim sees none pending (atomicity)
     claimed_2 = worker.claim_next_pending_job_file_id()
     assert claimed_2 is None
+
+
+def test_agent_hardware_fault_heartbeat_alert():
+    """Agent heartbeat paused_reason surfaces on /api/dashboard/queue and clears automatically."""
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    agent_h = {"X-Api-Key": TEST_API_KEY}
+
+    # Report hardware fault pause
+    r_p = requests.post(
+        f"{BASE}/api/jobs/heartbeat",
+        headers=agent_h,
+        json={"version": "1.1.0", "printer_names": ["HP LaserJet"], "paused": True, "paused_reason": "HP LaserJet: Out of Paper"},
+    )
+    assert r_p.status_code == 200
+    q_paused = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
+    assert q_paused["agent_paused"] is True
+    assert q_paused["paused_reason"] == "HP LaserJet: Out of Paper"
+
+    # Clear fault -> resumes
+    r_ok = requests.post(
+        f"{BASE}/api/jobs/heartbeat",
+        headers=agent_h,
+        json={"version": "1.1.0", "printer_names": ["HP LaserJet"], "paused": False, "paused_reason": None},
+    )
+    assert r_ok.status_code == 200
+    q_resumed = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
+    assert q_resumed["agent_paused"] is False
+    assert q_resumed["paused_reason"] is None

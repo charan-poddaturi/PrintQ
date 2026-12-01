@@ -107,6 +107,8 @@ async def get_queue(
 
     # Agent online check + shop auto_print + printers
     agent_online = False
+    agent_paused = False
+    paused_reason = None
     printer_names = []
     auto_print = bool(shop.auto_print)
     hb = (
@@ -117,6 +119,8 @@ async def get_queue(
     if hb:
         delta = datetime.utcnow() - hb.last_seen
         agent_online = delta.total_seconds() <= AGENT_ONLINE_SECONDS
+        agent_paused = bool(hb.paused) if agent_online else False
+        paused_reason = hb.paused_reason if (agent_online and hb.paused) else None
         try:
             printer_names = json.loads(hb.printer_names or "[]")
         except Exception:
@@ -136,6 +140,8 @@ async def get_queue(
 
     return {
         "agent_online": agent_online,
+        "agent_paused": agent_paused,
+        "paused_reason": paused_reason,
         "auto_print": auto_print,
         "printer_names": printer_names,
         "shop_name": shop.name,
@@ -786,6 +792,8 @@ async def agent_status(
     online = hb.last_seen > cutoff
     return {
         "online": online,
+        "paused": bool(hb.paused) if online else False,
+        "paused_reason": hb.paused_reason if (online and hb.paused) else None,
         "last_seen": hb.last_seen.isoformat(),
         "version": hb.version,
         "printer_names": json.loads(hb.printer_names or "[]"),

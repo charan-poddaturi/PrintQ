@@ -55,6 +55,9 @@ def upgrade() -> None:
     sa.Column('last_seen', sa.DateTime(), nullable=False),
     sa.Column('version', sa.String(), nullable=True),
     sa.Column('printer_names', sa.String(), nullable=True),
+    sa.Column('paused', sa.Boolean(), nullable=True),
+    sa.Column('paused_reason', sa.String(), nullable=True),
+    sa.Column('printer_health', sa.Text(), nullable=True),
     sa.ForeignKeyConstraint(['shop_id'], ['shops.id'], ),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('shop_id')

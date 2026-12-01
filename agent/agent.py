@@ -248,17 +248,22 @@ def discover_printers(force: bool = False) -> list[str]:
     return _cached_printers
 
 
-def maybe_heartbeat():
+def maybe_heartbeat(force: bool = False, pause_reason: Optional[str] = None, health_map: Optional[dict] = None):
     global _last_heartbeat
     now = time.time()
-    if now - _last_heartbeat >= 30:
-        ok = api_post("/api/jobs/heartbeat", {
+    if force or (now - _last_heartbeat >= 30):
+        payload = {
             "version": AGENT_VERSION,
             "printer_names": discover_printers(),
-        })
+            "paused": bool(pause_reason),
+            "paused_reason": pause_reason,
+        }
+        if health_map is not None:
+            payload["printer_health"] = health_map
+        ok = api_post("/api/jobs/heartbeat", payload)
         if ok:
             _last_heartbeat = now
-            log.debug("Heartbeat sent")
+            log.debug("Heartbeat sent (paused=%s)", bool(pause_reason))
 
 # ── Fetch queued jobs (ETag / 304 aware) ─────────────────────────────────────
 
@@ -377,9 +382,196 @@ def page_range_for_sumatra(page_range: Optional[str], total_pages: int) -> Optio
         return None
     return page_range.strip()
 
-# ── Print a single file ───────────────────────────────────────────────────────
-
 IS_WINDOWS = platform.system() == "Windows"
+
+# ── Hardware Printer Health & OS Spooler Tracking ───────────────────────────
+
+try:
+    import win32print  # type: ignore
+    HAS_WIN32PRINT = True
+except ImportError:
+    win32print = None
+    HAS_WIN32PRINT = False
+
+_VIRTUAL_PRINTER_HINTS = ("microsoft print to pdf", "onenote", "xps document writer", "fax")
+
+# Bitmask -> human-readable fault label (ordered by shop-floor urgency)
+_PRINTER_FAULT_FLAGS = [
+    (0x00000008, "Paper Jam"),              # PRINTER_STATUS_PAPER_JAM
+    (0x00000010, "Out of Paper"),           # PRINTER_STATUS_PAPER_OUT
+    (0x00000040, "Paper Problem"),          # PRINTER_STATUS_PAPER_PROBLEM
+    (0x00000020, "Manual Feed Needed"),     # PRINTER_STATUS_MANUAL_FEED
+    (0x00400000, "Cover / Door Open"),      # PRINTER_STATUS_DOOR_OPEN
+    (0x00040000, "Out of Toner / Ink"),     # PRINTER_STATUS_NO_TONER
+    (0x00000800, "Output Tray Full"),       # PRINTER_STATUS_OUTPUT_BIN_FULL
+    (0x00000080, "Printer Offline"),        # PRINTER_STATUS_OFFLINE
+    (0x00001000, "Printer Unavailable"),    # PRINTER_STATUS_NOT_AVAILABLE
+    (0x00100000, "User Intervention"),      # PRINTER_STATUS_USER_INTERVENTION
+    (0x00000002, "Printer Error"),          # PRINTER_STATUS_ERROR
+    (0x00000001, "Printer Paused"),         # PRINTER_STATUS_PAUSED
+]
+
+_JOB_FAULT_FLAGS = [
+    (0x00000040, "Out of Paper"),           # JOB_STATUS_PAPEROUT
+    (0x00000020, "Printer Offline"),        # JOB_STATUS_OFFLINE
+    (0x00000400, "User Intervention"),      # JOB_STATUS_USER_INTERVENTION
+    (0x00000200, "Driver / Queue Blocked"), # JOB_STATUS_BLOCKED_DEVQ
+    (0x00000002, "Spooler Job Error"),      # JOB_STATUS_ERROR
+]
+
+
+def decode_printer_status_flags(status_code: int) -> list[str]:
+    return [label for mask, label in _PRINTER_FAULT_FLAGS if status_code & mask]
+
+
+def decode_job_status_flags(status_code: int) -> list[str]:
+    return [label for mask, label in _JOB_FAULT_FLAGS if status_code & mask]
+
+
+def is_virtual_printer(printer_name: str) -> bool:
+    low = (printer_name or "").strip().lower()
+    return any(hint in low for hint in _VIRTUAL_PRINTER_HINTS)
+
+
+def get_printer_health(printer_name: str) -> dict:
+    """Inspect real OS printer status. Returns {'ok': bool, 'printer': str, 'faults': list[str]}."""
+    if not printer_name or is_virtual_printer(printer_name):
+        return {"ok": True, "printer": printer_name, "faults": []}
+
+    if IS_WINDOWS and HAS_WIN32PRINT:
+        handle = None
+        try:
+            handle = win32print.OpenPrinter(printer_name)
+            info = win32print.GetPrinter(handle, 2)
+            status_code = int(info.get("Status", 0))
+            faults = decode_printer_status_flags(status_code)
+            for j in win32print.EnumJobs(handle, 0, -1, 1):
+                for jf in decode_job_status_flags(int(j.get("Status", 0))):
+                    if jf not in faults:
+                        faults.append(jf)
+            return {"ok": len(faults) == 0, "printer": printer_name, "faults": faults}
+        except Exception as e:
+            return {"ok": False, "printer": printer_name, "faults": [f"Unreachable ({e})"]}
+        finally:
+            if handle:
+                try:
+                    win32print.ClosePrinter(handle)
+                except Exception:
+                    pass
+
+    if not IS_WINDOWS:
+        try:
+            res = subprocess.run(["lpstat", "-p", printer_name], capture_output=True, text=True, timeout=5)
+            out = (res.stdout + " " + res.stderr).lower()
+            faults = []
+            if "disabled" in out or "paused" in out:
+                faults.append("Printer Paused / Disabled")
+            if "offline" in out or "not connected" in out:
+                faults.append("Printer Offline")
+            if "media-empty" in out or "paper" in out:
+                faults.append("Out of Paper")
+            if "jam" in out:
+                faults.append("Paper Jam")
+            return {"ok": len(faults) == 0, "printer": printer_name, "faults": faults}
+        except Exception:
+            pass
+
+    return {"ok": True, "printer": printer_name, "faults": []}
+
+
+def check_all_printers_health() -> tuple[bool, Optional[str], dict]:
+    """Check all unique configured printers. Returns (all_ok, pause_reason, health_map)."""
+    unique_printers = sorted({p for p in PRINTERS.values() if p})
+    health_map: dict[str, dict] = {}
+    reasons: list[str] = []
+    for p in unique_printers:
+        h = get_printer_health(p)
+        health_map[p] = h
+        if not h["ok"]:
+            reasons.append(f"{p}: {', '.join(h['faults'])}")
+    return (len(reasons) == 0, "; ".join(reasons) if reasons else None, health_map)
+
+
+def snapshot_spooler_job_ids(printer_name: str) -> set[int]:
+    if not (IS_WINDOWS and HAS_WIN32PRINT) or is_virtual_printer(printer_name):
+        return set()
+    handle = None
+    try:
+        handle = win32print.OpenPrinter(printer_name)
+        return {int(j["JobId"]) for j in win32print.EnumJobs(handle, 0, -1, 1)}
+    except Exception:
+        return set()
+    finally:
+        if handle:
+            try:
+                win32print.ClosePrinter(handle)
+            except Exception:
+                pass
+
+
+def wait_for_spooler_drain(
+    printer_name: str,
+    prior_job_ids: set[int],
+    stall_timeout_sec: int = 90,
+) -> tuple[bool, str]:
+    """
+    Wait until newly spooled job(s) leave the Windows Print Spooler cleanly.
+    Resets stall timer whenever PagesPrinted advances so huge PDFs never time out.
+    """
+    if is_virtual_printer(printer_name):
+        return True, "virtual-printer"
+
+    if IS_WINDOWS and HAS_WIN32PRINT:
+        handle = None
+        try:
+            handle = win32print.OpenPrinter(printer_name)
+            tracked_ids: set[int] = set()
+            last_progress_ts = time.time()
+            max_pages_seen = 0
+            grace_deadline = time.time() + 4.0
+
+            while True:
+                p_info = win32print.GetPrinter(handle, 2)
+                p_faults = decode_printer_status_flags(int(p_info.get("Status", 0)))
+                if p_faults:
+                    return False, f"Hardware fault on {printer_name}: {', '.join(p_faults)}"
+
+                jobs = win32print.EnumJobs(handle, 0, -1, 1)
+                current_new = {int(j["JobId"]): j for j in jobs if int(j["JobId"]) not in prior_job_ids}
+                tracked_ids.update(current_new.keys())
+
+                active = [current_new[jid] for jid in tracked_ids if jid in current_new]
+                if not active:
+                    if tracked_ids or time.time() >= grace_deadline:
+                        return True, "spooler-drained"
+                else:
+                    for j in active:
+                        j_faults = decode_job_status_flags(int(j.get("Status", 0)))
+                        if j_faults:
+                            return False, f"Spooler job #{j['JobId']} fault: {', '.join(j_faults)}"
+                        printed = int(j.get("PagesPrinted") or 0)
+                        if printed > max_pages_seen:
+                            max_pages_seen = printed
+                            last_progress_ts = time.time()
+
+                if time.time() - last_progress_ts > stall_timeout_sec:
+                    return False, f"Printer {printer_name} stalled for {stall_timeout_sec}s with no page progress"
+
+                time.sleep(0.75)
+        except Exception as e:
+            log.warning("Spooler monitor fallback for %s: %s", printer_name, e)
+            return True, "monitor-fallback"
+        finally:
+            if handle:
+                try:
+                    win32print.ClosePrinter(handle)
+                except Exception:
+                    pass
+
+    return True, "no-spooler-hook"
+
+
+# ── Print a single file ───────────────────────────────────────────────────────
 
 def pick_printer(file_opts: dict) -> str:
     color_mode = (file_opts.get("color_mode") or "bw").lower()
@@ -396,6 +588,11 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int) -> bool:
         log.error("No printer configured for these settings")
         return False
 
+    health = get_printer_health(printer)
+    if not health["ok"]:
+        log.error("Refusing print — %s fault: %s", printer, ", ".join(health["faults"]))
+        return False
+
     page_range = page_range_for_sumatra(
         file_opts.get("page_range"), file_opts.get("page_count", 9999)
     )
@@ -404,7 +601,6 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int) -> bool:
         settings_str = f"{settings_str},page={page_range}"
 
     if IS_WINDOWS:
-        # Try SumatraPDF first
         sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
         if sumatra:
             cmd = [
@@ -414,35 +610,41 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int) -> bool:
                 "-silent",
             ]
             if copies > 1:
-                # SumatraPDF doesn't have a -copies flag; use print-settings copies=N
-                # (some versions support it; fallback: loop)
-                cmd[3] = settings_str + f",{copies}x"  # append copies multiplier
+                cmd[3] = settings_str + f",{copies}x"
             cmd.append(str(pdf_path))
             log.info("SumatraPDF: %s", " ".join(cmd))
+            prior_ids = snapshot_spooler_job_ids(printer)
             try:
                 result = subprocess.run(cmd, timeout=120, capture_output=True, text=True)
-                if result.returncode == 0:
-                    return True
-                log.warning("SumatraPDF exited %d: %s", result.returncode, result.stderr)
+                if result.returncode != 0:
+                    log.warning("SumatraPDF exited %d: %s", result.returncode, result.stderr)
+                    return False
+                drained, reason = wait_for_spooler_drain(printer, prior_ids)
+                if not drained:
+                    log.error("Spooler verification failed: %s", reason)
+                    return False
+                return True
             except subprocess.TimeoutExpired:
                 log.error("SumatraPDF timed out for %s", pdf_path)
                 return False
             except FileNotFoundError:
                 log.warning("SumatraPDF not found at %s", sumatra)
 
-        # Fallback: Windows built-in ShellExecute print verb (no settings control)
         log.warning("Falling back to Windows ShellExecute print (no settings control)")
         try:
             import win32api
+            prior_ids = snapshot_spooler_job_ids(printer)
             win32api.ShellExecute(0, "print", str(pdf_path), None, ".", 0)
-            time.sleep(5)  # give shell time
+            drained, reason = wait_for_spooler_drain(printer, prior_ids)
+            if not drained:
+                log.error("ShellExecute spooler failed: %s", reason)
+                return False
             return True
         except ImportError:
             log.error("pywin32 not installed; cannot print without SumatraPDF")
             return False
 
     else:
-        # Linux / macOS — CUPS lp
         args = build_lp_args(file_opts, printer, pdf_path, copies)
         log.info("CUPS: %s", " ".join(args))
         try:
@@ -718,7 +920,7 @@ def process_job(job: dict, conn: sqlite3.Connection):
 # ── Main poll loop ────────────────────────────────────────────────────────────
 
 def run():
-    log.info("PrintQ Agent starting — server=%s", SERVER_URL)
+    log.info("PrintQ Agent starting — server=%s (spooler_monitor=%s)", SERVER_URL, HAS_WIN32PRINT)
     if API_KEY == "PASTE_YOUR_API_KEY_HERE":
         log.critical("API key not configured in config.ini. Exiting.")
         sys.exit(1)
@@ -728,17 +930,32 @@ def run():
 
     backoff = POLL_INTERVAL
     consecutive_errors = 0
+    was_paused = False
 
     while True:
         try:
-            maybe_heartbeat()
+            printers_ok, pause_reason, health_map = check_all_printers_health()
+            if not printers_ok:
+                if not was_paused:
+                    log.warning("AUTO-PAUSED queue due to hardware fault: %s", pause_reason)
+                maybe_heartbeat(force=not was_paused, pause_reason=pause_reason, health_map=health_map)
+                was_paused = True
+                process_auto_collect(conn)
+                time.sleep(POLL_INTERVAL)
+                continue
+
+            if was_paused:
+                log.info("Printer fault cleared — AUTO-RESUMING print queue ✓")
+                maybe_heartbeat(force=True, pause_reason=None, health_map=health_map)
+                was_paused = False
+            else:
+                maybe_heartbeat(health_map=health_map)
+
             process_auto_collect(conn)
             jobs = fetch_queued_jobs()
             consecutive_errors = 0
-            backoff = POLL_INTERVAL  # reset on success
+            backoff = POLL_INTERVAL
 
-            # Pick only the single highest-priority unprinted job so mid-queue
-            # priority changes take effect immediately before the next print!
             next_job = None
             for job in jobs:
                 attempt = int(job.get("print_attempt") or 1)
@@ -758,7 +975,7 @@ def run():
                         "agent_note": f"Agent exception: {e}"
                     })
                     mark_printed(conn, job_id, "failed", attempt)
-                continue  # re-fetch live priority queue right away
+                continue
 
         except Exception as e:
             consecutive_errors += 1

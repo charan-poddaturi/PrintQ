@@ -1144,3 +1144,42 @@ def test_s5_production_config_guards(tmp_path, monkeypatch):
 
     dockerfile_txt = (backend_dir / "Dockerfile").read_text(encoding="utf-8")
     assert "USER " in dockerfile_txt and "USER root" not in dockerfile_txt.splitlines()[-1]
+
+
+def test_s6_upi_webhook_rejects_debit_sms():
+    """S6: UPI webhook must ignore debit/sent messages and raw texts without credit indicators."""
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Debit Victim",
+            "customer_phone": "9876543218",
+            "files": [{"page_count": 4, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    amt = f"{r.json()['total_price']:.2f}"
+
+    for msg in (
+        f"Your A/C X123 debited by Rs {amt} via UPI Ref 999888777666 PrintQ-{tok}",
+        f"Sent Rs {amt} from A/C X123 UTR 999888777667",
+        f"Balance alert Rs {amt} Ref 999888777668 PrintQ-{tok}",
+    ):
+        res = requests.post(
+            f"{BASE}/api/upi-webhook/test-shop",
+            headers={"X-API-Key": TEST_API_KEY},
+            json={"raw_text": msg},
+        )
+        assert res.status_code == 200
+        assert res.json().get("matched") is False, f"non-credit SMS unexpectedly matched: {msg}"
+        assert requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status").json()["payment_status"] == "unpaid"
+
+    # Real credit SMS still matches cleanly
+    res_ok = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        headers={"X-API-Key": TEST_API_KEY},
+        json={"raw_text": f"A/C X123 credited by Rs {amt} UTR 999888777669 PrintQ-{tok}"},
+    )
+    assert res_ok.status_code == 200
+    assert res_ok.json().get("matched") is True
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status").json()["payment_status"] == "paid"

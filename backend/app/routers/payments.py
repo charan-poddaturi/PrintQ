@@ -246,6 +246,8 @@ async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
 _RE_AMOUNT = re.compile(r"(?:rs\.?|inr|₹)\s*([0-9]+(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?)", re.I)
 _RE_TOKEN = re.compile(r"\b([A-Z]-\d{3})\b", re.I)
 _RE_UTR = re.compile(r"(?:utr|ref|rrn|txn)[:\s#-]*([A-Za-z0-9]{6,22})\b|\b(\d{12})\b", re.I)
+_RE_DEBIT = re.compile(r"\b(debited|debit|sent|paid\s+to|withdrawn|spent|deducted|transferred\s+to|dr)\b", re.I)
+_RE_CREDIT = re.compile(r"\b(credited|credit|received|deposited|cr)\b", re.I)
 
 
 @upi_router.post("/api/upi-webhook/{shop_slug}")
@@ -261,12 +263,18 @@ async def upi_notification_webhook(
     Protected by X-API-Key (matching Shop.api_key) and deduplicated by UTR.
     """
     shop = db.query(Shop).filter(Shop.slug == shop_slug, Shop.is_active == True).first()
-    if not shop or shop.api_key != x_api_key:
+    if not shop or not hmac.compare_digest(shop.api_key or "", x_api_key):
         raise HTTPException(status_code=401, detail="Invalid shop or API key")
 
     raw_text = str(body.get("raw_text") or body.get("message") or "")
     note_text = str(body.get("note") or body.get("token") or "")
     combined_text = f"{note_text} {raw_text}".strip()
+
+    if raw_text.strip():
+        if _RE_DEBIT.search(raw_text):
+            return {"ok": True, "matched": False, "ignored": "debit_message"}
+        if not _RE_CREDIT.search(raw_text):
+            return {"ok": True, "matched": False, "ignored": "missing_credit_indicator"}
 
     # Extract amount
     amount: float | None = None

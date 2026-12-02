@@ -1,4 +1,5 @@
-from pydantic import BaseModel, ConfigDict, field_validator
+import re
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Optional, List, Union
 from datetime import datetime
 
@@ -43,6 +44,9 @@ class ShopConfigOut(ShopPublicOut):
     binding_options: List[BindingOptionOut]
 
 
+_PAGE_RANGE_PART_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
+
+
 class FileOptionsIn(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -54,12 +58,53 @@ class FileOptionsIn(BaseModel):
     paper_option_id: Optional[int] = None
     pages_per_sheet: int = 1
     page_range: Optional[str] = None
-    copies: int = 1
+    copies: int = Field(1, ge=1, le=500)
     orientation: str = "auto"
     binding_option_id: Optional[int] = None
     cover: bool = False
     notes: Optional[str] = None
-    page_count: int = 0
+    page_count: int = Field(0, ge=0)
+
+    @field_validator("color_mode")
+    @classmethod
+    def validate_color_mode(cls, v: str) -> str:
+        val = str(v or "").strip().lower()
+        if val not in ("bw", "color"):
+            raise ValueError("color_mode must be 'bw' or 'color'")
+        return val
+
+    @field_validator("sides")
+    @classmethod
+    def validate_sides(cls, v: str) -> str:
+        val = str(v or "").strip().lower()
+        if val not in ("single", "double"):
+            raise ValueError("sides must be 'single' or 'double'")
+        return val
+
+    @field_validator("pages_per_sheet")
+    @classmethod
+    def validate_pps(cls, v: int) -> int:
+        if v not in (1, 2, 4, 6, 9):
+            raise ValueError("pages_per_sheet must be one of 1, 2, 4, 6, 9")
+        return v
+
+    @field_validator("page_range")
+    @classmethod
+    def validate_page_range(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = ",".join("".join(p.split()) for p in str(v).split(",") if p.strip())
+        if not cleaned:
+            return None
+        for part in cleaned.split(","):
+            m = _PAGE_RANGE_PART_RE.match(part)
+            if not m:
+                raise ValueError(f"Invalid page range syntax: '{part}'")
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else start
+            if start < 1 or end < start:
+                raise ValueError(f"Invalid page range bounds: '{part}'")
+        return cleaned
 
 
 class JobCreate(BaseModel):

@@ -1247,3 +1247,68 @@ def test_s7_rate_limits_and_page_caps(monkeypatch):
         for _ in range(5)
     ]
     assert 429 in statuses, f"Expected 429 rate-limit response, got {statuses}"
+
+
+def test_r1_pricing_and_option_validation():
+    """R1: copies=0/-5/1000, invalid pps, invalid page_range selecting 0 pages -> 422; attached file ignores client page_count."""
+    import io, pypdf
+
+    # 1. Invalid copies and pages_per_sheet must fail with 422
+    for bad_opts in (
+        {"copies": 0},
+        {"copies": -5},
+        {"copies": 501},
+        {"pages_per_sheet": 0},
+        {"pages_per_sheet": -2},
+        {"pages_per_sheet": 3},
+        {"color_mode": "neon"},
+        {"sides": "triple"},
+        {"page_range": "abc"},
+    ):
+        payload = {"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}
+        payload.update(bad_opts)
+        r_bad = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={"customer_name": "Bad Opts", "customer_phone": "9876543220", "files": [payload]},
+        )
+        assert r_bad.status_code == 422, f"{bad_opts} should return 422, got {r_bad.status_code}"
+
+    # 2. Valid 3-page PDF uploaded; page_range selecting 0 pages ('999') returns 422; valid range uses server page_count not client page_count=1
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(3):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("three.pdf", buf.getvalue(), "application/pdf")}).json()
+    jf_id, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["page_count"] == 3
+
+    r_zero_sel = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Zero Pages",
+            "customer_phone": "9876543220",
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "page_range": "99"}],
+        },
+    )
+    assert r_zero_sel.status_code == 422
+
+    # Tampered client page_count=1 must still charge for 3 server pages (3 * 1.50 = 4.50)
+    r_ok = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Server Count",
+            "customer_phone": "9876543220",
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "page_count": 1, "page_range": " 1 - 3 "}],
+        },
+    )
+    assert r_ok.status_code == 200
+    assert abs(r_ok.json()["total_price"] - 4.50) < 0.01
+    from app.models import Job
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == r_ok.json()["job_id"]).first().total_pages == 3

@@ -498,6 +498,7 @@ async def price_preview(
 
     files_data = []
     for i, f in enumerate(body.files):
+        jf_rec = None
         fname = f"file_{i + 1}"
         detected_pages = 0
         if f.job_file_id:
@@ -505,7 +506,15 @@ async def price_preview(
             fname = jf_rec.original_filename
             detected_pages = jf_rec.page_count or 0
 
-        page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        if jf_rec is not None:
+            page_count = detected_pages
+            if page_count <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"File '{fname}' is not ready yet or has 0 pages",
+                )
+        else:
+            page_count = f.page_count if f.page_count > 0 else 1
         if page_count > settings.MAX_PAGES_PER_FILE:
             raise HTTPException(
                 status_code=422,
@@ -643,7 +652,15 @@ async def create_job(
                 placeholder_job_ids.add(old_job.id)
         resolved_jfs.append(jf_rec)
 
-        page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        if jf_rec is not None:
+            page_count = detected_pages
+            if page_count <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"File '{fname}' is not ready yet or has 0 pages",
+                )
+        else:
+            page_count = f.page_count if f.page_count > 0 else 1
         if page_count > settings.MAX_PAGES_PER_FILE:
             raise HTTPException(
                 status_code=422,

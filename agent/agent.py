@@ -410,7 +410,7 @@ def download_file(job_id: int, file_id: int, expected_sha256: str = "") -> Optio
     if out_path.exists() and out_path.stat().st_size > 0:
         if not expected_sha256 or _sha256_file(out_path) == expected_sha256:
             return out_path  # cached and verified (fast reprint / pre-downloaded)
-        log.warning("Cached PDF checksum mismatch for job %d file %d — re-downloading", job_id, file_id)
+        log.warning("Cached PDF checksum mismatch for job %s file %s — re-downloading", job_id, file_id)
         out_path.unlink(missing_ok=True)
 
     part_path = CACHE_DIR / f"job_{job_id}_file_{file_id}.pdf.part"
@@ -427,31 +427,40 @@ def download_file(job_id: int, file_id: int, expected_sha256: str = "") -> Optio
                 timeout=HTTP_TIMEOUT,
             )
         except requests.RequestException as e:
-            log.warning("Download interrupted for job %d file %d at offset=%d: %s", job_id, file_id, offset, e)
+            log.warning("Download interrupted for job %s file %s at offset=%d: %s", job_id, file_id, offset, e)
             return None
 
         if r.status_code == 416:
             part_path.unlink(missing_ok=True)
             continue
         if not r.ok:
-            log.error("Failed to download PDF for job %d file %d: %s", job_id, file_id, r.status_code)
+            log.error("Failed to download PDF for job %s file %s: %s", job_id, file_id, r.status_code)
             return None
 
         mode = "ab" if (r.status_code == 206 and offset > 0) else "wb"
-        with open(part_path, mode) as f:
-            for chunk in r.iter_content(chunk_size=65536):
-                if chunk:
-                    f.write(chunk)
+        try:
+            with open(part_path, mode) as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+        except requests.RequestException as e:
+            log.warning(
+                "Download stream interrupted for job %s file %s at offset=%d: %s",
+                job_id, file_id, part_path.stat().st_size if part_path.exists() else offset, e,
+            )
+            return None
+        finally:
+            r.close()
 
         target_sha = (expected_sha256 or r.headers.get("X-File-SHA256") or "").strip().lower()
         actual_sha = _sha256_file(part_path)
         if target_sha and actual_sha != target_sha:
-            log.error("SHA-256 mismatch for job %d file %d (attempt %d)", job_id, file_id, attempt + 1)
+            log.error("SHA-256 mismatch for job %s file %s (attempt %d)", job_id, file_id, attempt + 1)
             part_path.unlink(missing_ok=True)
             continue
 
         os.replace(part_path, out_path)
-        log.info("Downloaded job %d file %d -> %s (sha256 ok)", job_id, file_id, out_path)
+        log.info("Downloaded job %s file %s -> %s (sha256 ok)", job_id, file_id, out_path)
         return out_path
     return None
 
@@ -1045,27 +1054,27 @@ def process_job(job: dict, conn: sqlite3.Connection):
         except TypeError:
             pdf_path = download_file(job_id, file_id)
         except Exception as exc:
-            log.error("Download error for file %d: %s", file_id, exc)
+            log.error("Download error for file %s: %s", file_id, exc)
             pdf_path = None
         if pdf_path is None:
-            log.error("Skipping file %d — download failed", file_id)
+            log.error("Skipping file %s — download failed", file_id)
             failed_count += 1
             continue
 
         try:
             ok = print_file(pdf_path, file_opts, copies)
         except Exception as exc:
-            log.error("Print exception for file %d of job %s: %s", file_id, token, exc)
+            log.error("Print exception for file %s of job %s: %s", file_id, token, exc)
             ok = False
         if ok:
             printed_count += 1
             p_name = pick_printer(file_opts)
             if p_name:
                 used_printers.add(p_name)
-            log.info("Printed file %d of job %s ✓", file_id, token)
+            log.info("Printed file %s of job %s ✓", file_id, token)
         else:
             failed_count += 1
-            log.error("Print FAILED for file %d of job %s", file_id, token)
+            log.error("Print FAILED for file %s of job %s", file_id, token)
 
     # Print job ticket if any manual steps needed (covers B&W printer);
     # otherwise drop a reusable blank separator sheet on each printer used.

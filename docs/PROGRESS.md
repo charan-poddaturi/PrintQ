@@ -15,12 +15,10 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **Step 4** Added shop dashboard offline action queue (`printq_dash_outbox`, sequential `Idempotency-Key` replay on reconnect/visibility), live link-status dot (`Internet OK` / `Slow` / `Offline, printing continues`), Quick Print link, and pairing code + printable QR sheet in `/dashboard` & `/admin`.
 - **Step 5a** Added structured JSON HTTP/error logs with `X-Request-ID`, deduplicated Telegram/webhook admin alerts (`backend/app/alerts.py`) on 500s, agent offline >10m, and disk >=80%.
 - **Step 5b** Added `scripts/backup.sh`, `scripts/restore_test.sh`, `scripts/upgrade.sh`, `scripts/verify_backup_and_migration.py` (tested SQLite backup/restore + realistic `2e0e5609ec27 -> head -> b4c8e21a9f03 -> head` migration & rollback), kill-switch toggle verification (`test_5b_kill_switches_and_backup_migration_roundtrip`), `docs/PILOT.md`, `docs/RUNBOOK.md`, and `docs/PAIRING_CHECKLIST.md`.
+- **Step 6** Executed `tools/netsim/acceptance_suite.py` (local Uvicorn+SQLite/WAL behind NetSimProxy: Playwright `<=5` taps & `19.8 KB` wire / `1.2 s` TTI / `0` external reqs, 5 MB upload across 3 drops in `7.96 s`, `POST /jobs` 3x idempotency -> single token, 50 concurrent customers behind 1 IP with `0` errors, agent `50%` cut `.part` Range + SHA-256 resume, `453 B` idle 304 dashboard poll, `4.5 KB/min` idle agent poll, offline Quick Print + outbox, and 50-client / 3-shop / 200-job load test in `1.81 s` with `0` errors), and fixed `agent.py` mid-stream `RequestException` handling + string `file_id` log formatting.
 
 ## In Progress
-- **Step 6** Acceptance tests (Playwright <=5 taps + <=150KB + TTI<=5s, 5MB upload across 3 drops & switch, POST /jobs 3x idempotency, 50 concurrent customers behind 1 IP, agent 50% cut Range+SHA-256 resume, offline Quick Print, idle dashboard <=1KB, 50-client / 3-shop / 200-job load test, before/after table, and final `printq-repros/run_all.py`).
+- Final full pytest run, `printq-repros/run_all.py`, port 8000 daemon restart, and push `slow-network`.
 
 ## Next
-- Push `slow-network` (not `main`), restart port 8000 daemon on latest code, and compile final report.
-- **Step 4** Dashboard offline action queue + link status dot ("Internet OK" / "Slow" / "Offline, printing continues").
-- **Step 5** Production observability, alerts, daily backup + restore verification, migration rehearsal + rollback doc, kill switches, `docs/PILOT.md`, `docs/RUNBOOK.md`.
-- **Step 6** Full acceptance suite, load test, before/after table, and final `printq-repros/run_all.py`.
+- Compile final Before/After report.

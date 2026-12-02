@@ -232,6 +232,15 @@ def test_2c_agent_range_resume_sha256_predownload_quickprint_and_outbox(tmp_path
         def do_GET(self):
             rng = self.headers.get("Range")
             range_headers_seen.append(rng)
+            if "/files/cutstr/" in self.path and not rng:
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                half = payload[: len(payload) // 2]
+                self.wfile.write(f"{len(half):x}\r\n".encode("ascii") + half + b"\r\n3e8\r\n")
+                self.wfile.flush()
+                self.close_connection = True
+                return
             if rng and rng.startswith("bytes="):
                 start = int(rng.split("=", 1)[1].split("-", 1)[0])
                 part = payload[start:]
@@ -259,6 +268,13 @@ def test_2c_agent_range_resume_sha256_predownload_quickprint_and_outbox(tmp_path
         part_file.write_bytes(payload[:cut])
 
         with patch.object(ag, "CACHE_DIR", tmp_path), patch.object(ag, "SERVER_URL", f"http://127.0.0.1:{port}"):
+            # Mid-stream cut on string file_id preserves .part and returns None cleanly
+            assert ag.download_file(900, "cutstr", expected_sha256=digest) is None
+            assert (tmp_path / "job_900_file_cutstr.pdf.part").exists()
+            resumed_str = ag.download_file(900, "cutstr", expected_sha256=digest)
+            assert resumed_str is not None and resumed_str.read_bytes() == payload
+            range_headers_seen.clear()
+
             res_path = ag.download_file(900, 12, expected_sha256=digest)
             assert res_path is not None and res_path.read_bytes() == payload
             assert range_headers_seen == [f"bytes={cut}-"]

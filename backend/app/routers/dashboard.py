@@ -16,6 +16,12 @@ from app.models import (
     PricingRule, PaperOption, BindingOption,
 )
 from app.auth import verify_password, create_access_token, get_current_user
+from app.idempotency import (
+    extract_idempotency_key,
+    canonical_request_hash,
+    check_idempotent,
+    record_idempotent,
+)
 from app.schemas import LoginRequest, TokenResponse
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -189,10 +195,15 @@ VALID_STATUSES = {
 async def update_job_status(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    if cached := check_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -220,7 +231,9 @@ async def update_job_status(
     db.add(audit)
     db.commit()
     db.refresh(job)
-    return _job_summary(job, db)
+    out = _job_summary(job, db)
+    record_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -234,11 +247,16 @@ PRIORITY_ALIASES = {"normal": 0, "medium": 1, "urgent": 2, "top": 2}
 async def update_job_priority(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Set order print priority: 0 = Normal, 1 = Medium, 2 = Urgent (Top)."""
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    if cached := check_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -269,7 +287,9 @@ async def update_job_priority(
     db.add(audit)
     db.commit()
     db.refresh(job)
-    return _job_summary(job, db)
+    out = _job_summary(job, db)
+    record_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -284,11 +304,16 @@ VALID_PAYMENT_METHODS = {"counter", "cash", "upi"}
 async def update_job_payment(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Shop owner marks an order Paid (Cash / UPI) or Unpaid manually."""
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    if cached := check_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -334,7 +359,9 @@ async def update_job_payment(
     db.add(audit)
     db.commit()
     db.refresh(job)
-    return _job_summary(job, db)
+    out = _job_summary(job, db)
+    record_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -890,10 +917,15 @@ async def commission_summary(
 @router.post("/jobs/{job_id}/print")
 async def trigger_manual_print(
     job_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, "action": "print"})
+    if cached := check_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -905,16 +937,23 @@ async def trigger_manual_print(
         action="manual_print", detail=json.dumps({"print_attempt": job.print_attempt or 1}),
     ))
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    record_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 @router.post("/jobs/{job_id}/reprint")
 async def trigger_reprint(
     job_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, "action": "reprint"})
+    if cached := check_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -929,7 +968,9 @@ async def trigger_reprint(
         action="reprint", detail=json.dumps({"print_attempt": job.print_attempt}),
     ))
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    record_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -978,10 +1019,15 @@ DASHBOARD_VALID_STATUSES = {
 async def dashboard_update_job_status(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    if cached := check_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash):
+        return cached
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -993,7 +1039,9 @@ async def dashboard_update_job_status(
     job.status = new_status
     job.updated_at = datetime.utcnow()
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status}
+    out = {"id": job.id, "token": job.token, "status": job.status}
+    record_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -30,6 +30,12 @@ from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
 from app.ratelimit import enforce_rate_limit
+from app.idempotency import (
+    extract_idempotency_key,
+    canonical_request_hash,
+    check_idempotent,
+    record_idempotent,
+)
 from app import file_handler
 
 router = APIRouter(prefix="/s/{shop_slug}", tags=["public"])
@@ -88,6 +94,8 @@ def _build_shop_config(shop: Shop, db: Session) -> dict:
         paper_sizes=PAPER_SIZES,
         paper_options=[PaperOptionOut.model_validate(p) for p in paper_options],
         binding_options=binding_options,
+        enable_chunked_upload=bool(settings.ENABLE_CHUNKED_UPLOAD),
+        enable_offline_queue=bool(settings.ENABLE_OFFLINE_QUEUE),
     )
 
 
@@ -265,7 +273,7 @@ async def upload_file(
 # Resumable Chunked Upload (/upload-chunk/init, PUT /{id}/{idx}, POST /{id}/complete)
 # ---------------------------------------------------------------------------
 
-CHUNK_SIZE_BYTES = 2 * 1024 * 1024  # 2 MB chunks
+CHUNK_SIZE_BYTES = 2 * 1024 * 1024  # upper bound; adaptive client sends 256 KB – 1 MB
 
 
 @router.post("/upload-chunk/init")
@@ -275,7 +283,7 @@ async def chunk_upload_init(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
+    enforce_rate_limit(request, "upload_chunk_init", settings.RATE_LIMIT_UPLOAD_PER_MIN, subject_key=f"init:{shop_slug}")
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
@@ -283,6 +291,13 @@ async def chunk_upload_init(
     total_size = int(body.get("total_size") or 0)
     _validate_upload_ext_and_size(shop, filename, total_size)
 
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"shop": shop.id, "filename": filename, "total_size": total_size, "sha": body.get("file_sha256")})
+    if cached := check_idempotent(db, f"chunk_init:{shop.id}", idem_key, req_hash):
+        return cached
+
+    preferred = int(body.get("chunk_size") or 262144)
+    preferred = max(262144, min(preferred, 1024 * 1024))
     upload_id = secrets.token_hex(16)
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
     os.makedirs(chunk_dir, exist_ok=True)
@@ -290,12 +305,49 @@ async def chunk_upload_init(
         "shop_id": shop.id,
         "filename": filename,
         "total_size": total_size,
+        "chunk_size": preferred,
+        "file_sha256": (str(body.get("file_sha256") or "").strip().lower() or None),
         "max_bytes": shop.max_file_size_mb * 1024 * 1024,
     }
     with open(os.path.join(chunk_dir, "meta.json"), "w", encoding="utf-8") as mf:
         json.dump(meta, mf)
 
-    return {"upload_id": upload_id, "chunk_size": CHUNK_SIZE_BYTES}
+    resp_payload = {"upload_id": upload_id, "chunk_size": preferred}
+    record_idempotent(db, f"chunk_init:{shop.id}", idem_key, req_hash, 200, resp_payload)
+    return resp_payload
+
+
+@router.get("/upload-chunk/{upload_id}/status")
+async def chunk_upload_status(
+    shop_slug: str,
+    upload_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
+    shop = get_shop_or_404(shop_slug, db)
+    if not upload_id.isalnum():
+        raise HTTPException(status_code=400, detail="Invalid upload_id")
+    chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
+    meta_path = os.path.join(chunk_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Upload session not found")
+    with open(meta_path, "r", encoding="utf-8") as mf:
+        meta = json.load(mf)
+    if meta.get("shop_id") != shop.id:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    uploaded = []
+    for name in os.listdir(chunk_dir):
+        if name.startswith("part_") and name[5:].isdigit():
+            uploaded.append(int(name[5:]))
+    uploaded.sort()
+    return {
+        "upload_id": upload_id,
+        "filename": meta.get("filename"),
+        "total_size": meta.get("total_size"),
+        "chunk_size": meta.get("chunk_size", 262144),
+        "uploaded_chunks": uploaded,
+    }
 
 
 @router.put("/upload-chunk/{upload_id}/{chunk_index}")
@@ -306,7 +358,7 @@ async def chunk_upload_part(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
     shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum() or chunk_index < 0:
         raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index")
@@ -326,8 +378,16 @@ async def chunk_upload_part(
     if len(data) > CHUNK_SIZE_BYTES * 2:
         raise HTTPException(status_code=400, detail="Chunk too large")
 
-    with open(part_path, "wb") as pf:
+    expected_chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
+    if expected_chunk_sha:
+        actual_chunk_sha = hashlib.sha256(data).hexdigest()
+        if not hmac.compare_digest(actual_chunk_sha, expected_chunk_sha):
+            raise HTTPException(status_code=400, detail="Chunk checksum mismatch")
+
+    tmp_part = f"{part_path}.tmp"
+    with open(tmp_part, "wb") as pf:
         pf.write(data)
+    os.replace(tmp_part, part_path)
     return {"ok": True, "chunk_index": chunk_index, "bytes": len(data)}
 
 
@@ -341,16 +401,20 @@ async def chunk_upload_complete(
     db: Session = Depends(get_db),
 ):
     import shutil
-    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
     shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum():
         raise HTTPException(status_code=400, detail="Invalid upload_id")
+
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"upload_id": upload_id, "total_chunks": body.get("total_chunks")})
+    if cached := check_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash):
+        return cached
 
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
     meta_path = os.path.join(chunk_dir, "meta.json")
     if not os.path.exists(meta_path):
         raise HTTPException(status_code=404, detail="Upload session not found")
-
     with open(meta_path, "r", encoding="utf-8") as mf:
         meta = json.load(mf)
     if meta.get("shop_id") != shop.id:
@@ -384,6 +448,8 @@ async def chunk_upload_complete(
 
     assembled_bytes = 0
     cleanup_chunks = True
+    file_hasher = hashlib.sha256()
+    expected_file_sha = (str(body.get("file_sha256") or meta.get("file_sha256") or "").strip().lower() or None)
     try:
         with open(abs_path, "wb") as out:
             for idx in range(total_chunks):
@@ -396,7 +462,10 @@ async def chunk_upload_complete(
                                 status_code=400,
                                 detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
                             )
+                        file_hasher.update(buf)
                         out.write(buf)
+        if expected_file_sha and not hmac.compare_digest(file_hasher.hexdigest(), expected_file_sha):
+            raise HTTPException(status_code=400, detail="Assembled file checksum mismatch. Please retry.")
     except OSError:
         cleanup_chunks = False
         if os.path.exists(abs_path):
@@ -413,7 +482,9 @@ async def chunk_upload_complete(
             shutil.rmtree(chunk_dir, ignore_errors=True)
 
     stored_path = os.path.join(rel_dir, filename)
-    return _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
+    out_data = _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
+    record_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash, 200, out_data)
+    return out_data
 
 
 # ---------------------------------------------------------------------------
@@ -643,9 +714,15 @@ async def create_job(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    enforce_rate_limit(request, "create_job", settings.RATE_LIMIT_JOBS_PER_MIN)
+    phone_subj = _norm_phone10(body.customer_phone) or "anon"
+    enforce_rate_limit(request, "create_job", settings.RATE_LIMIT_JOBS_PER_MIN, subject_key=f"phone:{shop_slug}:{phone_subj}")
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
+
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash(body.model_dump())
+    if cached := check_idempotent(db, f"create_job:{shop.id}", idem_key, req_hash):
+        return cached
 
     max_files = min(shop.max_files_per_job or settings.MAX_FILES_PER_JOB, settings.MAX_FILES_PER_JOB)
     if len(body.files) > max_files:
@@ -827,13 +904,15 @@ async def create_job(
     # Queue position
     queue_position = _count_queue_ahead(db, shop.id, job)
 
-    return {
+    resp_data = {
         "token": token,
         "job_id": job.id,
         "total_price": total_price,
         "status": status_val,
         "queue_position": queue_position,
     }
+    record_idempotent(db, f"create_job:{shop.id}", idem_key, req_hash, 200, resp_data)
+    return resp_data
 
 
 # ---------------------------------------------------------------------------
@@ -931,8 +1010,12 @@ async def customer_pay_intent(
     Security: Never marks an order 'paid' directly; UPI intent transitions to
     'verifying' so the owner confirms or the SMS/notification webhook matches it.
     """
-    enforce_rate_limit(request, "pay_intent", settings.RATE_LIMIT_PAY_INTENT_PER_MIN)
+    enforce_rate_limit(request, "pay_intent", settings.RATE_LIMIT_PAY_INTENT_PER_MIN, subject_key=f"token:{shop_slug}:{token.upper()}")
     shop = get_shop_or_404(shop_slug, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"token": token.upper(), **body})
+    if cached := check_idempotent(db, f"pay_intent:{shop.id}:{token.upper()}", idem_key, req_hash):
+        return cached
     job = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.token == token.upper())
@@ -973,13 +1056,15 @@ async def customer_pay_intent(
     ))
     db.commit()
     db.refresh(job)
-    return {
+    resp_pi = {
         "ok": True,
         "token": job.token,
         "payment_status": job.payment_status,
         "payment_method": job.payment_method,
         "upi_utr": job.upi_utr,
     }
+    record_idempotent(db, f"pay_intent:{shop.id}:{token.upper()}", idem_key, req_hash, 200, resp_pi)
+    return resp_pi
 
 
 @router.post("/my-orders")

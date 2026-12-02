@@ -10,7 +10,7 @@ import os
 from datetime import datetime, timedelta
 
 from app.database import SessionLocal
-from app.models import Job, JobFile
+from app.models import Job, JobFile, IdempotencyKey
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,7 @@ def cleanup_old_files():
         )
         for jf in orphan_files:
             deleted_files += _delete_job_file_artifacts(jf)
+        db.query(IdempotencyKey).filter(IdempotencyKey.created_at < cutoff).delete()
         db.commit()
         if deleted_files:
             logger.info(f"Cleanup: deleted {deleted_files} files from {len(old_jobs)} old jobs")

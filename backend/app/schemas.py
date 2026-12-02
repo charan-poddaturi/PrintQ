@@ -42,6 +42,8 @@ class ShopConfigOut(ShopPublicOut):
     paper_sizes: List[str]
     paper_options: List[PaperOptionOut]
     binding_options: List[BindingOptionOut]
+    enable_chunked_upload: bool = True
+    enable_offline_queue: bool = True
 
 
 _PAGE_RANGE_PART_RE = re.compile(r"^(\d+)(?:-(\d+))?$")

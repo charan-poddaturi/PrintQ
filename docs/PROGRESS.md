@@ -10,9 +10,10 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **Step 2a** Added compact print-ready PDF preparation (`file_handler.prepare_compact_pdf` — A4 @ 200dpi image downscale, page-range pruning, N-up, stream/object compression), HTTP `Range` `206`/`416` + `X-File-SHA256`, `?since=` cursor on `/api/jobs`, `POST /api/jobs/pair` pairing codes, and kill switches (`ENABLE_CHUNKED_UPLOAD`, `ENABLE_OFFLINE_QUEUE`, `ENABLE_AGENT_PREDOWNLOAD`).
 - **Step 2b** Configured `Caddyfile` + `docker-compose.yml` for HTTP/3 QUIC (`443/udp`), `encode zstd gzip`, long slow-upload proxy timeouts, and kill-switch env passthrough.
 - **Step 2c** Upgraded `agent/agent.py` with queued pre-download, HTTP Range resume + SHA-256 verification, `>= 5s` adaptive conditional polling (`ETag` + `since`), extended `pending_sync` outbox on heartbeat/status writes, bad-job isolation, one-code pairing, and offline localhost Quick Print (`127.0.0.1:8766`).
+- **Step 3a** Added DB-backed `Idempotency-Key` support (`idempotency.py`, `d2e3f4a5b6c7_3a_idempotency_keys.py`) across `POST /jobs`, `pay-intent`, `upload-chunk/*`, and dashboard mutations; subject-keyed NAT-safe rate limits (`50` concurrent customers behind 1 IP without 429); `GET /upload-chunk/{id}/status` + SHA-256 chunk/file checksums; and kill switches in `/s/{slug}/config`.
 
 ## In Progress
-- **Step 3** Customer mobile data flow: DB-backed `Idempotency-Key` support, NAT-safe rate limits with `Retry-After`, browser image downscaling, adaptive resumable chunked upload with checksum + ETA + reload recovery, `index.html` <= 150 KB (`<= 5` taps after choosing files), persisted UPI round-trip state, and Retry UX.
+- **Step 3b** Upgrade `frontend/index.html` (`<= 150 KB`, `<= 5` taps after picking files, client-side photo downscaling, adaptive 256 KB–1 MB resumable chunks with SHA-256 + reload resume + ETA, persisted UPI return state, and plain error + Retry UX).
 
 ## Next
 - **Step 4** Dashboard offline action queue + link status dot ("Internet OK" / "Slow" / "Offline, printing continues").

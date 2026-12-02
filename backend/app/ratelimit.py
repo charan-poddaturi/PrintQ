@@ -65,19 +65,45 @@ def enforce_rate_limit(
     bucket: str,
     limit: int,
     window_seconds: int = 60,
+    subject_key: str | None = None,
 ) -> None:
-    """Sliding-window per-IP rate limiter raising HTTP 429 when limit is exceeded."""
+    """Sliding-window rate limiter.
+
+    When ``subject_key`` (e.g., upload session, token, or phone) is supplied:
+      - Enforce ``limit`` per subject so abusive single sessions/tokens are stopped.
+      - Enforce a generous carrier-NAT IP ceiling ``max(limit * 10, 600)`` so 50+ mobile
+        users sharing a carrier CGNAT IP are never blocked with 429.
+    When ``subject_key`` is omitted: enforce ``limit`` per resolved client IP.
+    Always attaches ``Retry-After`` on 429 responses.
+    """
     if limit <= 0:
         return
     ip = get_client_ip(request)
-    key = (bucket, ip)
     now = time.monotonic()
     cutoff = now - window_seconds
     with _LOCK:
+        if subject_key:
+            subj_bucket = (f"{bucket}:subj", str(subject_key))
+            dq_s = _BUCKETS[subj_bucket]
+            while dq_s and dq_s[0] <= cutoff:
+                dq_s.popleft()
+            if len(dq_s) >= limit:
+                retry_after = max(1, int(window_seconds - (now - dq_s[0])) + 1)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many requests for this session. Please wait a moment and try again.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            ip_limit = max(limit * 10, 600)
+        else:
+            dq_s = None
+            ip_limit = limit
+
+        key = (bucket, ip)
         dq = _BUCKETS[key]
         while dq and dq[0] <= cutoff:
             dq.popleft()
-        if len(dq) >= limit:
+        if len(dq) >= ip_limit:
             retry_after = max(1, int(window_seconds - (now - dq[0])) + 1)
             raise HTTPException(
                 status_code=429,
@@ -85,3 +111,5 @@ def enforce_rate_limit(
                 headers={"Retry-After": str(retry_after)},
             )
         dq.append(now)
+        if dq_s is not None:
+            dq_s.append(now)

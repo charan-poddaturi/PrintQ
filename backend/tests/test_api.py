@@ -2132,3 +2132,108 @@ def test_2b_caddy_http3_compression_timeouts():
     assert "ENABLE_CHUNKED_UPLOAD" in compose
     assert "ENABLE_OFFLINE_QUEUE" in compose
     assert "ENABLE_AGENT_PREDOWNLOAD" in compose
+
+
+def test_3a_idempotency_nat_rate_limits_and_chunk_resume(monkeypatch):
+    """3a: Idempotency-Key deduplicates retries (409 on payload mismatch), NAT-safe rate limits allow 50 customers behind one IP, and chunk status/checksum resume works."""
+    import hashlib
+    import io
+    import pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+    from app.models import Job
+
+    # 1. Retrying POST /jobs 3 times with the same Idempotency-Key returns exact same token & job_id
+    idem_h = {"Idempotency-Key": f"idem-job-{int(time.time() * 1000)}"}
+    payload = {
+        "customer_name": "Idem User",
+        "customer_phone": "9876543210",
+        "files": [{"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+    }
+    r1 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    r2 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    r3 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+    assert r1.json()["token"] == r2.json()["token"] == r3.json()["token"]
+    assert r1.json()["job_id"] == r2.json()["job_id"] == r3.json()["job_id"]
+    assert r2.headers.get("Idempotency-Replayed") == "true"
+
+    # Different body with same Idempotency-Key -> 409 Conflict
+    r_bad = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={**payload, "customer_name": "Changed"},
+        headers=idem_h,
+    )
+    assert r_bad.status_code == 409
+
+    # 2. Chunked upload status + per-chunk SHA-256 + final checksum verification
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    b = io.BytesIO()
+    w.write(b)
+    pdf_bytes = b.getvalue()
+    full_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    mid = len(pdf_bytes) // 2
+
+    init_r = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/init",
+        json={"filename": "resume.pdf", "total_size": len(pdf_bytes), "file_sha256": full_sha},
+    )
+    assert init_r.status_code == 200
+    uid = init_r.json()["upload_id"]
+
+    # Bad chunk checksum rejected cleanly (400)
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/0",
+        data=pdf_bytes[:mid],
+        headers={"X-Chunk-SHA256": "0" * 64},
+    ).status_code == 400
+
+    c0_sha = hashlib.sha256(pdf_bytes[:mid]).hexdigest()
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/0",
+        data=pdf_bytes[:mid],
+        headers={"X-Chunk-SHA256": c0_sha},
+    ).status_code == 200
+
+    # Reload / network switch recovery checks GET /status -> shows chunk 0 done
+    st_r = requests.get(f"{BASE}/s/test-shop/upload-chunk/{uid}/status")
+    assert st_r.status_code == 200
+    assert st_r.json()["uploaded_chunks"] == [0]
+
+    # Finish remaining chunk 1 and complete
+    c1_sha = hashlib.sha256(pdf_bytes[mid:]).hexdigest()
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/1",
+        data=pdf_bytes[mid:],
+        headers={"X-Chunk-SHA256": c1_sha},
+    ).status_code == 200
+    comp_r = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/complete",
+        json={"total_chunks": 2, "file_sha256": full_sha},
+        headers={"Idempotency-Key": f"chunk-done-{uid}"},
+    )
+    assert comp_r.status_code == 200
+    assert comp_r.json()["job_file_id"]
+
+    # 3. 50 distinct customers behind 1 shared IP all order without HTTP 429
+    client = TestClient(fastapi_app)
+    monkeypatch.setattr(settings, "RATE_LIMIT_JOBS_PER_MIN", 10)
+    statuses_50 = []
+    for k in range(50):
+        res_k = client.post(
+            "/s/test-shop/jobs",
+            json={
+                "customer_name": f"NAT {k}",
+                "customer_phone": f"980000{k:04d}",
+                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            },
+        )
+        statuses_50.append(res_k.status_code)
+    assert all(s == 200 for s in statuses_50), f"Unexpected status behind NAT IP: {set(statuses_50)}"
+
+    # Shop config exposes kill switches
+    cfg = requests.get(f"{BASE}/s/test-shop/config").json()
+    assert cfg["enable_chunked_upload"] is True
+    assert cfg["enable_offline_queue"] is True

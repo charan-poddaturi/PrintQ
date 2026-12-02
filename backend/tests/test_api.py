@@ -2618,3 +2618,19 @@ def test_5_pinned_requirements_and_pg_driver_normalization():
     s2 = Settings(DATABASE_URL="postgres://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
     assert s1.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
     assert s2.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
+
+
+def test_6_ops_upgrade_abort_and_offsite_backup():
+    """Item 6: upgrade.sh must abort if backup fails (unless --first-install), and off-server backup is scripted/documented."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    upg = (root / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
+    assert "|| echo" not in upg, "upgrade.sh must not ignore backup failure"
+    assert "--first-install" in upg
+    bkp = (root / "scripts" / "backup.sh").read_text(encoding="utf-8")
+    assert "OFFSITE_" in bkp
+    runbook = (root / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    assert "Off-Server Backup" in runbook or "off-server" in runbook.lower()
+    rst = (root / "scripts" / "restore_test.sh").read_text(encoding="utf-8")
+    assert "DROP DATABASE IF EXISTS ${RESTORE_DB}; CREATE DATABASE" not in rst

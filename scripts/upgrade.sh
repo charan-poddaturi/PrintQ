@@ -1,13 +1,32 @@
 #!/usr/bin/env bash
 # One-command zero-guesswork VPS upgrade.
-# Usage: ./scripts/upgrade.sh [branch]
+# Usage: ./scripts/upgrade.sh [--first-install] [branch]
 
 set -euo pipefail
 
-BRANCH="${1:-slow-network}"
+FIRST_INSTALL=false
+BRANCH="slow-network"
 
-echo "[1/5] Taking pre-upgrade database backup..."
-./scripts/backup.sh || echo "[warn] Backup skipped/failed (continuing if fresh setup)"
+for arg in "$@"; do
+  case "${arg}" in
+    --first-install)
+      FIRST_INSTALL=true
+      ;;
+    *)
+      BRANCH="${arg}"
+      ;;
+  esac
+done
+
+if [ "${FIRST_INSTALL}" = "true" ]; then
+  echo "[1/5] First install (--first-install) — skipping pre-upgrade database backup."
+else
+  echo "[1/5] Taking pre-upgrade database backup..."
+  if ! ./scripts/backup.sh; then
+    echo "[error] Pre-upgrade backup failed; aborting upgrade. Pass --first-install only for initial setup." >&2
+    exit 1
+  fi
+fi
 
 echo "[2/5] Pulling latest code (${BRANCH})..."
 git fetch origin "${BRANCH}"

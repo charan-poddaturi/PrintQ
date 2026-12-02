@@ -23,8 +23,13 @@
 4. Restart cleanly: `docker compose restart api worker`
 
 ## 5. Backups, Upgrades & Database Migration Rollback
-- **One-command upgrade:** `./scripts/upgrade.sh` (auto-backs up first, runs Alembic `upgrade head`, restarts services).
+- **One-command upgrade:** `./scripts/upgrade.sh` (runs `./scripts/backup.sh` first and **aborts immediately** if backup fails; pass `--first-install` only for initial empty-VPS setup).
 - **Manual backup & restore test:** `./scripts/backup.sh && ./scripts/restore_test.sh`
+- **Off-Server Backup Copy (required before taking real shop payments):**
+  - Never rely only on `./backups` on the same VPS disk. Set one of the following in `.env` so `./scripts/backup.sh` replicates every `.sql.gz` + `.sha256` off-server automatically:
+    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:printq-backups/prod`.
+    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/` with key-based auth.
+  - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails.
 - **Rollback a bad schema migration (written rollback procedure):**
   1. Stop API & worker so no writes happen: `docker compose stop api worker`
   2. Roll back 1 migration step cleanly: `docker compose run --rm api alembic downgrade -1`

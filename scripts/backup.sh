@@ -41,6 +41,24 @@ fi
 mv "${OUT_FILE}.tmp" "${OUT_FILE}"
 sha256sum "${OUT_FILE}" > "${OUT_FILE}.sha256"
 
+# Optional off-server replication (recommended for production VPS)
+# Configure either:
+#   OFFSITE_RCLONE_TARGET=r2:printq-backups/prod
+#   OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/
+if [ -n "${OFFSITE_RCLONE_TARGET:-}" ]; then
+  if ! command -v rclone >/dev/null 2>&1 || ! rclone copy "${OUT_FILE}" "${OFFSITE_RCLONE_TARGET}" || ! rclone copy "${OUT_FILE}.sha256" "${OFFSITE_RCLONE_TARGET}"; then
+    alert_failure "off-server rclone copy failed (${OFFSITE_RCLONE_TARGET})"
+    exit 1
+  fi
+  echo "[backup] Off-server rclone OK -> ${OFFSITE_RCLONE_TARGET}"
+elif [ -n "${OFFSITE_SSH_TARGET:-}" ]; then
+  if ! rsync -az "${OUT_FILE}" "${OUT_FILE}.sha256" "${OFFSITE_SSH_TARGET}"; then
+    alert_failure "off-server rsync copy failed (${OFFSITE_SSH_TARGET})"
+    exit 1
+  fi
+  echo "[backup] Off-server rsync OK -> ${OFFSITE_SSH_TARGET}"
+fi
+
 # Prune old backups
 find "${BACKUP_DIR}" -maxdepth 1 -name "printq_*.sql.gz*" -mtime +"${RETENTION_DAYS}" -delete
 

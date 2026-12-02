@@ -19,7 +19,8 @@ fi
 RESTORE_DB="printq_restore_verify"
 PGUSER="${POSTGRES_USER:-printq}"
 
-docker compose exec -T db psql -U "${PGUSER}" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS ${RESTORE_DB}; CREATE DATABASE ${RESTORE_DB};"
+docker compose exec -T db psql -U "${PGUSER}" -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS ${RESTORE_DB};"
+docker compose exec -T db psql -U "${PGUSER}" -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${RESTORE_DB};"
 gunzip -c "${LATEST_GZ}" | docker compose exec -T db psql -U "${PGUSER}" -d "${RESTORE_DB}" -v ON_ERROR_STOP=1 >/dev/null
 
 docker compose exec -T db psql -U "${PGUSER}" -d "${RESTORE_DB}" -t -A -c \

@@ -1436,3 +1436,26 @@ def test_r3_no_upload_ghost_jobs_and_atomic_tokens():
 
     st = requests.get(f"{BASE}/s/test-shop/jobs/Z-777/status").json()
     assert st["status"] == "ready", f"Expected newest job ('ready'), got {st['status']}"
+
+
+def test_r4_no_create_all_outside_tests_and_compose_migrate():
+    """R4: No create_all() calls in backend runtime/seed/worker; docker-compose runs dedicated migrate service."""
+    import pathlib
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    backend_dir = repo_root / "backend"
+    bad_hits = []
+    for py_file in backend_dir.rglob("*.py"):
+        rel = py_file.relative_to(backend_dir)
+        parts = set(rel.parts)
+        if ".venv" in parts or "venv" in parts or "tests" in parts or "alembic" in parts:
+            continue
+        txt = py_file.read_text(encoding="utf-8", errors="ignore")
+        if "create_all(" in txt:
+            bad_hits.append(str(rel))
+    assert not bad_hits, f"Found disallowed create_all() outside tests/alembic: {bad_hits}"
+
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "migrate:" in compose_txt
+    assert "alembic upgrade head" in compose_txt
+    assert "service_completed_successfully" in compose_txt

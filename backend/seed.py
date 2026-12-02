@@ -3,10 +3,20 @@ import os
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from app.database import SessionLocal, engine, Base
+from app.database import SessionLocal
 from app.models import Shop, User, PaperOption, BindingOption, PricingRule
 from app.auth import hash_password
 import secrets
+
+
+def _ensure_schema():
+    from alembic.config import Config as AlembicConfig
+    from alembic import command as alembic_command
+
+    ini_path = os.path.join(os.path.dirname(__file__), "alembic.ini")
+    cfg = AlembicConfig(ini_path)
+    cfg.set_main_option("script_location", os.path.join(os.path.dirname(__file__), "alembic"))
+    alembic_command.upgrade(cfg, "head")
 
 
 def _env_truthy(name: str, default: bool = False) -> bool:
@@ -41,7 +51,7 @@ def seed():
     # Never auto-seed demo accounts or default credentials unless explicitly opted in.
     enable_seed = _env_truthy("ENABLE_SEED", default=False)
 
-    Base.metadata.create_all(engine)
+    _ensure_schema()
     db = SessionLocal()
 
     try:

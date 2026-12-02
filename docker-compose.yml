@@ -14,12 +14,24 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build: ./backend
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
+      - APP_ENV=production
+    command: alembic upgrade head
+
   api:
     build: ./backend
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     expose:
       - "8000"
     volumes:
@@ -39,7 +51,7 @@ services:
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-rzp_secret_XXXX}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
-    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 20s
@@ -50,8 +62,8 @@ services:
     build: ./backend
     restart: unless-stopped
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - uploads_data:/app/uploads
     environment:

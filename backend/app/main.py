@@ -11,7 +11,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse, JSONResponse, FileResponse
 
-from app.database import engine, Base
 from app.config import settings
 from app.routers import shop_public, jobs, dashboard, admin
 from app.routers import payments as payments_router
@@ -58,7 +57,6 @@ def validate_runtime_security():
 async def lifespan(app: FastAPI):
     logger.info("Starting PrintQ API...")
     validate_runtime_security()
-    Base.metadata.create_all(bind=engine)
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info(f"Upload dir: {settings.UPLOAD_DIR}")
     if settings.CONVERSION_MODE != "worker":

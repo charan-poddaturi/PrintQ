@@ -21,7 +21,7 @@ from sqlalchemy import text
 
 from app.cleanup import cleanup_old_files
 from app.config import settings
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal
 from app.models import JobFile
 from app.tasks import process_job_file
 
@@ -155,7 +155,6 @@ def run_worker(poll_seconds: float = 1.0):
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    Base.metadata.create_all(bind=engine)
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
 

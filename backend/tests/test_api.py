@@ -2298,3 +2298,54 @@ def test_4_dashboard_offline_queue_link_status_and_pairing():
         assert marker in dash_html, marker
     admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
     assert "pairing_code" in admin_js
+
+
+def test_5a_request_id_logging_and_admin_alerts():
+    """5a: Responses carry X-Request-ID and evaluate_health_alerts fires on high disk & offline agents > 10m."""
+    from collections import namedtuple
+    from datetime import datetime, timedelta
+    from app.alerts import evaluate_health_alerts, _LAST_SENT
+    from app.models import AgentHeartbeat, Shop
+
+    r = requests.get(f"{BASE}/health", headers={"X-Request-ID": "trace-req-42"})
+    assert r.status_code == 200
+    assert r.headers.get("X-Request-ID") == "trace-req-42"
+
+    r_auto = requests.get(f"{BASE}/health")
+    assert r_auto.status_code == 200
+    assert len(r_auto.headers.get("X-Request-ID", "")) >= 8
+
+    # Verify disk >= 80% and offline agent > 10m trigger deduplicated admin alerts
+    _LAST_SENT.clear()
+    FakeUsage = namedtuple("usage", ["total", "used", "free"])
+    sent_msgs: list[str] = []
+    with _Session() as db:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+        stale_ts = datetime.utcnow() - timedelta(minutes=15)
+        if hb:
+            hb.last_seen = stale_ts
+        else:
+            db.add(AgentHeartbeat(shop_id=shop.id, last_seen=stale_ts, version="1.2.0", printer_names="[]"))
+        db.commit()
+
+        triggered = evaluate_health_alerts(
+            db,
+            disk_usage_fn=lambda _: FakeUsage(1000, 850, 150),
+            sender=sent_msgs.append,
+        )
+        assert "disk_high" in triggered
+        assert f"agent_offline_{shop.id}" in triggered
+        assert len(sent_msgs) == 2
+
+        # Cooldown suppresses immediate repeat
+        triggered2 = evaluate_health_alerts(
+            db,
+            disk_usage_fn=lambda _: FakeUsage(1000, 850, 150),
+            sender=sent_msgs.append,
+        )
+        assert triggered2 == []
+        # Restore fresh heartbeat so later tests see online agent if needed
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+        hb.last_seen = datetime.utcnow()
+        db.commit()

@@ -30,5 +30,12 @@ class Settings(BaseSettings):
     ENABLE_OFFLINE_QUEUE: bool = True
     ENABLE_AGENT_PREDOWNLOAD: bool = True
 
+    # Production alerts (free Telegram Bot API or webhook; leave empty to log-only)
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    ALERT_WEBHOOK_URL: str = ""
+    DISK_ALERT_PCT: int = 80
+    AGENT_OFFLINE_ALERT_MINUTES: int = 10
+
 
 settings = Settings()

@@ -1,9 +1,11 @@
 import hashlib
+import json
 import os
 import pathlib
 import logging
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -13,25 +15,32 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 
 from app.config import settings
+from app.alerts import evaluate_health_alerts, send_admin_alert
 from app.routers import shop_public, jobs, dashboard, admin
 from app.routers import payments as payments_router
 from app.routers import qr as qr_router
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 
 def _start_cleanup_scheduler():
-    """Run file cleanup every hour in a background daemon thread."""
+    """Run hourly file cleanup and periodic health alerts in a background daemon thread."""
     def _loop():
+        tick = 0
         while True:
             try:
-                from app.cleanup import cleanup_old_files
-                cleanup_old_files()
+                if tick % 12 == 0:
+                    from app.cleanup import cleanup_old_files
+                    cleanup_old_files()
+                from app.database import SessionLocal
+                with SessionLocal() as db:
+                    evaluate_health_alerts(db)
             except Exception as e:
-                logger.error(f"Cleanup thread error: {e}")
-            time.sleep(3600)  # 1 hour
-    t = threading.Thread(target=_loop, daemon=True, name="cleanup-scheduler")
+                logger.error(json.dumps({"level": "ERROR", "event": "scheduler_error", "error": str(e)}))
+            tick += 1
+            time.sleep(300)  # check disk & offline agents every 5m; file cleanup every 60m
+    t = threading.Thread(target=_loop, daemon=True, name="cleanup-and-alerts")
     t.start()
 
 
@@ -78,9 +87,22 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    req_id = (request.headers.get("x-request-id") or "").strip()[:64] or uuid.uuid4().hex[:16]
+    request.state.request_id = req_id
+    t0 = time.perf_counter()
     response = await call_next(request)
+    dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    response.headers["X-Request-ID"] = req_id
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    logger.info(json.dumps({
+        "event": "http_request",
+        "request_id": req_id,
+        "method": request.method,
+        "path": request.url.path,
+        "status": response.status_code,
+        "duration_ms": dur_ms,
+    }))
     if request.url.path == "/admin":
         response.headers.setdefault(
             "Content-Security-Policy",
@@ -183,5 +205,12 @@ async def not_found(request: Request, exc):
 
 @app.exception_handler(500)
 async def server_error(request: Request, exc):
-    logger.error(f"Server error: {exc}")
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    req_id = getattr(request.state, "request_id", "-")
+    logger.error(json.dumps({
+        "event": "server_error",
+        "request_id": req_id,
+        "path": request.url.path,
+        "error": str(exc),
+    }))
+    send_admin_alert("server_500", f"500 on {request.url.path}", f"request_id={req_id} error={exc}")
+    return JSONResponse(status_code=500, content={"detail": "Internal server error", "request_id": req_id})

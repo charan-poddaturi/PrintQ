@@ -339,8 +339,8 @@ def fetch_queued_jobs() -> list[dict]:
 
 def download_file(job_id: int, file_id: int) -> Optional[Path]:
     out_path = CACHE_DIR / f"job_{job_id}_file_{file_id}.pdf"
-    if out_path.exists():
-        return out_path  # already cached (e.g. retry after crash)
+    if out_path.exists() and out_path.stat().st_size > 0:
+        return out_path  # already cached (e.g. fast reprint or retry after crash)
     r = api_get(f"/api/jobs/{job_id}/files/{file_id}/pdf", stream=True)
     if r is None or not r.ok:
         log.error("Failed to download PDF for job %d file %d: %s",
@@ -351,6 +351,22 @@ def download_file(job_id: int, file_id: int) -> Optional[Path]:
             f.write(chunk)
     log.info("Downloaded job %d file %d -> %s", job_id, file_id, out_path)
     return out_path
+
+
+def cleanup_pdf_cache(cache_dir: Path = CACHE_DIR, max_age_hours: int = 24) -> int:
+    """Remove cached job PDFs older than `max_age_hours`, retaining recent files for instant reprints."""
+    if not cache_dir.exists():
+        return 0
+    cutoff = time.time() - (max_age_hours * 3600)
+    removed = 0
+    for p in cache_dir.glob("job_*_file_*.pdf"):
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 # ── Build print settings string ───────────────────────────────────────────────
 
@@ -960,14 +976,7 @@ def process_job(job: dict, conn: sqlite3.Connection):
     if new_status == "ready":
         record_ready_job(conn, job_id)
         notify_owner_whatsapp(job)
-
-    # Clean up cached PDF
-    for jf in files:
-        cached = CACHE_DIR / f"job_{job_id}_file_{jf['id']}.pdf"
-        try:
-            cached.unlink(missing_ok=True)
-        except OSError:
-            pass
+    # Cached PDFs are retained in CACHE_DIR until cleanup_pdf_cache(max_age_hours=24) so reprints skip download.
 
 # ── Main poll loop ────────────────────────────────────────────────────────────
 
@@ -1025,10 +1034,15 @@ def run():
     backoff = POLL_INTERVAL
     consecutive_errors = 0
     was_paused = False
+    last_cache_gc = 0.0
 
     try:
         while True:
             try:
+                now_ts = time.time()
+                if now_ts - last_cache_gc >= 1800:
+                    cleanup_pdf_cache()
+                    last_cache_gc = now_ts
                 flush_pending_sync(conn)
                 printers_ok, pause_reason, health_map = check_all_printers_health()
                 if not printers_ok:

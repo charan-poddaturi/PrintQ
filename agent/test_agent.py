@@ -170,5 +170,46 @@ def test_r7_sumatra_copies_cli_args():
     assert ",3x" in cmd[4] and "duplex" in cmd[4], f"cmd[4] must contain settings + ,3x, got {cmd}"
 
 
+def test_p4_agent_retains_pdf_cache_for_reprints(tmp_path):
+    """P4: Agent keeps cached PDFs after job completion so reprints avoid re-download, and prunes files older than TTL."""
+    import os, time
+    from unittest.mock import patch
+    import agent as ag
+
+    conn = sqlite3.connect(":memory:")
+    ag.init_db(conn)
+    cached_pdf = tmp_path / "job_501_file_77.pdf"
+    cached_pdf.write_bytes(b"%PDF-1.4\n%fake\n")
+
+    old_pdf = tmp_path / "job_100_file_1.pdf"
+    old_pdf.write_bytes(b"%PDF-1.4\n%stale\n")
+    stale_ts = time.time() - (25 * 3600)
+    os.utime(old_pdf, (stale_ts, stale_ts))
+
+    fake_job = {
+        "id": 501,
+        "token_number": "A-501",
+        "print_attempt": 1,
+        "customer_name": "Cache Test",
+        "files": [{"id": 77, "original_filename": "notes.pdf", "options": {"copies": 1}}],
+    }
+
+    with (
+        patch.object(ag, "CACHE_DIR", tmp_path),
+        patch.object(ag, "download_file", return_value=cached_pdf),
+        patch.object(ag, "print_file", return_value=True),
+        patch.object(ag, "print_separator_page"),
+        patch.object(ag, "print_job_ticket"),
+        patch.object(ag, "api_patch", return_value=True),
+    ):
+        ag.process_job(fake_job, conn)
+
+    assert cached_pdf.exists(), "Cached PDF was deleted immediately instead of retained for fast reprints"
+    removed = ag.cleanup_pdf_cache(tmp_path, max_age_hours=24)
+    assert removed == 1
+    assert not old_pdf.exists()
+    assert cached_pdf.exists()
+
+
 if __name__ == "__main__":
     run_tests()

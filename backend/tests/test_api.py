@@ -600,37 +600,20 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     assert r_txt.status_code == 200
     txt_id, txt_sec = r_txt.json()["job_file_id"], r_txt.json()["upload_secret"]
 
-    # Minimal valid .docx (OOXML)
-    docx_buf = io.BytesIO()
-    with zipfile.ZipFile(docx_buf, "w") as dz:
-        dz.writestr(
-            "word/document.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            '<w:body><w:p><w:r><w:t>PrintQ Sample Word Document</w:t></w:r></w:p></w:body>'
-            '</w:document>',
-        )
+    # Valid .docx built via python-docx (compatible with both LibreOffice and fallback)
+    docx_bytes = _make_minimal_docx_bytes(["PrintQ Sample Word Document", "Second line of sample assignment"])
     r_docx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
-        files={"file": ("assignment.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        files={"file": ("assignment.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
     )
     assert r_docx.status_code == 200
     docx_id, docx_sec = r_docx.json()["job_file_id"], r_docx.json()["upload_secret"]
 
-    # Minimal valid .pptx (OOXML)
-    pptx_buf = io.BytesIO()
-    with zipfile.ZipFile(pptx_buf, "w") as pz:
-        pz.writestr(
-            "ppt/slides/slide1.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
-            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-            '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>PrintQ Slide 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
-            '</p:sld>',
-        )
+    # Valid .pptx built via python-pptx (compatible with both LibreOffice and fallback)
+    pptx_bytes = _make_minimal_pptx_bytes(["PrintQ Slide 1"])
     r_pptx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
-        files={"file": ("deck.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
+        files={"file": ("deck.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
     )
     assert r_pptx.status_code == 200
     pptx_id, pptx_sec = r_pptx.json()["job_file_id"], r_pptx.json()["upload_secret"]
@@ -1626,90 +1609,37 @@ def test_r10_frontend_never_fakes_done_on_poll_timeout():
 
 
 def _make_minimal_docx_bytes(paragraphs: list[str]) -> bytes:
-    import io, zipfile, xml.sax.saxutils as sx
+    import io
+    from docx import Document
+
     buf = io.BytesIO()
-    body_xml = "".join(f"<w:p><w:r><w:t>{sx.escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(
-            "[Content_Types].xml",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/word/document.xml" '
-            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-            "</Types>",
-        )
-        zf.writestr(
-            "_rels/.rels",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-            "</Relationships>",
-        )
-        zf.writestr(
-            "word/document.xml",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            f"<w:body>{body_xml}</w:body></w:document>",
-        )
+    doc = Document()
+    for p in paragraphs:
+        doc.add_paragraph(p)
+    doc.save(buf)
     return buf.getvalue()
 
 
 def _make_minimal_pptx_bytes(slide_texts: list[str]) -> bytes:
-    import io, zipfile, xml.sax.saxutils as sx
+    import io
+    from pptx import Presentation
+
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        slide_overrides = "".join(
-            f'<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
-            for i in range(1, len(slide_texts) + 1)
-        )
-        zf.writestr(
-            "[Content_Types].xml",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
-            f"{slide_overrides}</Types>",
-        )
-        zf.writestr(
-            "_rels/.rels",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
-            "</Relationships>",
-        )
-        sld_ids = "".join(f'<p:sldId id="{255 + i}" r:id="rId{i}"/>' for i in range(1, len(slide_texts) + 1))
-        sld_rels = "".join(
-            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>'
-            for i in range(1, len(slide_texts) + 1)
-        )
-        zf.writestr(
-            "ppt/_rels/presentation.xml.rels",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{sld_rels}</Relationships>',
-        )
-        zf.writestr(
-            "ppt/presentation.xml",
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
-            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            f"<p:sldIdLst>{sld_ids}</p:sldIdLst></p:presentation>",
-        )
-        for i, txt in enumerate(slide_texts, 1):
-            zf.writestr(
-                f"ppt/slides/slide{i}.xml",
-                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
-                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-                f"<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{sx.escape(txt)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>",
-            )
+    prs = Presentation()
+    blank_layout = prs.slide_layouts[6] if len(prs.slide_layouts) > 6 else prs.slide_layouts[0]
+    for txt in slide_texts:
+        slide = prs.slides.add_slide(blank_layout)
+        tx = slide.shapes.add_textbox(0, 0, prs.slide_width, prs.slide_height)
+        tx.text_frame.text = txt
+    prs.save(buf)
     return buf.getvalue()
 
 
-def test_r11_docx_and_pptx_conversion():
-    """R11: Valid .docx and .pptx files convert to multi-page PDFs (both with LibreOffice if present and fallback), corrupt .docx -> error."""
+def test_r11_docx_and_pptx_conversion(monkeypatch, tmp_path):
+    """R11: Valid .docx and .pptx files built with python-docx/python-pptx convert both with LibreOffice (if installed) and without LibreOffice fallback; corrupt .docx -> error."""
+    import pypdf
+    from app import file_handler
+
     docx_bytes = _make_minimal_docx_bytes([f"Line {i}: PrintQ OOXML check" for i in range(1, 80)])
     pptx_bytes = _make_minimal_pptx_bytes(["Slide One Title", "Slide Two Content"])
 
@@ -1726,7 +1656,19 @@ def test_r11_docx_and_pptx_conversion():
                 break
             time.sleep(0.25)
         assert st["upload_status"] == "ready", f"{fname} conversion failed: {st}"
-        assert st["page_count"] >= 1
+        min_pages = 2 if (fname.endswith(".docx") or file_handler._find_libreoffice()) else 1
+        assert st["page_count"] >= min_pages, f"{fname} expected >={min_pages} pages, got {st}"
+
+    # Explicitly exercise fallback path even when LibreOffice IS installed
+    monkeypatch.setattr(file_handler, "_find_libreoffice", lambda: None)
+    fb_docx = tmp_path / "fb_notes.docx"
+    fb_docx.write_bytes(docx_bytes)
+    fb_pdf = file_handler.convert_to_pdf(str(fb_docx), str(tmp_path))
+    assert len(pypdf.PdfReader(fb_pdf).pages) >= 2
+    fb_pptx = tmp_path / "fb_slides.pptx"
+    fb_pptx.write_bytes(pptx_bytes)
+    fb_pptx_pdf = file_handler.convert_to_pdf(str(fb_pptx), str(tmp_path))
+    assert len(pypdf.PdfReader(fb_pptx_pdf).pages) >= 1
 
     # Corrupt .docx must land in error, not ready
     up_bad = requests.post(

@@ -81,6 +81,9 @@ def process_job_file(job_file_id: int):
         db.commit()
         db.refresh(job_file)
 
+        if job_file.job_id is None:
+            return
+
         # 8. Reload all JobFiles for this job and the Shop
         job = db.query(Job).filter(Job.id == job_file.job_id).first()
         if not job:

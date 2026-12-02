@@ -4,13 +4,15 @@ import json
 import math
 import os
 import pathlib
+import threading
+import time
 import urllib.parse
 import uuid
 from datetime import datetime, date
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Header, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, text as sa_text
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -158,15 +160,16 @@ def _validate_upload_ext_and_size(shop: Shop, filename: str, size_bytes: int | N
 def _finalize_uploaded_file(
     db: Session,
     shop: Shop,
-    job: Job,
     filename: str,
     stored_path: str,
     background_tasks: BackgroundTasks,
+    pub_id: str | None = None,
 ) -> dict:
-    pub_id = uuid.uuid4().hex
+    pub_id = pub_id or uuid.uuid4().hex
     up_secret = secrets.token_urlsafe(24)
     job_file = JobFile(
-        job_id=job.id,
+        job_id=None,
+        shop_id=shop.id,
         public_id=pub_id,
         upload_secret=up_secret,
         original_filename=filename,
@@ -198,8 +201,11 @@ def _resolve_uploaded_file(
         raise HTTPException(status_code=404, detail="Uploaded file not found")
     jf = (
         db.query(JobFile)
-        .join(Job, JobFile.job_id == Job.id)
-        .filter(JobFile.public_id == ref_str, Job.shop_id == shop_id)
+        .outerjoin(Job, JobFile.job_id == Job.id)
+        .filter(
+            JobFile.public_id == ref_str,
+            or_(JobFile.shop_id == shop_id, Job.shop_id == shop_id),
+        )
         .first()
     )
     if not jf:
@@ -229,18 +235,8 @@ async def upload_file(
     filename = pathlib.Path(upload.filename or "upload").name
     _validate_upload_ext_and_size(shop, filename)
 
-    token = _generate_token(shop.id, db)
-    job = Job(
-        shop_id=shop.id,
-        token=token,
-        customer_name="__upload__",
-        customer_phone="",
-        status="uploaded",
-    )
-    db.add(job)
-    db.flush()
-
-    rel_dir = os.path.join(f"shop_{shop.id}", f"job_{job.id}")
+    pub_id = uuid.uuid4().hex
+    rel_dir = os.path.join(f"shop_{shop.id}", "pending", pub_id)
     abs_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_dir)
     os.makedirs(abs_dir, exist_ok=True)
     abs_path = os.path.join(abs_dir, filename)
@@ -261,7 +257,7 @@ async def upload_file(
             out.write(chunk)
 
     stored_path = os.path.join(rel_dir, filename)
-    return _finalize_uploaded_file(db, shop, job, filename, stored_path, background_tasks)
+    return _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
 
 
 # ---------------------------------------------------------------------------
@@ -363,18 +359,8 @@ async def chunk_upload_complete(
     filename = meta["filename"]
     max_bytes = meta["max_bytes"]
 
-    token = _generate_token(shop.id, db)
-    job = Job(
-        shop_id=shop.id,
-        token=token,
-        customer_name="__upload__",
-        customer_phone="",
-        status="uploaded",
-    )
-    db.add(job)
-    db.flush()
-
-    rel_dir = os.path.join(f"shop_{shop.id}", f"job_{job.id}")
+    pub_id = uuid.uuid4().hex
+    rel_dir = os.path.join(f"shop_{shop.id}", "pending", pub_id)
     abs_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_dir)
     os.makedirs(abs_dir, exist_ok=True)
     abs_path = os.path.join(abs_dir, filename)
@@ -404,7 +390,7 @@ async def chunk_upload_complete(
         shutil.rmtree(chunk_dir, ignore_errors=True)
 
     stored_path = os.path.join(rel_dir, filename)
-    return _finalize_uploaded_file(db, shop, job, filename, stored_path, background_tasks)
+    return _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
 
 
 # ---------------------------------------------------------------------------
@@ -551,24 +537,53 @@ async def price_preview(
 # Token generation helper
 # ---------------------------------------------------------------------------
 
+_SQLITE_TOKEN_LOCK = threading.Lock()
+
+
 def _generate_token(shop_id: int, db: Session) -> str:
     today = date.today()
+    today_str = today.isoformat()
     day_of_year = today.timetuple().tm_yday
-    letter = chr(ord("A") + (day_of_year % 26))
+    base_letter_idx = day_of_year % 26
 
-    start_of_day = datetime.combine(today, datetime.min.time())
-    end_of_day = datetime.combine(today, datetime.max.time())
-    count = (
-        db.query(Job)
-        .filter(
-            Job.shop_id == shop_id,
-            Job.created_at >= start_of_day,
-            Job.created_at <= end_of_day,
-        )
-        .count()
+    engine = db.get_bind()
+    stmt = sa_text(
+        "INSERT INTO shop_token_counters (shop_id, token_date, seq) "
+        "VALUES (:sid, :td, 1) "
+        "ON CONFLICT (shop_id, token_date) DO UPDATE SET seq = shop_token_counters.seq + 1 "
+        "RETURNING seq"
     )
-    sequence = (count + 1) % 1000
-    return f"{letter}-{sequence:03d}"
+    is_sqlite = engine.dialect.name == "sqlite"
+
+    def _next_seq() -> int:
+        for attempt in range(8):
+            try:
+                if is_sqlite:
+                    with _SQLITE_TOKEN_LOCK:
+                        with engine.begin() as conn:
+                            return int(conn.execute(stmt, {"sid": shop_id, "td": today_str}).scalar_one())
+                else:
+                    with engine.begin() as conn:
+                        return int(conn.execute(stmt, {"sid": shop_id, "td": today_str}).scalar_one())
+            except Exception:
+                if attempt == 7:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+        raise RuntimeError("Failed to allocate sequence token")
+
+    while True:
+        seq = _next_seq()
+        block = (seq - 1) // 999
+        num = ((seq - 1) % 999) + 1
+        letter = chr(ord("A") + ((base_letter_idx + block) % 26))
+        tok = f"{letter}-{num:03d}"
+        exists = (
+            db.query(Job.id)
+            .filter(Job.shop_id == shop_id, Job.token_date == today_str, Job.token == tok)
+            .first()
+        )
+        if not exists:
+            return tok
 
 
 def _count_queue_ahead(db: Session, shop_id: int, job: Job) -> int:
@@ -636,15 +651,14 @@ async def create_job(
     # Build files data for pricing and resolve uploaded JobFiles
     files_data = []
     resolved_jfs = []
-    placeholder_job_ids = set()
     for i, f in enumerate(body.files):
         jf_rec = None
         fname = f"file_{i + 1}"
         detected_pages = 0
         if f.job_file_id:
             jf_rec = _resolve_uploaded_file(db, shop.id, f.job_file_id, f.upload_secret)
-            old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first()
-            if jf_rec.attached_at is not None or (old_job and old_job.customer_name != "__upload__"):
+            old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first() if jf_rec.job_id else None
+            if jf_rec.attached_at is not None or (old_job is not None):
                 raise HTTPException(status_code=409, detail="Uploaded file already attached to an order")
             if jf_rec.upload_status != "ready":
                 raise HTTPException(
@@ -653,8 +667,6 @@ async def create_job(
                 )
             fname = jf_rec.original_filename
             detected_pages = jf_rec.page_count or 0
-            if old_job and old_job.customer_name == "__upload__":
-                placeholder_job_ids.add(old_job.id)
         resolved_jfs.append(jf_rec)
 
         if jf_rec is not None:
@@ -707,6 +719,7 @@ async def create_job(
     job = Job(
         shop_id=shop.id,
         token=token,
+        token_date=date.today().isoformat(),
         customer_name=body.customer_name,
         customer_phone=body.customer_phone,
         status=status_val,
@@ -727,6 +740,7 @@ async def create_job(
         eff_page_count = files_data[idx]["page_count"]
         if jf_rec is not None:
             jf_rec.job_id = job.id
+            jf_rec.shop_id = shop.id
             jf_rec.attached_at = datetime.utcnow()
             jf_rec.color_mode = f_opt.color_mode
             jf_rec.sides = f_opt.sides
@@ -744,6 +758,7 @@ async def create_job(
         else:
             jf = JobFile(
                 job_id=job.id,
+                shop_id=shop.id,
                 original_filename=f"file_{idx + 1}",
                 stored_path="",
                 color_mode=f_opt.color_mode,
@@ -762,12 +777,6 @@ async def create_job(
                 upload_status="ready",
             )
             db.add(jf)
-
-    # Remove empty placeholder upload jobs
-    for pjob_id in placeholder_job_ids:
-        remaining = db.query(JobFile).filter(JobFile.job_id == pjob_id).count()
-        if remaining == 0:
-            db.query(Job).filter(Job.id == pjob_id).delete()
 
     # Create CommissionLedger entry
     ledger = CommissionLedger(
@@ -817,7 +826,12 @@ async def create_job(
 @router.get("/jobs/{token}/status", response_model=JobStatusOut)
 async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
     shop = get_shop_or_404(shop_slug, db)
-    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token).first()
+    job = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.token == token)
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .first()
+    )
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -843,7 +857,12 @@ async def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_d
     shop = get_shop_or_404(shop_slug, db)
     if not shop.upi_id:
         raise HTTPException(status_code=400, detail="Shop UPI ID not configured")
-    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token.upper()).first()
+    job = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.token == token.upper())
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .first()
+    )
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -892,7 +911,12 @@ async def customer_pay_intent(
     """
     enforce_rate_limit(request, "pay_intent", settings.RATE_LIMIT_PAY_INTENT_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
-    job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token.upper()).first()
+    job = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.token == token.upper())
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .first()
+    )
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -967,6 +991,7 @@ async def get_consumer_orders(
                 Job.token == token,
                 Job.customer_name != "__upload__",
             )
+            .order_by(Job.created_at.desc(), Job.id.desc())
             .first()
         )
         if not job:

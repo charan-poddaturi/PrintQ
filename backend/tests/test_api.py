@@ -1374,3 +1374,65 @@ def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
         json={"customer_name": "Unready", "customer_phone": "9876543221", "files": [{"job_file_id": up_pend["job_file_id"], "upload_secret": up_pend["upload_secret"]}]},
     )
     assert r_pend.status_code == 422
+
+
+def test_r3_no_upload_ghost_jobs_and_atomic_tokens():
+    """R3: uploads create no __upload__ ghost Job rows, concurrent orders get unique tokens, and token lookup prefers newest."""
+    import io, pypdf
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta
+    from app.models import Job, JobFile
+
+    # 1. Uploading a file creates JobFile(job_id=None) and NO Job(customer_name='__upload__')
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("no_ghost.pdf", buf.getvalue(), "application/pdf")},
+    )
+    assert up.status_code == 200
+    jf_pub = up.json()["job_file_id"]
+
+    with _Session() as db:
+        ghosts = db.query(Job).filter(Job.customer_name == "__upload__").count()
+        assert ghosts == 0, f"Found {ghosts} __upload__ ghost jobs in DB"
+        jf = db.query(JobFile).filter(JobFile.public_id == jf_pub).first()
+        assert jf is not None and jf.job_id is None
+
+    # 2. Concurrent order creation generates strictly unique tokens
+    def place_one(i: int):
+        return requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": f"Conc {i}",
+                "customer_phone": "9876543222",
+                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        resps = list(pool.map(place_one, range(8)))
+    assert all(r.status_code == 200 for r in resps), [r.status_code for r in resps]
+    tokens = [r.json()["token"] for r in resps]
+    assert len(set(tokens)) == 8, f"Duplicate concurrent tokens produced: {tokens}"
+
+    # 3. Same token on two different dates -> status returns the newest job
+    with _Session() as db:
+        s = db.query(Shop).first()
+        old_j = Job(
+            shop_id=s.id, token="Z-777", token_date="2020-01-01",
+            customer_name="Old Cust", customer_phone="9876543222", status="collected",
+            created_at=datetime.utcnow() - timedelta(days=5),
+        )
+        new_j = Job(
+            shop_id=s.id, token="Z-777", token_date="2026-12-01",
+            customer_name="New Cust", customer_phone="9876543222", status="ready",
+            created_at=datetime.utcnow(),
+        )
+        db.add_all([old_j, new_j])
+        db.commit()
+
+    st = requests.get(f"{BASE}/s/test-shop/jobs/Z-777/status").json()
+    assert st["status"] == "ready", f"Expected newest job ('ready'), got {st['status']}"

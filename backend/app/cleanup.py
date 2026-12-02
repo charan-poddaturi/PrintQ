@@ -47,6 +47,26 @@ def cleanup_old_files():
                 jf.stored_path = ""
                 jf.pdf_path = None
                 jf.thumbnail_path = None
+
+        orphan_files = (
+            db.query(JobFile)
+            .filter(JobFile.job_id.is_(None), JobFile.created_at < cutoff)
+            .all()
+        )
+        for jf in orphan_files:
+            for rel_path in [jf.stored_path, jf.pdf_path, jf.thumbnail_path]:
+                if not rel_path:
+                    continue
+                abs_path = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_path)
+                if os.path.exists(abs_path):
+                    try:
+                        os.remove(abs_path)
+                        deleted_files += 1
+                    except OSError as e:
+                        logger.warning(f"Could not delete {abs_path}: {e}")
+            jf.stored_path = ""
+            jf.pdf_path = None
+            jf.thumbnail_path = None
         db.commit()
         if deleted_files:
             logger.info(f"Cleanup: deleted {deleted_files} files from {len(old_jobs)} old jobs")

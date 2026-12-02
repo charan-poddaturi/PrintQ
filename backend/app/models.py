@@ -1,6 +1,6 @@
 from datetime import datetime
 from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index
+    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
 )
 from app.database import Base
 
@@ -88,11 +88,13 @@ class Job(Base):
     __table_args__ = (
         Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
         Index("ix_jobs_shop_status_prio_created", "shop_id", "status", "priority", "created_at"),
+        UniqueConstraint("shop_id", "token_date", "token", name="uq_jobs_shop_token_date"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
     token = Column(String, index=True, nullable=False)
+    token_date = Column(String, nullable=True, index=True)
     customer_name = Column(String, nullable=False)
     customer_phone = Column(String, nullable=False)
     status = Column(String, default="uploaded")
@@ -116,7 +118,8 @@ class JobFile(Base):
     __tablename__ = "job_files"
 
     id = Column(Integer, primary_key=True, index=True)
-    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)
     public_id = Column(String, unique=True, index=True, nullable=True)
     upload_secret = Column(String, nullable=True)
     attached_at = Column(DateTime, nullable=True)
@@ -142,6 +145,18 @@ class JobFile(Base):
     error_message = Column(String, nullable=True)
     thumbnail_path = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ShopTokenCounter(Base):
+    __tablename__ = "shop_token_counters"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "token_date", name="uq_token_counter_shop_date"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    token_date = Column(String, nullable=False, index=True)
+    seq = Column(Integer, nullable=False, default=0)
 
 
 class AgentHeartbeat(Base):

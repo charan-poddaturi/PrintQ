@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     MAX_FILE_SIZE_MB: int = 500
     MAX_JOB_SIZE_MB: int = 1024
     MAX_FILES_PER_JOB: int = 20
+    MAX_PAGES_PER_FILE: int = 500
+    RATE_LIMIT_UPLOAD_PER_MIN: int = 30
+    RATE_LIMIT_CHUNKS_PER_MIN: int = 180
+    RATE_LIMIT_JOBS_PER_MIN: int = 30
+    RATE_LIMIT_PAY_INTENT_PER_MIN: int = 20
+    RATE_LIMIT_MY_ORDERS_PER_MIN: int = 30
     AUTO_DELETE_HOURS: int = 24
     BASE_URL: str = "http://localhost:8000"
     PLATFORM_COMMISSION_PCT: float = 5.0

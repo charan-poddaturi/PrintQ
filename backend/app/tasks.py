@@ -57,6 +57,10 @@ def process_job_file(job_file_id: int):
         with _CONVERSION_SEMAPHORE:
             pdf_abs_path = file_handler.convert_to_pdf(full_input_path, settings.UPLOAD_DIR)
             page_count = file_handler.count_pages(pdf_abs_path)
+            if page_count > settings.MAX_PAGES_PER_FILE:
+                raise ValueError(
+                    f"Document has {page_count} pages, exceeding max allowed ({settings.MAX_PAGES_PER_FILE} pages)"
+                )
 
             import pathlib
             pdf_rel = os.path.relpath(pdf_abs_path, os.path.abspath(settings.UPLOAD_DIR))

@@ -26,6 +26,7 @@ from app.auth import sign_file_token, verify_file_token
 from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
+from app.ratelimit import enforce_rate_limit
 from app import file_handler
 
 router = APIRouter(prefix="/s/{shop_slug}", tags=["public"])
@@ -216,6 +217,7 @@ async def upload_file(
     db: Session = Depends(get_db),
 ):
     from fastapi import UploadFile
+    enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
@@ -273,8 +275,10 @@ CHUNK_SIZE_BYTES = 2 * 1024 * 1024  # 2 MB chunks
 async def chunk_upload_init(
     shop_slug: str,
     body: dict,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
@@ -305,6 +309,7 @@ async def chunk_upload_part(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum() or chunk_index < 0:
         raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index")
@@ -334,10 +339,12 @@ async def chunk_upload_complete(
     shop_slug: str,
     upload_id: str,
     body: dict,
+    request: Request,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     import shutil
+    enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum():
         raise HTTPException(status_code=400, detail="Invalid upload_id")
@@ -499,6 +506,11 @@ async def price_preview(
             detected_pages = jf_rec.page_count or 0
 
         page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        if page_count > settings.MAX_PAGES_PER_FILE:
+            raise HTTPException(
+                status_code=422,
+                detail=f"File '{fname}' has {page_count} pages, exceeding max allowed ({settings.MAX_PAGES_PER_FILE} pages)",
+            )
         binding_price = 0.0
         if f.binding_option_id and f.binding_option_id in binding_prices:
             binding_price = binding_prices[f.binding_option_id]
@@ -580,13 +592,15 @@ async def create_job(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(request, "create_job", settings.RATE_LIMIT_JOBS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
-    if len(body.files) > shop.max_files_per_job:
+    max_files = min(shop.max_files_per_job or settings.MAX_FILES_PER_JOB, settings.MAX_FILES_PER_JOB)
+    if len(body.files) > max_files:
         raise HTTPException(
             status_code=400,
-            detail=f"Too many files. Max {shop.max_files_per_job} allowed.",
+            detail=f"Too many files. Max {max_files} allowed.",
         )
 
     # Load pricing rules
@@ -630,6 +644,11 @@ async def create_job(
         resolved_jfs.append(jf_rec)
 
         page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
+        if page_count > settings.MAX_PAGES_PER_FILE:
+            raise HTTPException(
+                status_code=422,
+                detail=f"File '{fname}' has {page_count} pages, exceeding max allowed ({settings.MAX_PAGES_PER_FILE} pages)",
+            )
         binding_price = 0.0
         if f.binding_option_id and f.binding_option_id in binding_prices:
             binding_price = binding_prices[f.binding_option_id]
@@ -841,6 +860,7 @@ async def customer_pay_intent(
     shop_slug: str,
     token: str,
     body: dict,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -848,6 +868,7 @@ async def customer_pay_intent(
     Security: Never marks an order 'paid' directly; UPI intent transitions to
     'verifying' so the owner confirms or the SMS/notification webhook matches it.
     """
+    enforce_rate_limit(request, "pay_intent", settings.RATE_LIMIT_PAY_INTENT_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     job = db.query(Job).filter(Job.shop_id == shop.id, Job.token == token.upper()).first()
     if not job:
@@ -897,6 +918,7 @@ async def customer_pay_intent(
 async def get_consumer_orders(
     shop_slug: str,
     body: dict,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -905,6 +927,7 @@ async def get_consumer_orders(
     track their own orders and cannot enumerate other customers' orders.
     Body: { "orders": [ {"token": "A-001", "phone": "9876543210"} ] }
     """
+    enforce_rate_limit(request, "my_orders", settings.RATE_LIMIT_MY_ORDERS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
     items = body.get("orders") or []
     results = []

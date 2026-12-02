@@ -1183,3 +1183,67 @@ def test_s6_upi_webhook_rejects_debit_sms():
     assert res_ok.status_code == 200
     assert res_ok.json().get("matched") is True
     assert requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status").json()["payment_status"] == "paid"
+
+
+def test_s7_rate_limits_and_page_caps(monkeypatch):
+    """S7: public endpoints enforce per-IP rate limits (429), max pages per file, and max files per order."""
+    import io, pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    # 1. Too many files per order (> 20) -> 4xx
+    r_many = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Too Many",
+            "customer_phone": "9876543219",
+            "files": [
+                {"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}
+                for _ in range(21)
+            ],
+        },
+    )
+    assert 400 <= r_many.status_code < 500
+
+    # 2. Exceeding MAX_PAGES_PER_FILE marks uploaded file error and rejects job creation
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(6):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_6p = buf.getvalue()
+
+    monkeypatch.setattr(settings, "MAX_PAGES_PER_FILE", 5)
+    client = TestClient(fastapi_app)
+    up = client.post(
+        "/s/test-shop/upload-file",
+        files={"file": ("too_long.pdf", pdf_6p, "application/pdf")},
+    )
+    assert up.status_code == 200
+    jf_id = up.json()["job_file_id"]
+    sec = up.json()["upload_secret"]
+    for _ in range(25):
+        st = client.get(f"/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+        if st["upload_status"] != "processing":
+            break
+        time.sleep(0.1)
+    assert st["upload_status"] == "error"
+
+    r_big_job = client.post(
+        "/s/test-shop/jobs",
+        json={
+            "customer_name": "Big Pages",
+            "customer_phone": "9876543219",
+            "files": [{"page_count": 6, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert 400 <= r_big_job.status_code < 500
+
+    # 3. Per-IP rate limits return 429 after quota is exceeded
+    monkeypatch.setattr(settings, "RATE_LIMIT_MY_ORDERS_PER_MIN", 3)
+    statuses = [
+        client.post("/s/test-shop/my-orders", json={"orders": []}).status_code
+        for _ in range(5)
+    ]
+    assert 429 in statuses, f"Expected 429 rate-limit response, got {statuses}"

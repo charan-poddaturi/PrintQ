@@ -275,7 +275,7 @@ async def heartbeat(
 @router.get("/{job_id}/files/{file_id}/pdf")
 async def stream_pdf(
     job_id: int,
-    file_id: int,
+    file_id: str,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
 ):
@@ -283,7 +283,10 @@ async def stream_pdf(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    q = db.query(JobFile).filter(JobFile.job_id == job.id)
+    jf = q.filter(JobFile.public_id == file_id).first()
+    if not jf and file_id.isdigit():
+        jf = q.filter(JobFile.id == int(file_id)).first()
     if not jf:
         raise HTTPException(status_code=404, detail="File not found")
 

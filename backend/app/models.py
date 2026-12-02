@@ -117,6 +117,9 @@ class JobFile(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    public_id = Column(String, unique=True, index=True, nullable=True)
+    upload_secret = Column(String, nullable=True)
+    attached_at = Column(DateTime, nullable=True)
     original_filename = Column(String, nullable=False)
     stored_path = Column(String, nullable=False)
     pdf_path = Column(String, nullable=True)

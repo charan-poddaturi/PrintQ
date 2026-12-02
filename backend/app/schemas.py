@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict, field_validator
-from typing import Optional, List
+from typing import Optional, List, Union
 from datetime import datetime
 
 
@@ -46,7 +46,8 @@ class ShopConfigOut(ShopPublicOut):
 class FileOptionsIn(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    job_file_id: Optional[int] = None
+    job_file_id: Optional[Union[int, str]] = None
+    upload_secret: Optional[str] = None
     color_mode: str = "bw"
     sides: str = "single"
     paper_size: str = "A4"

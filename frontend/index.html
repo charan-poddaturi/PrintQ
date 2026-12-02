@@ -915,9 +915,10 @@ if (!window.SHOP_CONFIG) {
       }
       const data = await compRes.json();
       if (!uploadedFiles[idx]) return;
-      uploadedFiles[idx].jobFileId = data.job_file_id;
-      uploadedFiles[idx].status    = 'processing';
-      uploadedFiles[idx].progress  = 100;
+      uploadedFiles[idx].jobFileId    = data.job_file_id;
+      uploadedFiles[idx].uploadSecret = data.upload_secret || '';
+      uploadedFiles[idx].status       = 'processing';
+      uploadedFiles[idx].progress     = 100;
       renderFileList();
       pollUploadedFile(idx, data.job_file_id);
     } catch (err) {
@@ -947,9 +948,10 @@ if (!window.SHOP_CONFIG) {
         try {
           const data = JSON.parse(xhr.responseText);
           if (!uploadedFiles[idx]) return;
-          uploadedFiles[idx].jobFileId = data.job_file_id;
-          uploadedFiles[idx].status    = 'processing';
-          uploadedFiles[idx].progress  = 100;
+          uploadedFiles[idx].jobFileId    = data.job_file_id;
+          uploadedFiles[idx].uploadSecret = data.upload_secret || '';
+          uploadedFiles[idx].status       = 'processing';
+          uploadedFiles[idx].progress     = 100;
           renderFileList();
           pollUploadedFile(idx, data.job_file_id);
         } catch(err) {
@@ -983,7 +985,8 @@ if (!window.SHOP_CONFIG) {
     const f = uploadedFiles[idx];
     if (!f || f.jobFileId !== jobFileId) return;
     try {
-      const res = await fetch(`/s/${C.shop_slug}/files/${jobFileId}`);
+      const qs = f.uploadSecret ? `?secret=${encodeURIComponent(f.uploadSecret)}` : '';
+      const res = await fetch(`/s/${C.shop_slug}/files/${encodeURIComponent(jobFileId)}${qs}`);
       if (!res.ok) throw new Error('Status check failed');
       const data = await res.json();
       if (data.upload_status === 'ready') {
@@ -1150,6 +1153,7 @@ if (!window.SHOP_CONFIG) {
   function collectOptionsPayload() {
     return uploadedFiles.map((f, i) => ({
       job_file_id:       f.jobFileId || null,
+      upload_secret:     f.uploadSecret || null,
       paper_size:        document.getElementById(`size_${i}`)?.value || 'A4',
       paper_option_id:   parseInt(document.getElementById(`paper_${i}`)?.value) || null,
       color_mode:        document.querySelector(`input[name="colour_${i}"]:checked`)?.value || 'bw',

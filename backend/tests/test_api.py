@@ -263,11 +263,12 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     )
     assert up.status_code == 200
     jf_id = up.json()["job_file_id"]
+    jf_sec = up.json()["upload_secret"]
 
     # 2. Poll file processing until ready (background task converts PNG -> 1-page PDF)
     file_info = None
     for _ in range(20):
-        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}")
+        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": jf_sec})
         assert st.status_code == 200
         file_info = st.json()
         if file_info["upload_status"] == "ready":
@@ -279,7 +280,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     # 3. Price preview using job_file_id (color double A4 -> Rs.15)
     prev = requests.post(
         f"{BASE}/s/test-shop/price-preview",
-        json={"files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}]},
+        json={"files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}]},
     )
     assert prev.status_code == 200
     assert prev.json()["total_price"] == pytest.approx(30.0)
@@ -291,7 +292,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
             "customer_name": "E2E User",
             "customer_phone": "9988776655",
             "payment_method": "counter",
-            "files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
+            "files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
         },
     )
     assert created.status_code == 200
@@ -363,7 +364,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     #    and client cannot spoof smaller price when job_file_id has detected pages
     spoof = requests.post(
         f"{BASE}/s/test-shop/price-preview",
-        json={"files": [{"job_file_id": jf_id, "page_count": 999, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+        json={"files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "page_count": 999, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
     )
     assert spoof.status_code == 200
     assert spoof.json()["total_price"] == pytest.approx(1.5)
@@ -426,9 +427,10 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     comp_r = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 2})
     assert comp_r.status_code == 200
     zip_jf_id = comp_r.json()["job_file_id"]
+    zip_jf_sec = comp_r.json()["upload_secret"]
 
     for _ in range(25):
-        st = requests.get(f"{BASE}/s/test-shop/files/{zip_jf_id}").json()
+        st = requests.get(f"{BASE}/s/test-shop/files/{zip_jf_id}", params={"secret": zip_jf_sec}).json()
         if st["upload_status"] == "ready":
             break
         time.sleep(0.25)
@@ -581,7 +583,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
         files={"file": ("notes.txt", b"Hello PrintQ\nLine 2\nLine 3", "text/plain")},
     )
     assert r_txt.status_code == 200
-    txt_id = r_txt.json()["job_file_id"]
+    txt_id, txt_sec = r_txt.json()["job_file_id"], r_txt.json()["upload_secret"]
 
     # Minimal valid .docx (OOXML)
     docx_buf = io.BytesIO()
@@ -598,7 +600,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
         files={"file": ("assignment.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
     )
     assert r_docx.status_code == 200
-    docx_id = r_docx.json()["job_file_id"]
+    docx_id, docx_sec = r_docx.json()["job_file_id"], r_docx.json()["upload_secret"]
 
     # Minimal valid .pptx (OOXML)
     pptx_buf = io.BytesIO()
@@ -616,12 +618,12 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
         files={"file": ("deck.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
     )
     assert r_pptx.status_code == 200
-    pptx_id = r_pptx.json()["job_file_id"]
+    pptx_id, pptx_sec = r_pptx.json()["job_file_id"], r_pptx.json()["upload_secret"]
 
-    for doc_id in (txt_id, docx_id, pptx_id):
+    for doc_id, doc_sec in ((txt_id, txt_sec), (docx_id, docx_sec), (pptx_id, pptx_sec)):
         info = None
         for _ in range(30):
-            res = requests.get(f"{BASE}/s/test-shop/files/{doc_id}")
+            res = requests.get(f"{BASE}/s/test-shop/files/{doc_id}", params={"secret": doc_sec})
             assert res.status_code == 200
             info = res.json()
             if info["upload_status"] == "ready":
@@ -963,3 +965,63 @@ def test_s1_reject_demo_payment_verify(monkeypatch):
     assert 400 <= res2.status_code < 500
     with _Session() as db:
         assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+
+
+def test_s2_file_ownership_and_secret():
+    """S2: Files use UUID + upload_secret; unauthenticated status reads fail and attached files cannot be stolen."""
+    import io, pypdf
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("secret_aadhaar.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    up_data = up.json()
+    jf_id = up_data["job_file_id"]
+    secret = up_data.get("upload_secret")
+    assert isinstance(jf_id, str) and len(jf_id) >= 16, "job_file_id must be unguessable UUID"
+    assert secret and len(secret) >= 16
+
+    # Without secret -> 401/403/404
+    r_anon = requests.get(f"{BASE}/s/test-shop/files/{jf_id}")
+    assert r_anon.status_code in (401, 403, 404)
+
+    # With valid secret -> succeeds and reveals status
+    for _ in range(25):
+        r_ok = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": secret})
+        assert r_ok.status_code == 200
+        if r_ok.json()["upload_status"] == "ready":
+            break
+        time.sleep(0.2)
+    assert r_ok.json()["upload_status"] == "ready"
+
+    # Victim creates order using secret
+    v_order = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Victim Owner",
+            "customer_phone": "9000000002",
+            "files": [{"job_file_id": jf_id, "upload_secret": secret}],
+        },
+    )
+    assert v_order.status_code == 200
+    v_job_id = v_order.json()["job_id"]
+
+    # Attacker tries to steal the already-attached file -> 4xx, victim keeps file
+    a_order = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Attacker",
+            "customer_phone": "9000000003",
+            "files": [{"job_file_id": jf_id, "upload_secret": secret}],
+        },
+    )
+    assert 400 <= a_order.status_code < 500
+
+    from app.models import JobFile
+    with _Session() as db:
+        assert db.query(JobFile).filter(JobFile.job_id == v_job_id).count() == 1

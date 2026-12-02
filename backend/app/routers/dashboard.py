@@ -914,7 +914,7 @@ async def trigger_reprint(
 @router.get("/jobs/{job_id}/files/{file_id}/pdf")
 async def dashboard_download_pdf(
     job_id: int,
-    file_id: int,
+    file_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -922,7 +922,10 @@ async def dashboard_download_pdf(
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    q = db.query(JobFile).filter(JobFile.job_id == job.id)
+    jf = q.filter(JobFile.public_id == file_id).first()
+    if not jf and file_id.isdigit():
+        jf = q.filter(JobFile.id == int(file_id)).first()
     if not jf or not jf.pdf_path:
         raise HTTPException(status_code=404, detail="PDF not available")
     abs_pdf = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.pdf_path)

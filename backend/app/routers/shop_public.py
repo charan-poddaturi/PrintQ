@@ -1,12 +1,14 @@
+import hmac
 import secrets
 import json
 import math
 import os
 import pathlib
 import urllib.parse
+import uuid
 from datetime import datetime, date
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Header, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
@@ -160,8 +162,12 @@ def _finalize_uploaded_file(
     stored_path: str,
     background_tasks: BackgroundTasks,
 ) -> dict:
+    pub_id = uuid.uuid4().hex
+    up_secret = secrets.token_urlsafe(24)
     job_file = JobFile(
         job_id=job.id,
+        public_id=pub_id,
+        upload_secret=up_secret,
         original_filename=filename,
         stored_path=stored_path,
         upload_status="pending",
@@ -172,10 +178,34 @@ def _finalize_uploaded_file(
     if settings.CONVERSION_MODE != "worker":
         background_tasks.add_task(process_job_file, job_file.id)
     return {
-        "job_file_id": job_file.id,
+        "job_file_id": job_file.public_id,
+        "upload_secret": job_file.upload_secret,
         "original_filename": filename,
         "upload_status": "processing",
     }
+
+
+def _resolve_uploaded_file(
+    db: Session,
+    shop_id: int,
+    file_ref: int | str,
+    upload_secret: str | None,
+) -> JobFile:
+    """Resolve an uploaded file by unguessable public_id and verify per-upload secret."""
+    ref_str = str(file_ref or "").strip()
+    if not ref_str:
+        raise HTTPException(status_code=404, detail="Uploaded file not found")
+    jf = (
+        db.query(JobFile)
+        .join(Job, JobFile.job_id == Job.id)
+        .filter(JobFile.public_id == ref_str, Job.shop_id == shop_id)
+        .first()
+    )
+    if not jf:
+        raise HTTPException(status_code=404, detail="Uploaded file not found")
+    if not upload_secret or not jf.upload_secret or not hmac.compare_digest(jf.upload_secret, str(upload_secret)):
+        raise HTTPException(status_code=403, detail="Invalid or missing upload secret")
+    return jf
 
 
 @router.post("/upload-file")
@@ -377,25 +407,21 @@ async def chunk_upload_complete(
 @router.get("/files/{job_file_id}")
 async def get_uploaded_file_status(
     shop_slug: str,
-    job_file_id: int,
+    job_file_id: str,
+    secret: str | None = Query(default=None),
+    x_upload_secret: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
     shop = get_shop_or_404(shop_slug, db)
-    jf = (
-        db.query(JobFile)
-        .join(Job, JobFile.job_id == Job.id)
-        .filter(JobFile.id == job_file_id, Job.shop_id == shop.id)
-        .first()
-    )
-    if not jf:
-        raise HTTPException(status_code=404, detail="Uploaded file not found")
+    jf = _resolve_uploaded_file(db, shop.id, job_file_id, secret or x_upload_secret)
 
     thumb_url = None
     if jf.thumbnail_path:
         sig, exp = sign_file_token(jf.id)
-        thumb_url = f"/s/{shop_slug}/files/{jf.id}/thumbnail?sig={sig}&exp={exp}"
+        ref = jf.public_id or str(jf.id)
+        thumb_url = f"/s/{shop_slug}/files/{ref}/thumbnail?sig={sig}&exp={exp}"
     return {
-        "job_file_id": jf.id,
+        "job_file_id": jf.public_id or jf.id,
         "original_filename": jf.original_filename,
         "upload_status": jf.upload_status,
         "page_count": jf.page_count,
@@ -407,21 +433,19 @@ async def get_uploaded_file_status(
 @router.get("/files/{job_file_id}/thumbnail")
 async def get_signed_thumbnail(
     shop_slug: str,
-    job_file_id: int,
+    job_file_id: str,
     sig: str,
     exp: int,
     db: Session = Depends(get_db),
 ):
-    if not verify_file_token(job_file_id, sig, exp):
-        raise HTTPException(status_code=403, detail="Invalid or expired thumbnail signature")
     shop = get_shop_or_404(shop_slug, db)
-    jf = (
-        db.query(JobFile)
-        .join(Job, JobFile.job_id == Job.id)
-        .filter(JobFile.id == job_file_id, Job.shop_id == shop.id)
-        .first()
-    )
-    if not jf or not jf.thumbnail_path:
+    q = db.query(JobFile).join(Job, JobFile.job_id == Job.id).filter(Job.shop_id == shop.id)
+    jf = q.filter(JobFile.public_id == job_file_id).first()
+    if not jf and job_file_id.isdigit():
+        jf = q.filter(JobFile.id == int(job_file_id)).first()
+    if not jf or not verify_file_token(jf.id, sig, exp):
+        raise HTTPException(status_code=403, detail="Invalid or expired thumbnail signature")
+    if not jf.thumbnail_path:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
     abs_thumb = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.thumbnail_path)
     if not os.path.exists(abs_thumb):
@@ -470,15 +494,9 @@ async def price_preview(
         fname = f"file_{i + 1}"
         detected_pages = 0
         if f.job_file_id:
-            jf_rec = (
-                db.query(JobFile)
-                .join(Job, JobFile.job_id == Job.id)
-                .filter(JobFile.id == f.job_file_id, Job.shop_id == shop.id)
-                .first()
-            )
-            if jf_rec:
-                fname = jf_rec.original_filename
-                detected_pages = jf_rec.page_count or 0
+            jf_rec = _resolve_uploaded_file(db, shop.id, f.job_file_id, f.upload_secret)
+            fname = jf_rec.original_filename
+            detected_pages = jf_rec.page_count or 0
 
         page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
         binding_price = 0.0
@@ -601,18 +619,14 @@ async def create_job(
         fname = f"file_{i + 1}"
         detected_pages = 0
         if f.job_file_id:
-            jf_rec = (
-                db.query(JobFile)
-                .join(Job, JobFile.job_id == Job.id)
-                .filter(JobFile.id == f.job_file_id, Job.shop_id == shop.id)
-                .first()
-            )
-            if jf_rec:
-                fname = jf_rec.original_filename
-                detected_pages = jf_rec.page_count or 0
-                old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first()
-                if old_job and old_job.customer_name == "__upload__":
-                    placeholder_job_ids.add(old_job.id)
+            jf_rec = _resolve_uploaded_file(db, shop.id, f.job_file_id, f.upload_secret)
+            old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first()
+            if jf_rec.attached_at is not None or (old_job and old_job.customer_name != "__upload__"):
+                raise HTTPException(status_code=409, detail="Uploaded file already attached to an order")
+            fname = jf_rec.original_filename
+            detected_pages = jf_rec.page_count or 0
+            if old_job and old_job.customer_name == "__upload__":
+                placeholder_job_ids.add(old_job.id)
         resolved_jfs.append(jf_rec)
 
         page_count = detected_pages if detected_pages > 0 else (f.page_count if f.page_count > 0 else 1)
@@ -672,6 +686,7 @@ async def create_job(
         eff_page_count = files_data[idx]["page_count"]
         if jf_rec is not None:
             jf_rec.job_id = job.id
+            jf_rec.attached_at = datetime.utcnow()
             jf_rec.color_mode = f_opt.color_mode
             jf_rec.sides = f_opt.sides
             jf_rec.paper_size = f_opt.paper_size

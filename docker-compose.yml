@@ -5,7 +5,7 @@ services:
     environment:
       - POSTGRES_DB=printq
       - POSTGRES_USER=printq
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-printq_strong_password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -25,8 +25,8 @@ services:
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - BASE_URL=${BASE_URL:-}
       - APP_ENV=production
@@ -55,8 +55,8 @@ services:
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - APP_ENV=production
       - CONVERSION_MODE=worker

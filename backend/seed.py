@@ -38,8 +38,8 @@ def bootstrap_production_admin(db) -> bool:
 
 
 def seed():
-    app_env = (os.getenv("APP_ENV") or "development").strip().lower()
-    enable_seed = _env_truthy("ENABLE_SEED", default=(app_env != "production"))
+    # Never auto-seed demo accounts or default credentials unless explicitly opted in.
+    enable_seed = _env_truthy("ENABLE_SEED", default=False)
 
     Base.metadata.create_all(engine)
     db = SessionLocal()

@@ -35,9 +35,29 @@ def _start_cleanup_scheduler():
     t.start()
 
 
+_WEAK_SECRET_VALUES = {
+    "",
+    "change-me-in-production",
+    "change-me-in-production-use-openssl-rand-hex-32",
+    "test-secret-key",
+}
+
+
+def validate_runtime_security():
+    """Fail fast in production if default credentials or weak secrets are configured."""
+    if (settings.APP_ENV or "").strip().lower() != "production":
+        return
+    sk = (settings.SECRET_KEY or "").strip()
+    if sk in _WEAK_SECRET_VALUES or len(sk) < 16:
+        raise RuntimeError("SECRET_KEY must be set to a strong random value (>= 16 chars) in production")
+    if "printq_strong_password" in (settings.DATABASE_URL or ""):
+        raise RuntimeError("Default POSTGRES password detected in DATABASE_URL in production")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting PrintQ API...")
+    validate_runtime_security()
     Base.metadata.create_all(bind=engine)
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info(f"Upload dir: {settings.UPLOAD_DIR}")

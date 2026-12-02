@@ -1095,3 +1095,52 @@ def test_s4_exact_10_digit_phone_check():
     )
     assert res_pay_ok.status_code == 200
     assert res_pay_ok.json()["payment_status"] == "verifying"
+
+
+def test_s5_production_config_guards(tmp_path, monkeypatch):
+    """S5: seed.py refuses demo seeding unless ENABLE_SEED=true; prod startup refuses default secrets; Docker/Render hardened."""
+    import pathlib, subprocess
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    backend_dir = repo_root / "backend"
+
+    # 1. Calling seed.py with NO APP_ENV and NO ENABLE_SEED must NOT create demo admin/staff users
+    clean_db = tmp_path / "unset_env.db"
+    env = {k: v for k, v in os.environ.items() if k not in ("APP_ENV", "ENABLE_SEED")}
+    env["DATABASE_URL"] = f"sqlite:///{clean_db}"
+    res = subprocess.run([sys.executable, "seed.py"], cwd=str(backend_dir), env=env, capture_output=True, text=True)
+    assert res.returncode == 0
+    e2 = create_engine(f"sqlite:///{clean_db}")
+    S2 = sessionmaker(bind=e2)
+    with S2() as db2:
+        assert db2.query(User).filter(User.email == "admin@printq.local").first() is None
+        assert db2.query(Shop).filter(Shop.slug == "test-shop").first() is None
+
+    # 2. Production startup guard refuses default SECRET_KEY or default printq_strong_password
+    from app.config import settings
+    from app.main import validate_runtime_security
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "SECRET_KEY", "change-me-in-production")
+    with pytest.raises(RuntimeError):
+        validate_runtime_security()
+
+    monkeypatch.setattr(settings, "SECRET_KEY", "a-strong-random-32-char-secret-key!!")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://printq:printq_strong_password@db:5432/printq")
+    with pytest.raises(RuntimeError):
+        validate_runtime_security()
+
+    # 3. render.yaml, docker-compose.yml, backend/Dockerfile have secure production defaults
+    render_txt = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    assert "ENABLE_SEED" in render_txt and 'value: "false"' in render_txt
+    assert "APP_ENV" in render_txt and "production" in render_txt
+    assert "python seed.py" not in render_txt
+
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "printq_strong_password" not in compose_txt
+    assert "change-me-in-production" not in compose_txt
+
+    dockerfile_txt = (backend_dir / "Dockerfile").read_text(encoding="utf-8")
+    assert "USER " in dockerfile_txt and "USER root" not in dockerfile_txt.splitlines()[-1]

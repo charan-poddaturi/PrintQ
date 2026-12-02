@@ -353,5 +353,18 @@ def impose_nup_pdf(
     return out_pdf_path
 
 
+def content_disposition_inline(filename: str) -> str:
+    """Build RFC 5987 Content-Disposition safe for non-ASCII HTTP headers."""
+    import urllib.parse
+
+    clean = pathlib.Path(filename or "document").name
+    dl_name = clean if clean.lower().endswith(".pdf") else f"{clean}.pdf"
+    ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in dl_name)
+    if not ascii_fallback.strip("_."):
+        ascii_fallback = "document.pdf"
+    encoded = urllib.parse.quote(dl_name, safe="")
+    return f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
 def get_file_url(stored_path: str, base_url: str) -> str:
     return base_url.rstrip("/") + "/uploads/" + stored_path.lstrip("/")

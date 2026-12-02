@@ -1474,3 +1474,51 @@ def test_r5_docker_render_include_frontend():
     assert "build: ./backend" not in compose_txt
     assert "dockerfile: backend/Dockerfile" in compose_txt
     assert "frontend/" in dockerfile_txt
+
+
+def test_r6_non_ascii_filename_downloads():
+    """R6: Uploading and downloading files with non-ASCII / smart-quote filenames must not throw 500 UnicodeEncodeError."""
+    import io, pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    agent_h = {"X-Api-Key": TEST_API_KEY}
+
+    for fname in ("నోట్స్.pdf", "Ravi’s notes.pdf"):
+        up = requests.post(
+            f"{BASE}/s/test-shop/upload-file",
+            files={"file": (fname, pdf_bytes, "application/pdf")},
+        )
+        assert up.status_code == 200, up.text
+        jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+        for _ in range(25):
+            st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+            if st["upload_status"] == "ready":
+                break
+            time.sleep(0.15)
+        assert st["upload_status"] == "ready"
+
+        job_res = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": "Unicode User",
+                "customer_phone": "9876543225",
+                "files": [{"job_file_id": jf_id, "upload_secret": sec}],
+            },
+        )
+        assert job_res.status_code == 200
+        jid = job_res.json()["job_id"]
+
+        r_agent = requests.get(f"{BASE}/api/jobs/{jid}/files/{jf_id}/pdf", headers=agent_h)
+        assert r_agent.status_code == 200, f"agent download failed for {fname!r}: {r_agent.status_code}"
+        assert r_agent.content.startswith(b"%PDF")
+
+        r_dash = requests.get(f"{BASE}/api/dashboard/jobs/{jid}/files/{jf_id}/pdf", headers=dash_h)
+        assert r_dash.status_code == 200, f"dashboard download failed for {fname!r}: {r_dash.status_code}"
+        assert r_dash.content.startswith(b"%PDF")

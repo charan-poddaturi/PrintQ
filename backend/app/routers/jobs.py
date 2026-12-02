@@ -4,7 +4,7 @@ import os
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -297,25 +297,19 @@ async def stream_pdf(
     if not os.path.exists(abs_pdf):
         raise HTTPException(status_code=404, detail="PDF file missing on disk")
 
+    from app import file_handler
+
     stream_path = abs_pdf
     pps = int(jf.pages_per_sheet or 1)
     if pps > 1:
-        from app import file_handler
         range_sig = hashlib.sha256(str(jf.page_range or "").encode()).hexdigest()[:8]
         nup_path = f"{abs_pdf}_nup{pps}_{range_sig}.pdf"
         if not os.path.exists(nup_path):
             file_handler.impose_nup_pdf(abs_pdf, pps, nup_path, page_range=jf.page_range)
         stream_path = nup_path
 
-    def iter_file():
-        with open(stream_path, "rb") as f:
-            while chunk := f.read(65536):
-                yield chunk
-
-    return StreamingResponse(
-        iter_file(),
+    return FileResponse(
+        stream_path,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'inline; filename="{jf.original_filename}.pdf"'
-        },
+        headers={"Content-Disposition": file_handler.content_disposition_inline(jf.original_filename)},
     )

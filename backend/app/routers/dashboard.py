@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
@@ -932,15 +932,11 @@ async def dashboard_download_pdf(
     if not os.path.exists(abs_pdf):
         raise HTTPException(status_code=404, detail="PDF file missing on disk")
 
-    def iter_file():
-        with open(abs_pdf, "rb") as f:
-            while chunk := f.read(65536):
-                yield chunk
-
-    return StreamingResponse(
-        iter_file(),
+    from app import file_handler
+    return FileResponse(
+        abs_pdf,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{jf.original_filename}.pdf"'},
+        headers={"Content-Disposition": file_handler.content_disposition_inline(jf.original_filename)},
     )
 
 

@@ -369,16 +369,26 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     assert spoof.status_code == 200
     assert spoof.json()["total_price"] == pytest.approx(1.5)
 
-    # 9. Dashboard commission summary + reprint + auto_print gating
-    comm = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
-    assert comm.status_code == 200
-    assert comm.json()["total_gross"] >= 30.0
-    assert comm.json()["net_payout"] == pytest.approx(comm.json()["total_gross"] - comm.json()["total_commission"], abs=0.02)
+    # 9. Reprint before collection keeps commission 0 until collected, then records collected commission
+    comm_before_collect = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
+    assert comm_before_collect.status_code == 200
+    assert all(e["job_id"] != c_data["job_id"] for e in comm_before_collect.json()["entries"])
 
     reprint = requests.post(f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/reprint", headers=dash_h)
     assert reprint.status_code == 200
     assert reprint.json()["print_attempt"] == 2
     assert reprint.json()["status"] == "queued"
+
+    collect_res = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/status",
+        headers=dash_h,
+        json={"status": "collected"},
+    )
+    assert collect_res.status_code == 200
+    comm = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
+    assert comm.status_code == 200
+    assert comm.json()["total_gross"] >= 30.0
+    assert comm.json()["net_payout"] == pytest.approx(comm.json()["total_gross"] - comm.json()["total_commission"], abs=0.02)
 
     # Toggle auto_print off -> agent_poll only returns manual_print_approved jobs
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=dash_h, json={"auto_print": False})
@@ -565,7 +575,12 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     assert r_gz.status_code == 200
     assert r_gz.headers.get("Content-Encoding") == "gzip"
 
-    # 9. Admin monthly commission settlement marks pending entries as settled
+    # 9. Admin monthly commission settlement marks pending collected entries as settled
+    assert requests.patch(
+        f"{BASE}/api/dashboard/jobs/{test_job['job_id']}/status",
+        headers=fresh_h,
+        json={"status": "collected"},
+    ).status_code == 200
     settle_res = requests.post(f"{BASE}/api/admin/shops/{new_shop_id}/settle-commission", headers=admin_h)
     assert settle_res.status_code == 200
     assert settle_res.json()["ok"] is True
@@ -1887,3 +1902,107 @@ def test_item4_proxy_ip_csrf_cookie_and_unattached_thumbnail(monkeypatch):
     assert st["upload_status"] == "ready" and st["thumbnail_url"]
     th = requests.get(f"{BASE}{st['thumbnail_url']}")
     assert th.status_code == 200 and th.content.startswith(b"\x89PNG")
+
+
+def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
+    """0c: Commission totals equal collected jobs only, ignore retries/replays, and lock settled periods."""
+    from app.models import Job, CommissionLedger, Settlement
+
+    admin_login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "admin@printq.local", "password": "admin123"},
+    )
+    assert admin_login.status_code == 200
+    admin_h = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    # Isolated shop at 10% commission so arithmetic is exact
+    created_shop = requests.post(
+        f"{BASE}/api/admin/shops",
+        headers=admin_h,
+        json={"name": "Comm Proof Shop", "owner_email": "comm-proof@printq.local", "commission_pct": 10.0},
+    )
+    assert created_shop.status_code == 200
+    sdata = created_shop.json()
+    sid, slug = sdata["id"], sdata["slug"]
+    api_key = sdata["api_key"]
+    shop_login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "comm-proof@printq.local", "password": sdata["temp_password"]},
+    )
+    assert shop_login.status_code == 200
+    shop_h = {"Authorization": f"Bearer {shop_login.json()['access_token']}"}
+
+    def _mk_job(pages: int, name: str):
+        r = requests.post(
+            f"{BASE}/s/{slug}/jobs",
+            json={
+                "customer_name": name,
+                "customer_phone": "9888877777",
+                "files": [{"page_count": pages, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            },
+        )
+        assert r.status_code == 200
+        return r.json()
+
+    j1 = _mk_job(10, "Collected One")   # ₹15.0 -> ₹1.50 commission
+    j2 = _mk_job(20, "Queued Two")      # ₹30.0 -> never collected
+    j3 = _mk_job(20, "Cancelled Three") # ₹30.0 -> cancelled
+
+    # Move j2 to ready and j3 to cancelled; neither should add commission
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j2['job_id']}/status", headers=shop_h, json={"status": "ready"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j3['job_id']}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 200
+
+    dash0 = requests.get(f"{BASE}/api/dashboard/commission", headers=shop_h).json()
+    assert dash0["total_gross"] == pytest.approx(0.0)
+    assert dash0["total_commission"] == pytest.approx(0.0)
+
+    # Transition j1 -> collected, then replay/retry across all endpoints 5 times
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/jobs/{j1['job_id']}/status", headers={"X-Api-Key": api_key}, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/payment", headers=shop_h, json={"payment_status": "paid", "payment_method": "upi"}).status_code == 200
+
+    dash1 = requests.get(f"{BASE}/api/dashboard/commission", headers=shop_h).json()
+    admin1 = [s for s in requests.get(f"{BASE}/api/admin/commission", headers=admin_h).json()["per_shop"] if s["shop_id"] == sid][0]
+    assert dash1["total_gross"] == pytest.approx(15.0)
+    assert dash1["total_commission"] == pytest.approx(1.5)
+    assert dash1["total_commission_pending"] == pytest.approx(1.5)
+    assert admin1["gmv"] == pytest.approx(15.0)
+    assert admin1["commission"] == pytest.approx(1.5)
+    assert admin1["pending"] == pytest.approx(1.5)
+
+    with _Session() as db:
+        rows = db.query(CommissionLedger).filter(CommissionLedger.shop_id == sid).all()
+        assert len(rows) == 1
+        collected_sum = sum(
+            j.commission_amount or 0.0
+            for j in db.query(Job).filter(Job.shop_id == sid, Job.status == "collected").all()
+        )
+        assert dash1["total_commission"] == pytest.approx(round(collected_sum, 2))
+
+    # Settle period once, then retry settle-commission (idempotent)
+    settle1 = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h)
+    assert settle1.status_code == 200
+    assert settle1.json()["settled_amount"] == pytest.approx(1.5)
+    assert settle1.json()["entries_settled"] == 1
+
+    settle2 = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h)
+    assert settle2.status_code == 200
+    assert settle2.json()["settled_amount"] == pytest.approx(0.0)
+    assert settle2.json()["entries_settled"] == 0
+
+    # After settlement: change shop commission %, replay collected, try to cancel/reprint settled job
+    assert requests.patch(f"{BASE}/api/admin/shops/{sid}", headers=admin_h, json={"commission_pct": 25.0}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 409
+    assert requests.post(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/reprint", headers=shop_h).status_code == 409
+
+    with _Session() as db:
+        settlements = db.query(Settlement).filter(Settlement.shop_id == sid).all()
+        assert len(settlements) == 1
+        assert settlements[0].total_commission == pytest.approx(1.5)
+        ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == j1["job_id"]).first()
+        assert ledger.status == "settled"
+        assert ledger.commission_amount == pytest.approx(1.5)
+        assert ledger.commission_pct == pytest.approx(10.0)

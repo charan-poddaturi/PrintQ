@@ -200,6 +200,9 @@ async def update_job_status(
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
 
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
+
     old_status = job.status
     job.status = new_status
     job.updated_at = datetime.utcnow()

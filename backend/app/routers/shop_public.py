@@ -805,17 +805,7 @@ async def create_job(
             )
             db.add(jf)
 
-    # Create CommissionLedger entry
-    ledger = CommissionLedger(
-        shop_id=shop.id,
-        job_id=job.id,
-        gross_amount=total_price,
-        commission_pct=shop.commission_pct,
-        commission_amount=commission_amount,
-        payment_method=body.payment_method,
-        status="pending",
-    )
-    db.add(ledger)
+    # CommissionLedger is created idempotently when the job transitions to 'collected'.
 
     # Create AuditLog entry
     client_ip = request.client.host if request.client else None

@@ -205,6 +205,8 @@ async def update_job_status(
         )
 
     old_status = job.status
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
     job.status = new_status
     job.updated_at = datetime.utcnow()
 
@@ -311,6 +313,11 @@ async def update_job_payment(
     if "upi_utr" in body and body["upi_utr"]:
         job.upi_utr = str(body["upi_utr"]).strip()[:32]
     job.updated_at = datetime.utcnow()
+
+    from app.models import CommissionLedger
+    ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == job.id).first()
+    if ledger is not None and ledger.status != "settled":
+        ledger.payment_method = job.payment_method
 
     audit = AuditLog(
         shop_id=job.shop_id,
@@ -840,9 +847,9 @@ async def commission_summary(
     shop = _require_shop(current_user, db)
     entries = (
         db.query(CommissionLedger)
-        .filter(CommissionLedger.shop_id == shop.id)
-        .order_by(CommissionLedger.created_at.desc())
-        .limit(100)
+        .join(Job, CommissionLedger.job_id == Job.id)
+        .filter(CommissionLedger.shop_id == shop.id, Job.status == "collected")
+        .order_by(CommissionLedger.created_at.desc(), CommissionLedger.id.desc())
         .all()
     )
     total_gross = round(sum(e.gross_amount for e in entries), 2)
@@ -867,7 +874,7 @@ async def commission_summary(
                 "status": e.status,
                 "created_at": e.created_at.isoformat(),
             }
-            for e in entries
+            for e in entries[:100]
         ],
     }
 
@@ -907,6 +914,8 @@ async def trigger_reprint(
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, "queued", db)
     job.print_attempt = (job.print_attempt or 1) + 1
     job.manual_print_approved = True
     job.status = "queued"
@@ -975,6 +984,8 @@ async def dashboard_update_job_status(
     new_status = body.get("status")
     if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
     job.status = new_status
     job.updated_at = datetime.utcnow()
     db.commit()

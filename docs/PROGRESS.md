@@ -5,9 +5,10 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 ## Done
 - **0a** Base check verified on `hardening` (`ddd1f1f`) -> `slow-network`: 73/73 pytest (`backend/tests/` + `agent/test_agent.py`) passing with OOXML/Pillow fallback (LibreOffice not installed on Windows host); `printq-repros/run_all.py` all 8 sections exited `0`.
 - **0b** Removed Razorpay routes (`/api/payments/create-order`, `/api/payments/verify`, `/api/payments/webhook` now 404), config keys, and `"razorpay"` payment method while keeping `razorpay_*` DB columns unused; kept & hardened `/api/upi-webhook/{shop_slug}` (actively surfaced in shopkeeper Settings) with `amount <= 0` guard alongside debit/credit/UTR deduplication. Verified 73/73 pytest passing.
+- **0c** Enforced collected-only commission accounting (`backend/app/commission.py`, `uq_commission_ledger_job_id` migration `c1d2e3f4a5b6`): pending ledger rows are created idempotently only on `"collected"`, uncollected/cancelled jobs contribute `0.0`, status/payment/settle retries never duplicate or change totals, and settled jobs/periods are immutable (`409` on cancel/reprint). Verified `alembic check` + 74/74 pytest passing (`test_0c_commission_exact_collected_idempotent_and_settled_immutable`).
 
 ## In Progress
-- **0c** Ensure commission ledger & totals strictly equal collected jobs, remain idempotent across retries/replays, and lock settled periods immutably.
+- **Step 1** Build `tools/netsim/` harness (`customer` & `shop` profiles), run baseline measurements, and write `docs/SLOW_NETWORK_DESIGN.md` (no feature code yet).
 
 ## Next
 - **Step 1** Build `tools/netsim/` harness (`customer` & `shop` profiles), measure baseline vs Postgres/Caddy/Docker stack (or report env gaps honestly), write `docs/SLOW_NETWORK_DESIGN.md`.

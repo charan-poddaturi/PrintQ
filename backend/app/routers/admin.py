@@ -293,21 +293,21 @@ async def get_commission(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    all_jobs = db.query(Job).all()
-    total_gmv = round(sum(j.total_price for j in all_jobs), 2)
-    total_commission = round(sum(j.commission_amount for j in all_jobs), 2)
+    collected_jobs = db.query(Job).filter(Job.status == "collected").all()
+    total_gmv = round(sum(j.total_price for j in collected_jobs), 2)
 
     shops = db.query(Shop).all()
     per_shop = []
+    total_commission = 0.0
     for shop in shops:
-        shop_jobs = [j for j in all_jobs if j.shop_id == shop.id]
+        shop_jobs = [j for j in collected_jobs if j.shop_id == shop.id]
         gmv = round(sum(j.total_price for j in shop_jobs), 2)
-        commission = round(sum(j.commission_amount for j in shop_jobs), 2)
 
-        # Pending vs settled from CommissionLedger
+        # Ledger entries anchored to collected jobs only (settled rows stay immutable)
         ledger_entries = (
             db.query(CommissionLedger)
-            .filter(CommissionLedger.shop_id == shop.id)
+            .join(Job, CommissionLedger.job_id == Job.id)
+            .filter(CommissionLedger.shop_id == shop.id, Job.status == "collected")
             .all()
         )
         pending = round(
@@ -316,6 +316,10 @@ async def get_commission(
         settled = round(
             sum(e.commission_amount for e in ledger_entries if e.status == "settled"), 2
         )
+        commission = round(pending + settled, 2) if ledger_entries else round(
+            sum(j.commission_amount for j in shop_jobs), 2
+        )
+        total_commission += commission
 
         per_shop.append({
             "shop_id": shop.id,
@@ -328,7 +332,7 @@ async def get_commission(
 
     return {
         "total_gmv": total_gmv,
-        "total_commission": total_commission,
+        "total_commission": round(total_commission, 2),
         "per_shop": per_shop,
     }
 
@@ -339,14 +343,19 @@ async def settle_shop_commission(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Mark all pending monthly commission entries for a shop as settled."""
+    """Mark all pending collected-job commission entries for a shop as settled."""
     shop = db.query(Shop).filter(Shop.id == shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
     pending_entries = (
         db.query(CommissionLedger)
-        .filter(CommissionLedger.shop_id == shop_id, CommissionLedger.status == "pending")
+        .join(Job, CommissionLedger.job_id == Job.id)
+        .filter(
+            CommissionLedger.shop_id == shop_id,
+            CommissionLedger.status == "pending",
+            Job.status == "collected",
+        )
         .all()
     )
     if not pending_entries:

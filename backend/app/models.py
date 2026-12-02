@@ -190,6 +190,7 @@ class CommissionLedger(Base):
     __tablename__ = "commission_ledger"
     __table_args__ = (
         Index("ix_commission_shop_status", "shop_id", "status"),
+        UniqueConstraint("job_id", name="uq_commission_ledger_job_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)

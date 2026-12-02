@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import secrets
 import json
@@ -846,7 +847,7 @@ async def create_job(
 # ---------------------------------------------------------------------------
 
 @router.get("/jobs/{token}/status", response_model=JobStatusOut)
-async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
+async def job_status(shop_slug: str, token: str, request: Request, db: Session = Depends(get_db)):
     shop = get_shop_or_404(shop_slug, db)
     job = (
         db.query(Job)
@@ -860,7 +861,7 @@ async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
     queue_position = _count_queue_ahead(db, shop.id, job)
     estimated_minutes = queue_position * 5
 
-    return JobStatusOut(
+    out = JobStatusOut(
         token=job.token,
         status=job.status,
         priority=job.priority or 0,
@@ -871,6 +872,11 @@ async def job_status(shop_slug: str, token: str, db: Session = Depends(get_db)):
         estimated_minutes=estimated_minutes,
         created_at=job.created_at,
     )
+    etag_src = f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}:{queue_position}"
+    etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return JSONResponse(content=out.model_dump(mode="json"), headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 @router.get("/jobs/{token}/upi-qr.svg")

@@ -735,7 +735,10 @@
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
 
     fetchQueue();
-    queueTimer = setInterval(fetchQueue, 3000);
+    queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && jwt) fetchQueue();
+    });
 
     // Tab switching
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -805,11 +808,16 @@
   /* ══════════════════════════════════
      QUEUE
   ═══════════════════════════════════ */
+  let _queueEtag = '';
   async function fetchQueue() {
     try {
-      const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
+      const hdrs = authHeaders();
+      if (_queueEtag) hdrs['If-None-Match'] = _queueEtag;
+      const res = await fetch('/api/dashboard/queue', { headers: hdrs });
+      if (res.status === 304) return;
       if (res.status === 401) { handleUnauth(); return; }
       if (!res.ok) throw new Error('Queue fetch failed');
+      _queueEtag = res.headers.get('ETag') || _queueEtag;
       const data = await res.json();
       const jobs = Array.isArray(data) ? data : (data.jobs || []);
 

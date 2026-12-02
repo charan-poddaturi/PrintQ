@@ -1321,7 +1321,7 @@ if (!window.SHOP_CONFIG) {
     if (statusPollInterval) clearInterval(statusPollInterval);
     if (!token || token === '——') return;
 
-    statusPollInterval = setInterval(() => pollStatus(token), 5000);
+    statusPollInterval = setInterval(() => { if (!document.hidden) pollStatus(token); }, 5000);
   }
 
   function payBadgeHtml(pStatus, pMethod) {
@@ -1417,10 +1417,14 @@ if (!window.SHOP_CONFIG) {
     el.innerHTML = prioBadge + escHtml(waitTxt);
   }
 
+  let _statusEtag = '';
   async function pollStatus(token) {
     try {
-      const res = await fetch(`/s/${C.shop_slug}/jobs/${token}/status`);
+      const hdrs = _statusEtag ? { 'If-None-Match': _statusEtag } : {};
+      const res = await fetch(`/s/${C.shop_slug}/jobs/${token}/status`, { headers: hdrs });
+      if (res.status === 304) return;
       if (!res.ok) return;
+      _statusEtag = res.headers.get('ETag') || _statusEtag;
       const data = await res.json();
       const phone = document.getElementById('cust-phone').value.trim();
       renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.estimated_minutes ?? 0, data.priority || 0);
@@ -1511,6 +1515,7 @@ if (!window.SHOP_CONFIG) {
     if (statusPollInterval) clearInterval(statusPollInterval);
     uploadedFiles = [];
     currentJobToken = null;
+    _statusEtag = '';
     _lastPayBoxKey = '';
     document.getElementById('file-list').innerHTML = '';
     document.getElementById('upload-action').style.display = 'none';
@@ -1603,7 +1608,15 @@ if (!window.SHOP_CONFIG) {
     showSection('myorders-section');
     loadMyOrders();
     if (myOrdersPollInterval) clearInterval(myOrdersPollInterval);
-    myOrdersPollInterval = setInterval(loadMyOrders, 5000);
+    myOrdersPollInterval = setInterval(() => { if (!document.hidden) loadMyOrders(); }, 5000);
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      if (currentJobToken) pollStatus(currentJobToken);
+      const myOrdersSec = document.getElementById('myorders-section');
+      if (myOrdersSec && myOrdersSec.classList.contains('active')) loadMyOrders();
+    }
   });
 
   document.getElementById('btn-track-lookup').addEventListener('click', async () => {

@@ -1705,7 +1705,7 @@ def test_r11_docx_and_pptx_conversion():
         jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
         for _ in range(40):
             st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
-            if st["upload_status"] != "processing":
+            if st["upload_status"] in ("ready", "error"):
                 break
             time.sleep(0.25)
         assert st["upload_status"] == "ready", f"{fname} conversion failed: {st}"
@@ -1720,7 +1720,7 @@ def test_r11_docx_and_pptx_conversion():
     bid, bsec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
     for _ in range(25):
         st_b = requests.get(f"{BASE}/s/test-shop/files/{bid}", params={"secret": bsec}).json()
-        if st_b["upload_status"] != "processing":
+        if st_b["upload_status"] in ("ready", "error"):
             break
         time.sleep(0.15)
     assert st_b["upload_status"] == "error"
@@ -1769,3 +1769,41 @@ def test_p2_worker_idle_backoff():
         sleeps.append(s)
     assert sleeps[0] > 1.0 and sleeps[-1] == 5.0
     assert worker.next_idle_sleep(s, had_work=True) == 1.0
+
+
+def test_p3_etag_304_and_static_cache_and_visibility_backoff():
+    """P3: Public status & dashboard queue emit ETags returning 304 on unchanged polls; static admin.js sets Cache-Control; frontends pause polls when tab hidden."""
+    import pathlib
+
+    r_job = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "ETag User",
+            "customer_phone": "9876543229",
+            "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    tok = r_job.json()["token"]
+
+    st1 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status")
+    assert st1.status_code == 200
+    etag = st1.headers.get("ETag")
+    assert etag, "GET /jobs/{token}/status must return ETag header"
+    st2 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status", headers={"If-None-Match": etag})
+    assert st2.status_code == 304
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    q1 = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
+    assert q1.status_code == 200
+    q_etag = q1.headers.get("ETag")
+    assert q_etag, "GET /api/dashboard/queue must return ETag header"
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**h, "If-None-Match": q_etag})
+    assert q2.status_code == 304
+
+    js = requests.get(f"{BASE}/static/admin.js")
+    assert js.status_code == 200 and "max-age=" in js.headers.get("Cache-Control", "")
+
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    assert "visibilitychange" in (front / "index.html").read_text(encoding="utf-8")
+    assert "visibilitychange" in (front / "dashboard.html").read_text(encoding="utf-8")

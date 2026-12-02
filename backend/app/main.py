@@ -131,7 +131,11 @@ async def admin_page():
 @app.get("/static/admin.js", include_in_schema=False)
 async def admin_js():
     p = FRONTEND_DIR / "admin.js"
-    return FileResponse(str(p), media_type="application/javascript") if p.exists() else RedirectResponse("/docs")
+    return FileResponse(
+        str(p),
+        media_type="application/javascript",
+        headers={"Cache-Control": "public, max-age=300"},
+    ) if p.exists() else RedirectResponse("/docs")
 
 
 @app.get("/health")

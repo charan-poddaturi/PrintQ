@@ -1,9 +1,10 @@
+import hashlib
 import json
 import os
 from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
@@ -85,6 +86,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
 
 @router.get("/queue")
 async def get_queue(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -150,7 +152,16 @@ async def get_queue(
         if j.status == "printing" and (j.updated_at or j.created_at) and (j.updated_at or j.created_at) < stalled_cutoff
     ]
 
-    return {
+    job_sig = "|".join(
+        f"{j.id}:{j.status}:{j.priority or 0}:{j.payment_status}:{j.payment_method}:{j.updated_at.isoformat() if j.updated_at else ''}"
+        for j in jobs
+    )
+    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{job_sig}"
+    etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+
+    payload = {
         "agent_online": agent_online,
         "agent_paused": agent_paused,
         "paused_reason": paused_reason,
@@ -161,6 +172,7 @@ async def get_queue(
         "shop_slug": shop.slug,
         "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
     }
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 # ---------------------------------------------------------------------------

@@ -1025,3 +1025,23 @@ def test_s2_file_ownership_and_secret():
     from app.models import JobFile
     with _Session() as db:
         assert db.query(JobFile).filter(JobFile.job_id == v_job_id).count() == 1
+
+
+def test_s3_admin_xss_escaping_and_csp():
+    """S3: Admin UI escapes all interpolated shop names, removes interpolated onclick/onkeydown handlers, and sets CSP."""
+    import pathlib
+    r = requests.get(f"{BASE}/admin")
+    assert r.status_code == 200
+    csp = r.headers.get("Content-Security-Policy", "")
+    assert "object-src 'none'" in csp and "script-src 'self'" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
+
+    front_dir = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    admin_src = (front_dir / "admin.html").read_text(encoding="utf-8")
+    js_path = front_dir / "admin.js"
+    combined = admin_src + ("\n" + js_path.read_text(encoding="utf-8") if js_path.exists() else "")
+
+    assert "function esc(" in combined
+    assert "<b>${s.name}</b>" not in combined
+    assert "<b>${s.shop_name}</b>" not in combined
+    assert "saveShopTerms(${s.id},'" not in combined
+    assert "settleCommission(${s.shop_id}" not in combined

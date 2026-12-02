@@ -55,6 +55,26 @@ app = FastAPI(
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=500)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.url.path == "/admin":
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        )
+    elif not request.url.path.startswith("/docs") and not request.url.path.startswith("/redoc"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        )
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -88,6 +108,12 @@ async def dashboard_page():
 async def admin_page():
     p = FRONTEND_DIR / "admin.html"
     return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+
+
+@app.get("/static/admin.js", include_in_schema=False)
+async def admin_js():
+    p = FRONTEND_DIR / "admin.js"
+    return FileResponse(str(p), media_type="application/javascript") if p.exists() else RedirectResponse("/docs")
 
 
 @app.get("/health")

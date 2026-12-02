@@ -1735,3 +1735,24 @@ def test_r12_ci_workflow_exists():
     txt = wf.read_text(encoding="utf-8")
     assert "libreoffice" in txt and "poppler-utils" in txt
     assert "alembic check" in txt and "pytest" in txt
+
+
+def test_p1_hot_query_indexes_used():
+    """P1: Worker pending claim, newest-first token lookup, and hourly cleanup use indexed lookups without full scans or temp sorts."""
+    from sqlalchemy import text
+
+    with _engine.connect() as conn:
+        plan_worker = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM job_files WHERE upload_status='pending' ORDER BY id ASC LIMIT 1"
+        )).fetchall())
+        assert "SCAN job_files" not in plan_worker and "INDEX" in plan_worker, plan_worker
+
+        plan_token = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE shop_id=1 AND token='A-001' ORDER BY created_at DESC, id DESC"
+        )).fetchall())
+        assert "USE TEMP B-TREE" not in plan_token and "INDEX" in plan_token, plan_token
+
+        plan_cleanup = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE created_at < '2020-01-01'"
+        )).fetchall())
+        assert "SCAN jobs" not in plan_cleanup and "INDEX" in plan_cleanup, plan_cleanup

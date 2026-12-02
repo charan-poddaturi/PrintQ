@@ -88,6 +88,7 @@ class Job(Base):
     __table_args__ = (
         Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
         Index("ix_jobs_shop_status_prio_created", "shop_id", "status", "priority", "created_at"),
+        Index("ix_jobs_shop_token_created", "shop_id", "token", "created_at", "id"),
         UniqueConstraint("shop_id", "token_date", "token", name="uq_jobs_shop_token_date"),
     )
 
@@ -110,7 +111,7 @@ class Job(Base):
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -139,7 +140,7 @@ class JobFile(Base):
     cover = Column(Boolean, default=False)
     notes = Column(String, nullable=True)
     price = Column(Float, default=0.0)
-    upload_status = Column(String, default="pending")
+    upload_status = Column(String, default="pending", index=True)
     processing_attempts = Column(Integer, default=0)
     processing_started_at = Column(DateTime, nullable=True)
     error_message = Column(String, nullable=True)
@@ -187,6 +188,9 @@ class AuditLog(Base):
 
 class CommissionLedger(Base):
     __tablename__ = "commission_ledger"
+    __table_args__ = (
+        Index("ix_commission_shop_status", "shop_id", "status"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)

@@ -19,8 +19,8 @@ from app.auth import verify_password, create_access_token, get_current_user
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
-    check_idempotent,
-    record_idempotent,
+    claim_idempotent,
+    finish_idempotent,
 )
 from app.schemas import LoginRequest, TokenResponse
 
@@ -193,7 +193,7 @@ VALID_STATUSES = {
 
 
 @router.patch("/jobs/{job_id}/status")
-async def update_job_status(
+def update_job_status(
     job_id: int,
     body: dict,
     request: Request,
@@ -203,14 +203,17 @@ async def update_job_status(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, **body})
-    if cached := check_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     new_status = body.get("status")
     if not new_status or new_status not in VALID_STATUSES:
+        db.rollback()
         raise HTTPException(
             status_code=422,
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
@@ -230,10 +233,10 @@ async def update_job_status(
         detail=json.dumps({"from": old_status, "to": new_status}),
     )
     db.add(audit)
-    db.commit()
-    db.refresh(job)
+    db.flush()
     out = _job_summary(job, db)
-    record_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 
@@ -245,7 +248,7 @@ PRIORITY_ALIASES = {"normal": 0, "medium": 1, "urgent": 2, "top": 2}
 
 
 @router.patch("/jobs/{job_id}/priority")
-async def update_job_priority(
+def update_job_priority(
     job_id: int,
     body: dict,
     request: Request,
@@ -256,10 +259,12 @@ async def update_job_priority(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, **body})
-    if cached := check_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     raw_prio = body.get("priority")
@@ -272,6 +277,7 @@ async def update_job_priority(
             new_prio = -1
 
     if new_prio not in (0, 1, 2):
+        db.rollback()
         raise HTTPException(status_code=422, detail="Priority must be 0 (Normal), 1 (Medium), or 2 (Urgent)")
 
     old_prio = job.priority or 0
@@ -286,10 +292,10 @@ async def update_job_priority(
         detail=json.dumps({"from": old_prio, "to": new_prio}),
     )
     db.add(audit)
-    db.commit()
-    db.refresh(job)
+    db.flush()
     out = _job_summary(job, db)
-    record_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 
@@ -302,7 +308,7 @@ VALID_PAYMENT_METHODS = {"counter", "cash", "upi"}
 
 
 @router.patch("/jobs/{job_id}/payment")
-async def update_job_payment(
+def update_job_payment(
     job_id: int,
     body: dict,
     request: Request,
@@ -313,14 +319,17 @@ async def update_job_payment(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, **body})
-    if cached := check_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     new_status = str(body.get("payment_status") or "").strip().lower()
     if new_status not in VALID_PAYMENT_STATUSES:
+        db.rollback()
         raise HTTPException(
             status_code=422,
             detail=f"Invalid payment_status. Must be one of: {sorted(VALID_PAYMENT_STATUSES)}",
@@ -331,6 +340,7 @@ async def update_job_payment(
     if "payment_method" in body and body["payment_method"]:
         method = str(body["payment_method"]).strip().lower()
         if method not in VALID_PAYMENT_METHODS:
+            db.rollback()
             raise HTTPException(status_code=422, detail="Invalid payment_method")
         job.payment_method = method
     elif new_status == "unpaid":
@@ -358,10 +368,10 @@ async def update_job_payment(
         }),
     )
     db.add(audit)
-    db.commit()
-    db.refresh(job)
+    db.flush()
     out = _job_summary(job, db)
-    record_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 
@@ -916,7 +926,7 @@ async def commission_summary(
 # ---------------------------------------------------------------------------
 
 @router.post("/jobs/{job_id}/print")
-async def trigger_manual_print(
+def trigger_manual_print(
     job_id: int,
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -925,10 +935,12 @@ async def trigger_manual_print(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, "action": "print"})
-    if cached := check_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
     job.manual_print_approved = True
     job.status = "queued"
@@ -937,14 +949,14 @@ async def trigger_manual_print(
         shop_id=shop.id, user_id=current_user.id, job_id=job.id,
         action="manual_print", detail=json.dumps({"print_attempt": job.print_attempt or 1}),
     ))
-    db.commit()
     out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
-    record_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 
 @router.post("/jobs/{job_id}/reprint")
-async def trigger_reprint(
+def trigger_reprint(
     job_id: int,
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -953,10 +965,12 @@ async def trigger_reprint(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, "action": "reprint"})
-    if cached := check_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, "queued", db)
@@ -968,9 +982,9 @@ async def trigger_reprint(
         shop_id=shop.id, user_id=current_user.id, job_id=job.id,
         action="reprint", detail=json.dumps({"print_attempt": job.print_attempt}),
     ))
-    db.commit()
     out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
-    record_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 
@@ -1017,7 +1031,7 @@ DASHBOARD_VALID_STATUSES = {
 
 
 @router.patch("/queue/{job_id}/status")
-async def dashboard_update_job_status(
+def dashboard_update_job_status(
     job_id: int,
     body: dict,
     request: Request,
@@ -1027,21 +1041,24 @@ async def dashboard_update_job_status(
     shop = _require_shop(current_user, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"job_id": job_id, **body})
-    if cached := check_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
     new_status = body.get("status")
     if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
+        db.rollback()
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
     job.status = new_status
     job.updated_at = datetime.utcnow()
-    db.commit()
     out = {"id": job.id, "token": job.token, "status": job.status}
-    record_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash, 200, out)
+    finish_idempotent(claim, 200, out)
+    db.commit()
     return out
 
 

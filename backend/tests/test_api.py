@@ -2384,3 +2384,189 @@ def test_5b_kill_switches_and_backup_migration_roundtrip(monkeypatch):
     for doc in ("PILOT.md", "RUNBOOK.md", "PAIRING_CHECKLIST.md", "SLOW_NETWORK_DESIGN.md"):
         p = pathlib.Path(__file__).resolve().parent.parent.parent / "docs" / doc
         assert p.exists() and p.stat().st_size > 200, doc
+
+
+def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
+    """Item 1: 12 concurrent requests across --workers 2 must claim Idempotency-Key atomically and execute once."""
+    import hashlib
+    import io
+    import pathlib
+    import socket
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    import pypdf
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+    from app.models import AuditLog, Job, JobFile, PricingRule, Shop, User
+
+    backend_dir = pathlib.Path(__file__).resolve().parent.parent
+    pg_url = os.environ.get("TEST_POSTGRES_URL", "").strip()
+    db_url = pg_url if pg_url else f"sqlite:///{(tmp_path / 'race.db').as_posix()}"
+    up_dir = str(tmp_path / "uploads")
+
+    env = {
+        **os.environ,
+        "DATABASE_URL": db_url,
+        "UPLOAD_DIR": up_dir,
+        "SECRET_KEY": "race-test-secret-key-32bytes-min",
+    }
+    mig = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=str(backend_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert mig.returncode == 0, mig.stdout + mig.stderr
+
+    eng = create_engine(db_url, connect_args={"check_same_thread": False} if db_url.startswith("sqlite") else {})
+    Sess = sessionmaker(bind=eng)
+    db = Sess()
+    # Clean any leftovers if using shared Postgres test container
+    for tbl in ("idempotency_keys", "audit_log", "commission_ledger", "job_files", "jobs", "shop_token_counters", "pricing_rules", "users", "shops"):
+        if tbl == "shop_token_counters":
+            db.execute(text("DELETE FROM shop_token_counters"))
+        else:
+            db.execute(text(f"DELETE FROM {tbl}"))
+    db.commit()
+
+    shop = Shop(
+        name="Race Shop",
+        slug="race-shop",
+        owner_email="race@printq.local",
+        api_key=secrets.token_hex(32),
+        is_active=True,
+        commission_pct=5.0,
+    )
+    db.add(shop)
+    db.flush()
+    shop_id = shop.id
+    db.add(User(email="race@printq.local", hashed_password=hash_password("racepass"), role="shop_owner", shop_id=shop_id, is_active=True))
+    db.add(PricingRule(shop_id=shop_id, color_mode="bw", sides="single", paper_size="A4", price_per_page=1.5, is_active=True))
+    db.commit()
+    db.close()
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    srv_log_path = tmp_path / "uvicorn.log"
+    srv_log_f = open(srv_log_path, "wb")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--workers", "2"],
+        cwd=str(backend_dir),
+        env=env,
+        stdout=srv_log_f,
+        stderr=subprocess.STDOUT,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(80):
+            try:
+                if requests.get(f"{base_url}/health", timeout=1).status_code == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.15)
+        else:
+            raise AssertionError("Multi-worker uvicorn did not become healthy")
+
+        def _fire_12(fn):
+            barrier = threading.Barrier(12)
+            def _one(idx: int):
+                barrier.wait(timeout=10)
+                return fn(idx)
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                return list(pool.map(_one, range(12)))
+
+        # 1. 12 simultaneous POST /jobs with same Idempotency-Key -> exactly 1 order!
+        job_body = {
+            "customer_name": "Race User",
+            "customer_phone": "9876500001",
+            "payment_method": "counter",
+            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        }
+        job_hdrs = {"Idempotency-Key": "race-create-job-1"}
+        res_jobs = _fire_12(lambda _i: requests.post(f"{base_url}/s/race-shop/jobs", json=job_body, headers=job_hdrs, timeout=15))
+        assert all(r.status_code == 200 for r in res_jobs), [(r.status_code, r.text) for r in res_jobs]
+        job_ids = {r.json()["job_id"] for r in res_jobs}
+        tokens = {r.json()["token"] for r in res_jobs}
+        assert len(job_ids) == 1 and len(tokens) == 1, f"Expected 1 job_id/token, got ids={job_ids}, tokens={tokens}"
+        job_id = next(iter(job_ids))
+        token = next(iter(tokens))
+
+        # 2. 12 simultaneous POST /upload-chunk/init -> 1 upload_id
+        pdf_buf = io.BytesIO()
+        pw = pypdf.PdfWriter()
+        pw.add_blank_page(200, 200)
+        pw.write(pdf_buf)
+        pdf_bytes = pdf_buf.getvalue()
+        pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+        init_hdrs = {"Idempotency-Key": "race-chunk-init-1"}
+        res_init = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/upload-chunk/init",
+            json={"filename": "race.pdf", "total_size": len(pdf_bytes), "file_sha256": pdf_sha},
+            headers=init_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_init), [(r.status_code, r.text) for r in res_init]
+        upload_ids = {r.json()["upload_id"] for r in res_init}
+        assert len(upload_ids) == 1, f"Expected 1 upload_id, got {upload_ids}"
+        upload_id = next(iter(upload_ids))
+
+        # Upload chunk 0 once, then 12 simultaneous POST /complete -> 1 JobFile
+        r_put = requests.put(f"{base_url}/s/race-shop/upload-chunk/{upload_id}/0", data=pdf_bytes, timeout=10)
+        assert r_put.status_code == 200
+        done_hdrs = {"Idempotency-Key": "race-chunk-done-1"}
+        res_done = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/upload-chunk/{upload_id}/complete",
+            json={"total_chunks": 1, "file_sha256": pdf_sha},
+            headers=done_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_done), [(r.status_code, r.text) for r in res_done]
+        jf_ids = {r.json()["job_file_id"] for r in res_done}
+        assert len(jf_ids) == 1, f"Expected 1 job_file_id, got {jf_ids}"
+
+        # 3. 12 simultaneous pay-intent -> 1 AuditLog
+        pi_hdrs = {"Idempotency-Key": "race-pay-intent-1"}
+        res_pi = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/jobs/{token}/pay-intent",
+            json={"phone": "9876500001", "method": "upi", "utr": "123456789012"},
+            headers=pi_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_pi), [(r.status_code, r.text) for r in res_pi]
+
+        # 4. 12 simultaneous dashboard priority PATCH -> 1 AuditLog
+        staff_tok = requests.post(
+            f"{base_url}/api/dashboard/auth/login",
+            json={"email": "race@printq.local", "password": "racepass"},
+            timeout=10,
+        ).json()["access_token"]
+        dash_hdrs = {"Authorization": f"Bearer {staff_tok}", "Idempotency-Key": "race-dash-prio-1"}
+        res_prio = _fire_12(lambda _i: requests.patch(
+            f"{base_url}/api/dashboard/jobs/{job_id}/priority",
+            json={"priority": 2},
+            headers=dash_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_prio), [(r.status_code, r.text) for r in res_prio]
+
+        db2 = Sess()
+        try:
+            assert db2.query(Job).filter(Job.shop_id == shop_id).count() == 1
+            assert db2.query(JobFile).filter(JobFile.shop_id == shop_id, JobFile.original_filename == "race.pdf").count() == 1
+            assert db2.query(AuditLog).filter(AuditLog.job_id == job_id, AuditLog.action == "customer_pay_intent").count() == 1
+            assert db2.query(AuditLog).filter(AuditLog.job_id == job_id, AuditLog.action == "priority_change").count() == 1
+        finally:
+            db2.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        srv_log_f.close()
+        eng.dispose()

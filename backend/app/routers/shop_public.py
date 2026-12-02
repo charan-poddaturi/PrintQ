@@ -33,8 +33,8 @@ from app.ratelimit import enforce_rate_limit
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
-    check_idempotent,
-    record_idempotent,
+    claim_idempotent,
+    finish_idempotent,
 )
 from app import file_handler
 
@@ -166,14 +166,13 @@ def _validate_upload_ext_and_size(shop: Shop, filename: str, size_bytes: int | N
             )
 
 
-def _finalize_uploaded_file(
+def _insert_uploaded_file(
     db: Session,
     shop: Shop,
     filename: str,
     stored_path: str,
-    background_tasks: BackgroundTasks,
     pub_id: str | None = None,
-) -> dict:
+) -> tuple[dict, JobFile]:
     pub_id = pub_id or uuid.uuid4().hex
     up_secret = secrets.token_urlsafe(24)
     job_file = JobFile(
@@ -186,16 +185,29 @@ def _finalize_uploaded_file(
         upload_status="pending",
     )
     db.add(job_file)
-    db.commit()
-    db.refresh(job_file)
-    if settings.CONVERSION_MODE != "worker":
-        background_tasks.add_task(process_job_file, job_file.id)
+    db.flush()
     return {
         "job_file_id": job_file.public_id,
         "upload_secret": job_file.upload_secret,
         "original_filename": filename,
         "upload_status": "processing",
-    }
+    }, job_file
+
+
+def _finalize_uploaded_file(
+    db: Session,
+    shop: Shop,
+    filename: str,
+    stored_path: str,
+    background_tasks: BackgroundTasks,
+    pub_id: str | None = None,
+) -> dict:
+    out_data, job_file = _insert_uploaded_file(db, shop, filename, stored_path, pub_id=pub_id)
+    db.commit()
+    db.refresh(job_file)
+    if settings.CONVERSION_MODE != "worker":
+        background_tasks.add_task(process_job_file, job_file.id)
+    return out_data
 
 
 def _resolve_uploaded_file(
@@ -277,7 +289,7 @@ CHUNK_SIZE_BYTES = 2 * 1024 * 1024  # upper bound; adaptive client sends 256 KB 
 
 
 @router.post("/upload-chunk/init")
-async def chunk_upload_init(
+def chunk_upload_init(
     shop_slug: str,
     body: dict,
     request: Request,
@@ -293,8 +305,9 @@ async def chunk_upload_init(
 
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"shop": shop.id, "filename": filename, "total_size": total_size, "sha": body.get("file_sha256")})
-    if cached := check_idempotent(db, f"chunk_init:{shop.id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"chunk_init:{shop.id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
 
     preferred = int(body.get("chunk_size") or 262144)
     preferred = max(262144, min(preferred, 1024 * 1024))
@@ -313,7 +326,8 @@ async def chunk_upload_init(
         json.dump(meta, mf)
 
     resp_payload = {"upload_id": upload_id, "chunk_size": preferred}
-    record_idempotent(db, f"chunk_init:{shop.id}", idem_key, req_hash, 200, resp_payload)
+    finish_idempotent(claim, 200, resp_payload)
+    db.commit()
     return resp_payload
 
 
@@ -392,7 +406,7 @@ async def chunk_upload_part(
 
 
 @router.post("/upload-chunk/{upload_id}/complete")
-async def chunk_upload_complete(
+def chunk_upload_complete(
     shop_slug: str,
     upload_id: str,
     body: dict,
@@ -408,20 +422,24 @@ async def chunk_upload_complete(
 
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"upload_id": upload_id, "total_chunks": body.get("total_chunks")})
-    if cached := check_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
 
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
     meta_path = os.path.join(chunk_dir, "meta.json")
     if not os.path.exists(meta_path):
+        db.rollback()
         raise HTTPException(status_code=404, detail="Upload session not found")
     with open(meta_path, "r", encoding="utf-8") as mf:
         meta = json.load(mf)
     if meta.get("shop_id") != shop.id:
+        db.rollback()
         raise HTTPException(status_code=403, detail="Forbidden")
 
     total_chunks = int(body.get("total_chunks") or 0)
     if total_chunks <= 0:
+        db.rollback()
         raise HTTPException(status_code=400, detail="total_chunks must be positive")
     filename = meta["filename"]
     max_bytes = meta["max_bytes"]
@@ -432,6 +450,7 @@ async def chunk_upload_complete(
         if not os.path.exists(os.path.join(chunk_dir, f"part_{idx:06d}"))
     ]
     if missing_chunks:
+        db.rollback()
         return JSONResponse(
             status_code=400,
             content={
@@ -482,8 +501,12 @@ async def chunk_upload_complete(
             shutil.rmtree(chunk_dir, ignore_errors=True)
 
     stored_path = os.path.join(rel_dir, filename)
-    out_data = _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
-    record_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash, 200, out_data)
+    out_data, job_file = _insert_uploaded_file(db, shop, filename, stored_path, pub_id=pub_id)
+    finish_idempotent(claim, 200, out_data)
+    db.commit()
+    db.refresh(job_file)
+    if settings.CONVERSION_MODE != "worker":
+        background_tasks.add_task(process_job_file, job_file.id)
     return out_data
 
 
@@ -654,6 +677,9 @@ def _generate_token(shop_id: int, db: Session) -> str:
     is_sqlite = engine.dialect.name == "sqlite"
 
     def _next_seq() -> int:
+        if is_sqlite and db.info.get("_idemp_claimed"):
+            # Current session already holds SQLite's single writer lock via claim_idempotent.
+            return int(db.execute(stmt, {"sid": shop_id, "td": today_str}).scalar_one())
         for attempt in range(8):
             try:
                 if is_sqlite:
@@ -708,7 +734,7 @@ def _count_queue_ahead(db: Session, shop_id: int, job: Job) -> int:
 # ---------------------------------------------------------------------------
 
 @router.post("/jobs")
-async def create_job(
+def create_job(
     shop_slug: str,
     body: JobCreate,
     request: Request,
@@ -721,8 +747,9 @@ async def create_job(
 
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash(body.model_dump())
-    if cached := check_idempotent(db, f"create_job:{shop.id}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"create_job:{shop.id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
 
     max_files = min(shop.max_files_per_job or settings.MAX_FILES_PER_JOB, settings.MAX_FILES_PER_JOB)
     if len(body.files) > max_files:
@@ -898,10 +925,10 @@ async def create_job(
         ip=client_ip,
     )
     db.add(audit)
-    db.commit()
+    db.flush()
     db.refresh(job)
 
-    # Queue position
+    # Queue position computed inside the same atomic commit transaction
     queue_position = _count_queue_ahead(db, shop.id, job)
 
     resp_data = {
@@ -911,7 +938,8 @@ async def create_job(
         "status": status_val,
         "queue_position": queue_position,
     }
-    record_idempotent(db, f"create_job:{shop.id}", idem_key, req_hash, 200, resp_data)
+    finish_idempotent(claim, 200, resp_data)
+    db.commit()
     return resp_data
 
 
@@ -998,7 +1026,7 @@ def _norm_phone10(raw) -> str:
 
 
 @router.post("/jobs/{token}/pay-intent")
-async def customer_pay_intent(
+def customer_pay_intent(
     shop_slug: str,
     token: str,
     body: dict,
@@ -1014,8 +1042,9 @@ async def customer_pay_intent(
     shop = get_shop_or_404(shop_slug, db)
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"token": token.upper(), **body})
-    if cached := check_idempotent(db, f"pay_intent:{shop.id}:{token.upper()}", idem_key, req_hash):
-        return cached
+    claim = claim_idempotent(db, f"pay_intent:{shop.id}:{token.upper()}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.token == token.upper())
@@ -1023,18 +1052,24 @@ async def customer_pay_intent(
         .first()
     )
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     phone = _norm_phone10(body.get("phone"))
     job_phone = _norm_phone10(job.customer_phone)
     if not phone or not job_phone or not hmac.compare_digest(phone, job_phone):
+        db.rollback()
         raise HTTPException(status_code=403, detail="Phone does not match this order")
 
     if job.payment_status == "paid":
-        return {"ok": True, "payment_status": "paid", "payment_method": job.payment_method}
+        paid_out = {"ok": True, "payment_status": "paid", "payment_method": job.payment_method}
+        finish_idempotent(claim, 200, paid_out)
+        db.commit()
+        return paid_out
 
     method = str(body.get("method") or "").strip().lower()
     if method not in ("cash", "upi"):
+        db.rollback()
         raise HTTPException(status_code=422, detail="method must be 'cash' or 'upi'")
 
     utr = str(body.get("utr") or "").strip()[:32]
@@ -1054,8 +1089,6 @@ async def customer_pay_intent(
         action="customer_pay_intent",
         detail=json.dumps({"method": method, "utr": utr or None}),
     ))
-    db.commit()
-    db.refresh(job)
     resp_pi = {
         "ok": True,
         "token": job.token,
@@ -1063,7 +1096,8 @@ async def customer_pay_intent(
         "payment_method": job.payment_method,
         "upi_utr": job.upi_utr,
     }
-    record_idempotent(db, f"pay_intent:{shop.id}:{token.upper()}", idem_key, req_hash, 200, resp_pi)
+    finish_idempotent(claim, 200, resp_pi)
+    db.commit()
     return resp_pi
 
 

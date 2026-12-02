@@ -1590,3 +1590,19 @@ def test_r9_chunk_upload_preserves_session_on_missing_chunk():
     r_ok = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 3})
     assert r_ok.status_code == 200, f"Retry /complete failed after session wiped: {r_ok.text}"
     assert "job_file_id" in r_ok.json() and "upload_secret" in r_ok.json()
+
+
+def test_r10_frontend_never_fakes_done_on_poll_timeout():
+    """R10: frontend/index.html pollUploadedFile must not auto-complete unready files after 40 retries."""
+    import pathlib, re
+
+    front_html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"async function pollUploadedFile\b[\s\S]*?\n  \}", front_html)
+    assert m, "pollUploadedFile function missing"
+    poll_fn = m.group(0)
+    assert "attempts < 40" not in poll_fn, "40-attempt fallback still present"
+    # Outside the explicit 'ready' branch, pollUploadedFile must NEVER mark status='done'
+    after_ready = poll_fn.split("upload_status === 'error'")[-1]
+    assert "status = 'done'" not in after_ready and 'status="done"' not in after_ready
+    assert "f.pageCount || 1" not in after_ready
+    assert "uploadedFiles.every(f => f.status === 'done' && (f.pageCount || 0) > 0)" in front_html

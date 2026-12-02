@@ -812,7 +812,7 @@ if (!window.SHOP_CONFIG) {
 
   function checkProceedButton() {
     const btn = document.getElementById('btn-proceed');
-    const allDone = uploadedFiles.length > 0 && uploadedFiles.every(f => f.status === 'done');
+    const allDone = uploadedFiles.length > 0 && uploadedFiles.every(f => f.status === 'done' && (f.pageCount || 0) > 0);
     btn.disabled = !allDone;
   }
 
@@ -1024,11 +1024,12 @@ if (!window.SHOP_CONFIG) {
       }
     } catch(e) { /* retry */ }
 
-    if (attempts < 40) {
-      setTimeout(() => pollUploadedFile(idx, jobFileId, attempts + 1), 1000);
+    if (attempts < 300) {
+      const delayMs = attempts < 20 ? 1000 : 2500;
+      setTimeout(() => pollUploadedFile(idx, jobFileId, attempts + 1), delayMs);
     } else {
-      f.status = 'done';
-      f.pageCount = f.pageCount || 1;
+      f.status = 'error';
+      f.error  = 'File preparation timed out. Please remove and upload again.';
       renderFileList();
       checkProceedButton();
     }
@@ -1251,6 +1252,11 @@ if (!window.SHOP_CONFIG) {
     if (!name || !phoneOk) {
       document.getElementById('submit-error').innerHTML =
         '<div class="alert alert-error">⚠️ Please enter a valid name and 10-digit phone number.</div>';
+      return;
+    }
+    if (!uploadedFiles.length || !uploadedFiles.every(f => f.status === 'done' && (f.pageCount || 0) > 0)) {
+      document.getElementById('submit-error').innerHTML =
+        '<div class="alert alert-error">Please wait until all uploaded files finish preparing.</div>';
       return;
     }
     document.getElementById('submit-error').innerHTML = '';

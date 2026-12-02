@@ -52,6 +52,9 @@ services:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - PLATFORM_COMMISSION_PCT=${PLATFORM_COMMISSION_PCT:-5.0}
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
+      - ENABLE_CHUNKED_UPLOAD=${ENABLE_CHUNKED_UPLOAD:-true}
+      - ENABLE_OFFLINE_QUEUE=${ENABLE_OFFLINE_QUEUE:-true}
+      - ENABLE_AGENT_PREDOWNLOAD=${ENABLE_AGENT_PREDOWNLOAD:-true}
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
@@ -76,6 +79,9 @@ services:
       - APP_ENV=production
       - CONVERSION_MODE=worker
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
+      - ENABLE_CHUNKED_UPLOAD=${ENABLE_CHUNKED_UPLOAD:-true}
+      - ENABLE_OFFLINE_QUEUE=${ENABLE_OFFLINE_QUEUE:-true}
+      - ENABLE_AGENT_PREDOWNLOAD=${ENABLE_AGENT_PREDOWNLOAD:-true}
     command: python worker.py
 
   caddy:
@@ -86,6 +92,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
     environment:
       - SITE_ADDRESS=${SITE_ADDRESS:-:80}
     volumes:

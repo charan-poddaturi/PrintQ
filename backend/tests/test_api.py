@@ -2115,3 +2115,20 @@ def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
     assert paired.status_code == 200
     assert paired.json()["api_key"] == TEST_API_KEY
     assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCOD"}).status_code == 401
+
+
+def test_2b_caddy_http3_compression_timeouts():
+    """2b: Caddyfile enables HTTP/3, zstd/gzip, and long slow-upload timeouts; compose exposes 443/udp."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    caddy = (root / "Caddyfile").read_text(encoding="utf-8")
+    assert "protocols h1 h2 h3" in caddy
+    assert "encode zstd gzip" in caddy
+    assert "read_body 600s" in caddy
+    assert "read_timeout 300s" in caddy
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "443:443/udp" in compose
+    assert "ENABLE_CHUNKED_UPLOAD" in compose
+    assert "ENABLE_OFFLINE_QUEUE" in compose
+    assert "ENABLE_AGENT_PREDOWNLOAD" in compose

@@ -122,6 +122,11 @@ def run_tests():
     enqueue_sync(mem, "PATCH", "/api/jobs/999/status", {"status": "ready"})
     queued_sync_cnt = mem.execute("SELECT COUNT(*) FROM pending_sync").fetchone()[0]
     all_pass &= check("pending_sync outbox queues failed PATCH", queued_sync_cnt == 1, f"rows={queued_sync_cnt}")
+    try:
+        test_r7_sumatra_copies_cli_args()
+        all_pass &= check("Windows SumatraPDF copies arg placement", True)
+    except Exception as exc:
+        all_pass &= check("Windows SumatraPDF copies arg placement", False, str(exc))
 
     print()
     if all_pass:
@@ -129,6 +134,41 @@ def run_tests():
     else:
         print("Some checks FAILED — fix the issues above. ❌")
         sys.exit(1)
+
+
+def test_r7_sumatra_copies_cli_args():
+    """R7: copies > 1 on Windows must preserve '-print-settings' at cmd[3] and append ',{copies}x' at cmd[4]."""
+    from unittest.mock import patch, MagicMock
+    import agent as ag
+
+    recorded = []
+
+    def fake_run(cmd, **kwargs):
+        recorded.append(cmd)
+        m = MagicMock()
+        m.returncode = 0
+        m.stderr = ""
+        return m
+
+    with (
+        patch.object(ag, "IS_WINDOWS", True),
+        patch.object(ag, "pick_printer", return_value="Microsoft Print to PDF"),
+        patch.object(ag.shutil, "which", return_value="SumatraPDF.exe"),
+        patch.object(ag, "get_printer_health", return_value={"ok": True, "faults": []}),
+        patch.object(ag, "snapshot_spooler_job_ids", return_value=set()),
+        patch.object(ag, "wait_for_spooler_drain", return_value=(True, "ok")),
+        patch.object(ag.subprocess, "run", side_effect=fake_run),
+    ):
+        ok = ag.print_file(
+            Path("doc.pdf"),
+            {"sides": "double", "color_mode": "color", "paper_size": "A4", "copies": 3},
+            3,
+        )
+    assert ok is True and len(recorded) == 1
+    cmd = recorded[0]
+    assert cmd[3] == "-print-settings", f"cmd[3] must be '-print-settings', got {cmd}"
+    assert ",3x" in cmd[4] and "duplex" in cmd[4], f"cmd[4] must contain settings + ,3x, got {cmd}"
+
 
 if __name__ == "__main__":
     run_tests()

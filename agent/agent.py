@@ -643,15 +643,14 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int) -> bool:
     if IS_WINDOWS:
         sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
         if sumatra:
+            effective_settings = settings_str + (f",{copies}x" if copies > 1 else "")
             cmd = [
                 sumatra,
                 "-print-to", printer,
-                "-print-settings", settings_str,
+                "-print-settings", effective_settings,
                 "-silent",
+                str(pdf_path),
             ]
-            if copies > 1:
-                cmd[3] = settings_str + f",{copies}x"
-            cmd.append(str(pdf_path))
             log.info("SumatraPDF: %s", " ".join(cmd))
             prior_ids = snapshot_spooler_job_ids(printer)
             try:

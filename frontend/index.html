@@ -1586,8 +1586,8 @@ if (!window.SHOP_CONFIG) {
     const phone = document.getElementById('track-phone').value.trim().replace(/\D/g, '');
     const errEl = document.getElementById('track-error');
     errEl.innerHTML = '';
-    if (!token || phone.length < 4) {
-      errEl.innerHTML = '<div class="alert alert-error">Enter both your Order Token and Phone number.</div>';
+    if (!token || phone.length < 10) {
+      errEl.innerHTML = '<div class="alert alert-error">Enter your Order Token and 10-digit Phone number.</div>';
       return;
     }
     try {

@@ -1045,3 +1045,53 @@ def test_s3_admin_xss_escaping_and_csp():
     assert "<b>${s.shop_name}</b>" not in combined
     assert "saveShopTerms(${s.id},'" not in combined
     assert "settleCommission(${s.shop_id}" not in combined
+
+
+def test_s4_exact_10_digit_phone_check():
+    """S4: pay-intent and my-orders must require exact 10-digit phone equality (no 1-digit or 4-digit suffix bypass)."""
+    from app.models import Job
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Phone Guard",
+            "customer_phone": "9876543217",
+            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    jid = r.json()["job_id"]
+
+    # 1. Single-digit and 4-digit suffix must fail pay-intent
+    for bad in ("7", "3217", "543217"):
+        res = requests.post(
+            f"{BASE}/s/test-shop/jobs/{tok}/pay-intent",
+            json={"method": "upi", "utr": "1234", "phone": bad},
+        )
+        assert 400 <= res.status_code < 500, f"short phone {bad!r} should be rejected, got {res.status_code}"
+
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+
+    # 2. my-orders must not match a 4-digit suffix
+    res_my_short = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "3217"}]},
+    )
+    assert res_my_short.status_code == 200
+    assert res_my_short.json()["orders"] == []
+
+    # 3. Full 10-digit (and +91 prefixed) phone must succeed
+    res_my_ok = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "+919876543217"}]},
+    )
+    assert res_my_ok.status_code == 200
+    assert len(res_my_ok.json()["orders"]) == 1
+
+    res_pay_ok = requests.post(
+        f"{BASE}/s/test-shop/jobs/{tok}/pay-intent",
+        json={"method": "upi", "utr": "5678", "phone": "9876543217"},
+    )
+    assert res_pay_ok.status_code == 200
+    assert res_pay_ok.json()["payment_status"] == "verifying"

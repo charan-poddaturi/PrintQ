@@ -827,6 +827,15 @@ async def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_d
     )
 
 
+def _norm_phone10(raw) -> str:
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits if len(digits) == 10 else ""
+
+
 @router.post("/jobs/{token}/pay-intent")
 async def customer_pay_intent(
     shop_slug: str,
@@ -844,9 +853,9 @@ async def customer_pay_intent(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())[-10:]
-    job_phone = "".join(ch for ch in (job.customer_phone or "") if ch.isdigit())[-10:]
-    if not phone or not job_phone or (phone != job_phone and not job_phone.endswith(phone)):
+    phone = _norm_phone10(body.get("phone"))
+    job_phone = _norm_phone10(job.customer_phone)
+    if not phone or not job_phone or not hmac.compare_digest(phone, job_phone):
         raise HTTPException(status_code=403, detail="Phone does not match this order")
 
     if job.payment_status == "paid":
@@ -903,8 +912,8 @@ async def get_consumer_orders(
 
     for item in items[:25]:
         token = str(item.get("token") or "").strip().upper()
-        phone = "".join(ch for ch in str(item.get("phone") or "") if ch.isdigit())[-10:]
-        if not token or len(phone) < 4 or token in seen:
+        phone = _norm_phone10(item.get("phone"))
+        if not token or not phone or token in seen:
             continue
         job = (
             db.query(Job)
@@ -917,9 +926,8 @@ async def get_consumer_orders(
         )
         if not job:
             continue
-        job_phone = "".join(ch for ch in (job.customer_phone or "") if ch.isdigit())[-10:]
-        # Match full 10-digit phone (or last-4 suffix if user entered 4 digits)
-        if not job_phone or (phone != job_phone and not job_phone.endswith(phone)):
+        job_phone = _norm_phone10(job.customer_phone)
+        if not job_phone or not hmac.compare_digest(phone, job_phone):
             continue
         seen.add(token)
 

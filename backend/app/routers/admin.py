@@ -149,6 +149,7 @@ async def create_shop(
     db.commit()
     db.refresh(shop)
 
+    from app.auth import pairing_code_for_shop
     return {
         "id": shop.id,
         "name": shop.name,
@@ -158,6 +159,7 @@ async def create_shop(
         "plan": shop.plan,
         "is_active": shop.is_active,
         "api_key": api_key,
+        "pairing_code": pairing_code_for_shop(shop),
         "temp_password": temp_password,
         "created_at": shop.created_at.isoformat() if shop.created_at else None,
     }
@@ -172,6 +174,7 @@ async def list_shops(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    from app.auth import pairing_code_for_shop
     shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
@@ -185,6 +188,7 @@ async def list_shops(
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
             "commission_pct": shop.commission_pct,
+            "pairing_code": pairing_code_for_shop(shop),
             "job_count": job_count,
             "created_at": shop.created_at.isoformat() if shop.created_at else None,
         })

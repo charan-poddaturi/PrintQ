@@ -373,6 +373,110 @@ def impose_nup_pdf(
     return out_pdf_path
 
 
+def file_sha256(file_path: str) -> str:
+    """Compute SHA-256 hex digest of a file in streaming chunks."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            blk = f.read(65536)
+            if not blk:
+                break
+            h.update(blk)
+    return h.hexdigest()
+
+
+def prepare_compact_pdf(
+    src_pdf_path: str,
+    out_pdf_path: str,
+    pages_per_sheet: int = 1,
+    page_range: str | None = None,
+    color_mode: str = "bw",
+) -> str:
+    """
+    Produce one compact, print-ready PDF per ordered file:
+      1. Drop unselected pages (per page_range)
+      2. Downscale raster images to <= A4 at 200 dpi (1654x2339) and grayscale when B&W
+      3. Apply N-up imposition server-side when pages_per_sheet > 1
+      4. Compress page content streams & deduplicate objects
+    """
+    from app.pricing import parse_page_range
+
+    reader = pypdf.PdfReader(src_pdf_path)
+    total = len(reader.pages)
+    indices = [p - 1 for p in parse_page_range(page_range, total) if 1 <= p <= total]
+    selected_indices = indices if indices else list(range(total))
+
+    work_writer = pypdf.PdfWriter()
+    for idx in selected_indices:
+        work_writer.add_page(reader.pages[idx])
+
+    max_w, max_h = 1654, 2339
+    is_bw = (color_mode or "bw").strip().lower() == "bw"
+    for page in work_writer.pages:
+        try:
+            for imf in list(page.images):
+                try:
+                    pil = imf.image
+                    pw, ph = pil.size
+                    needs_resize = pw > max_w or ph > max_h
+                    needs_gray = is_bw and pil.mode not in ("1", "L")
+                    big_stream = len(imf.data) > 120_000 and pil.mode not in ("1",)
+                    if not (needs_resize or needs_gray or big_stream):
+                        continue
+                    im2 = pil
+                    if is_bw:
+                        im2 = im2.convert("L")
+                    elif im2.mode not in ("RGB", "L"):
+                        im2 = im2.convert("RGB")
+                    if needs_resize:
+                        im2.thumbnail((max_w, max_h), Image.LANCZOS)
+                    imf.replace(im2, quality=80)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    pps = int(pages_per_sheet or 1)
+    tmp_path = f"{out_pdf_path}.tmp"
+    os.makedirs(os.path.dirname(os.path.abspath(out_pdf_path)), exist_ok=True)
+
+    if pps > 1:
+        inter_path = f"{out_pdf_path}.inter.pdf"
+        try:
+            with open(inter_path, "wb") as f:
+                work_writer.write(f)
+            impose_nup_pdf(inter_path, pps, tmp_path, page_range=None)
+            final_reader = pypdf.PdfReader(tmp_path)
+            final_writer = pypdf.PdfWriter()
+            for pg in final_reader.pages:
+                final_writer.add_page(pg)
+        finally:
+            try:
+                if os.path.exists(inter_path):
+                    os.remove(inter_path)
+            except OSError:
+                pass
+    else:
+        final_writer = work_writer
+
+    for pg in final_writer.pages:
+        try:
+            pg.compress_content_streams()
+        except Exception:
+            pass
+    try:
+        final_writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    except Exception:
+        pass
+
+    with open(tmp_path, "wb") as f:
+        final_writer.write(f)
+    os.replace(tmp_path, out_pdf_path)
+    return out_pdf_path
+
+
 def content_disposition_inline(filename: str) -> str:
     """Build RFC 5987 Content-Disposition safe for non-ASCII HTTP headers."""
     import urllib.parse

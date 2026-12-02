@@ -4,7 +4,7 @@ import os
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -12,8 +12,63 @@ from app.database import get_db
 from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption
 from app.schemas import HeartbeatIn
 from app.config import settings
+from app.auth import verify_pairing_code
 
 router = APIRouter(prefix="/api/jobs", tags=["agent"])
+
+
+def _get_print_ready_pdf(abs_pdf: str, jf: JobFile) -> tuple[str, str, int]:
+    """Return (compact_pdf_path, sha256_hex, size_bytes) with disk + sidecar digest caching."""
+    from app import file_handler
+
+    pps = int(jf.pages_per_sheet or 1)
+    color = (jf.color_mode or "bw").strip().lower()
+    range_sig = hashlib.sha256(f"{jf.page_range or ''}|{pps}|{color}".encode()).hexdigest()[:10]
+    compact_path = f"{abs_pdf}_print_{pps}_{color}_{range_sig}.pdf"
+    sha_path = f"{compact_path}.sha256"
+
+    if not os.path.exists(compact_path):
+        file_handler.prepare_compact_pdf(
+            abs_pdf,
+            compact_path,
+            pages_per_sheet=pps,
+            page_range=jf.page_range,
+            color_mode=color,
+        )
+
+    size_bytes = os.path.getsize(compact_path)
+    digest = ""
+    if os.path.exists(sha_path):
+        try:
+            raw_meta = open(sha_path, "r", encoding="utf-8").read().strip().split(":")
+            if len(raw_meta) == 2 and int(raw_meta[0]) == size_bytes:
+                digest = raw_meta[1]
+        except Exception:
+            digest = ""
+    if not digest:
+        digest = file_handler.file_sha256(compact_path)
+        try:
+            with open(sha_path, "w", encoding="utf-8") as sf:
+                sf.write(f"{size_bytes}:{digest}")
+        except OSError:
+            pass
+    return compact_path, digest, size_bytes
+
+
+@router.post("/pair")
+async def pair_agent(body: dict, db: Session = Depends(get_db)):
+    """Exchange a one-time-simple shop pairing code (e.g. PQ-1-A1B2C3) for agent credentials."""
+    code = str(body.get("pairing_code") or "").strip()
+    shop = verify_pairing_code(code, db)
+    if not shop:
+        raise HTTPException(status_code=401, detail="Invalid pairing code")
+    return {
+        "ok": True,
+        "shop_id": shop.id,
+        "shop_name": shop.name,
+        "shop_slug": shop.slug,
+        "api_key": shop.api_key,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -59,9 +114,19 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
     result = []
     for job in jobs:
         files_list = []
+        up_root = os.path.abspath(settings.UPLOAD_DIR)
         for jf in files_by_job.get(job.id, []):
             binding_name = binding_map.get(jf.binding_option_id, "") if jf.binding_option_id else ""
             paper_name = paper_map.get(jf.paper_option_id, "") if jf.paper_option_id else ""
+            file_sha = None
+            compact_bytes = None
+            if jf.pdf_path and jf.upload_status == "ready":
+                abs_pdf = os.path.join(up_root, jf.pdf_path)
+                if os.path.exists(abs_pdf):
+                    try:
+                        _, file_sha, compact_bytes = _get_print_ready_pdf(abs_pdf, jf)
+                    except Exception:
+                        pass
             files_list.append({
                 "id": jf.id,
                 "original_filename": jf.original_filename,
@@ -74,6 +139,8 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
                 "page_range": jf.page_range,
                 "upload_status": jf.upload_status,
                 "pdf_path": jf.pdf_path,
+                "file_sha256": file_sha,
+                "compact_size_bytes": compact_bytes,
                 "thumbnail_path": jf.thumbnail_path,
                 "price": jf.price,
                 "notes": jf.notes,
@@ -126,6 +193,7 @@ async def list_jobs(
     request: Request,
     status: str = None,
     agent_poll: bool = False,
+    since: str | None = None,
     limit: int = 50,
     offset: int = 0,
     shop: Shop = Depends(get_shop_by_api_key),
@@ -136,6 +204,12 @@ async def list_jobs(
         query = query.filter(Job.status == status)
     if agent_poll and not shop.auto_print:
         query = query.filter(Job.manual_print_approved == True)
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")).replace(tzinfo=None)
+            query = query.filter(Job.updated_at >= since_dt)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid 'since' timestamp")
     order_cols = (
         (func.coalesce(Job.priority, 0).desc(), Job.created_at.asc())
         if (status == "queued" or agent_poll)
@@ -147,7 +221,7 @@ async def list_jobs(
         f"{j.id}:{j.status}:{j.priority or 0}:{j.print_attempt}:{j.updated_at.isoformat() if j.updated_at else ''}"
         for j in jobs
     )
-    etag = f'"{hashlib.sha256(f"{shop.id}:{status}:{agent_poll}:{sig_src}".encode()).hexdigest()[:16]}"'
+    etag = f'"{hashlib.sha256(f"{shop.id}:{status}:{agent_poll}:{since}:{sig_src}".encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
 
@@ -268,17 +342,56 @@ async def heartbeat(
         .filter(Job.shop_id == shop.id, Job.status == "queued")
         .count()
     )
-    return {"ok": True, "pending_jobs": pending_count}
+    return {
+        "ok": True,
+        "pending_jobs": pending_count,
+        "enable_agent_predownload": bool(settings.ENABLE_AGENT_PREDOWNLOAD),
+    }
 
 
 # ---------------------------------------------------------------------------
-# GET "/{job_id}/files/{file_id}/pdf" — stream PDF
+# GET "/{job_id}/files/{file_id}/pdf" — stream compact PDF with HTTP Range & SHA-256
 # ---------------------------------------------------------------------------
+
+def _parse_range_header(range_hdr: str, total_size: int) -> tuple[int, int] | None:
+    """Parse single-span HTTP Range header; return (start, end) inclusive or None if invalid."""
+    spec = range_hdr.strip()
+    if not spec.lower().startswith("bytes="):
+        return None
+    span = spec[6:].strip()
+    if "," in span or "-" not in span:
+        return None
+    left, right = span.split("-", 1)
+    if left == "":
+        if not right.isdigit():
+            return None
+        suffix = int(right)
+        if suffix <= 0 or total_size <= 0:
+            return None
+        start = max(0, total_size - suffix)
+        end = total_size - 1
+        return (start, end)
+    if not left.isdigit():
+        return None
+    start = int(left)
+    if start >= total_size:
+        return None
+    if right == "":
+        end = total_size - 1
+    elif right.isdigit():
+        end = min(int(right), total_size - 1)
+    else:
+        return None
+    if end < start:
+        return None
+    return (start, end)
+
 
 @router.get("/{job_id}/files/{file_id}/pdf")
 async def stream_pdf(
     job_id: int,
     file_id: str,
+    request: Request,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
 ):
@@ -302,17 +415,48 @@ async def stream_pdf(
 
     from app import file_handler
 
-    stream_path = abs_pdf
-    pps = int(jf.pages_per_sheet or 1)
-    if pps > 1:
-        range_sig = hashlib.sha256(str(jf.page_range or "").encode()).hexdigest()[:8]
-        nup_path = f"{abs_pdf}_nup{pps}_{range_sig}.pdf"
-        if not os.path.exists(nup_path):
-            file_handler.impose_nup_pdf(abs_pdf, pps, nup_path, page_range=jf.page_range)
-        stream_path = nup_path
+    stream_path, file_digest, total_size = _get_print_ready_pdf(abs_pdf, jf)
+    common_headers = {
+        "Content-Disposition": file_handler.content_disposition_inline(jf.original_filename),
+        "Accept-Ranges": "bytes",
+        "X-File-SHA256": file_digest,
+    }
+
+    range_hdr = request.headers.get("range")
+    if range_hdr:
+        parsed = _parse_range_header(range_hdr, total_size)
+        if parsed is None:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{total_size}", **common_headers},
+            )
+        start, end = parsed
+        length = end - start + 1
+
+        def _iter_range():
+            remaining = length
+            with open(stream_path, "rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            _iter_range(),
+            status_code=206,
+            media_type="application/pdf",
+            headers={
+                **common_headers,
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Content-Length": str(length),
+            },
+        )
 
     return FileResponse(
         stream_path,
         media_type="application/pdf",
-        headers={"Content-Disposition": file_handler.content_disposition_inline(jf.original_filename)},
+        headers=common_headers,
     )

@@ -396,6 +396,7 @@ async def get_shop_settings(
     shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
+    from app.auth import pairing_code_for_shop
     return {
         "id": shop.id,
         "name": shop.name,
@@ -408,6 +409,7 @@ async def get_shop_settings(
         "min_order": shop.min_order or 0.0,
         "upi_id": shop.upi_id,
         "api_key": shop.api_key,
+        "pairing_code": pairing_code_for_shop(shop),
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
         "commission_pct": shop.commission_pct,
@@ -490,12 +492,14 @@ async def get_qr_data(
         raise HTTPException(status_code=404, detail="Shop not found")
 
     from app.network import get_effective_base_url
+    from app.auth import pairing_code_for_shop
     base = get_effective_base_url(request)
     shop_url = f"{base.rstrip('/')}/s/{shop.slug}"
     return {
         "url": shop_url,
         "shop_url": shop_url,
         "qr_image_url": f"/api/shop/{shop.slug}/qr.png",
+        "pairing_code": pairing_code_for_shop(shop),
     }
 
 

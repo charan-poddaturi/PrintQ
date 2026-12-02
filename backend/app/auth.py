@@ -111,3 +111,25 @@ def verify_file_token(file_id: int, sig: str, exp: int) -> bool:
         settings.SECRET_KEY.encode(), f"{file_id}:{exp}".encode(), hashlib.sha256
     ).hexdigest()
     return hmac.compare_digest(expected, sig)
+
+
+def pairing_code_for_shop(shop) -> str:
+    """Return deterministic, short pairing code for a shop (rotates if api_key changes)."""
+    msg = f"pair:{shop.id}:{shop.api_key}".encode()
+    tag = hmac.new(settings.SECRET_KEY.encode(), msg, hashlib.sha256).hexdigest()[:6].upper()
+    return f"PQ-{shop.id}-{tag}"
+
+
+def verify_pairing_code(code: str, db):
+    """Resolve a pairing code (e.g. PQ-1-A1B2C3) to an active Shop, else None."""
+    from app.models import Shop
+
+    raw = (code or "").strip().upper()
+    parts = raw.split("-")
+    if len(parts) != 3 or parts[0] != "PQ" or not parts[1].isdigit():
+        return None
+    shop = db.query(Shop).filter(Shop.id == int(parts[1]), Shop.is_active == True).first()
+    if not shop:
+        return None
+    expected = pairing_code_for_shop(shop)
+    return shop if hmac.compare_digest(expected, raw) else None

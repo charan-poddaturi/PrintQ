@@ -7,9 +7,10 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **0b** Removed Razorpay routes (`/api/payments/create-order`, `/api/payments/verify`, `/api/payments/webhook` now 404), config keys, and `"razorpay"` payment method while keeping `razorpay_*` DB columns unused; kept & hardened `/api/upi-webhook/{shop_slug}` (actively surfaced in shopkeeper Settings) with `amount <= 0` guard alongside debit/credit/UTR deduplication. Verified 73/73 pytest passing.
 - **0c** Enforced collected-only commission accounting (`backend/app/commission.py`, `uq_commission_ledger_job_id` migration `c1d2e3f4a5b6`): pending ledger rows are created idempotently only on `"collected"`, uncollected/cancelled jobs contribute `0.0`, status/payment/settle retries never duplicate or change totals, and settled jobs/periods are immutable (`409` on cancel/reprint). Verified `alembic check` + 74/74 pytest passing (`test_0c_commission_exact_collected_idempotent_and_settled_immutable`).
 - **Step 1** Built `tools/netsim/` (`profiles.py`, `netsim_proxy.py`, `tc_netem.sh`, `measure_baseline.py`), measured baseline wire/latency/drop metrics locally via NetSimProxy (Docker daemon not running on host), and wrote `docs/SLOW_NETWORK_DESIGN.md`.
+- **Step 2a** Added compact print-ready PDF preparation (`file_handler.prepare_compact_pdf` — A4 @ 200dpi image downscale, page-range pruning, N-up, stream/object compression), HTTP `Range` `206`/`416` + `X-File-SHA256`, `?since=` cursor on `/api/jobs`, `POST /api/jobs/pair` pairing codes, and kill switches (`ENABLE_CHUNKED_UPLOAD`, `ENABLE_OFFLINE_QUEUE`, `ENABLE_AGENT_PREDOWNLOAD`).
 
 ## In Progress
-- **Step 2** Keep the shop link light: compact print-ready server PDF (`Range` + SHA-256), pre-downloading Range/SHA-256 conditional-polling agent + Quick Print + pairing code, and Caddyfile HTTP/3 + zstd/gzip + long upload timeouts.
+- **Step 2b** Update `Caddyfile` + `docker-compose.yml` for HTTP/3 QUIC, zstd/gzip, and long slow-upload timeouts.
 
 ## Next
 - **Step 1** Build `tools/netsim/` harness (`customer` & `shop` profiles), measure baseline vs Postgres/Caddy/Docker stack (or report env gaps honestly), write `docs/SLOW_NETWORK_DESIGN.md`.

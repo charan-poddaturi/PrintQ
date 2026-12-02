@@ -33,12 +33,13 @@ def _delete_job_file_artifacts(jf: JobFile) -> int:
                 logger.warning(f"Could not delete {abs_path}: {e}")
     if jf.pdf_path:
         abs_pdf = os.path.join(up_root, jf.pdf_path)
-        for nup_file in glob.glob(f"{abs_pdf}_nup*.pdf"):
-            try:
-                os.remove(nup_file)
-                deleted += 1
-            except OSError:
-                pass
+        for pattern in (f"{abs_pdf}_nup*.pdf*", f"{abs_pdf}_print_*.pdf*"):
+            for sidecar in glob.glob(pattern):
+                try:
+                    os.remove(sidecar)
+                    deleted += 1
+                except OSError:
+                    pass
     jf.stored_path = ""
     jf.pdf_path = None
     jf.thumbnail_path = None

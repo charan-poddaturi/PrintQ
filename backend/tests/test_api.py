@@ -2006,3 +2006,112 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
         assert ledger.status == "settled"
         assert ledger.commission_amount == pytest.approx(1.5)
         assert ledger.commission_pct == pytest.approx(10.0)
+
+
+def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
+    """2a: Server produces compact print-ready PDFs (downscaled/pruned/N-up), serves 206 Range + X-File-SHA256, supports ?since=, and exchanges pairing codes."""
+    import hashlib
+    import io
+    import pypdf
+    from PIL import Image
+
+    # Build a 4-page PDF with oversized color raster images (>2000px) to verify downscaling & page-range pruning
+    big_raw = os.urandom(1800 * 1800 * 3)
+    im = Image.frombytes("RGB", (1800, 1800), big_raw)
+    big_writer = pypdf.PdfWriter()
+    for _ in range(4):
+        b = io.BytesIO()
+        im.save(b, format="PDF", resolution=300.0)
+        r = pypdf.PdfReader(io.BytesIO(b.getvalue()))
+        big_writer.add_page(r.pages[0])
+    src_buf = io.BytesIO()
+    big_writer.write(src_buf)
+    orig_bytes = src_buf.getvalue()
+
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("scan_4p.pdf", orig_bytes, "application/pdf")},
+    ).json()
+    fid, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(40):
+        st = requests.get(f"{BASE}/s/test-shop/files/{fid}", params={"secret": sec}).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["page_count"] == 4
+
+    # Request only pages 2-3 as B&W 2-up
+    ord_r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "RangeTester",
+            "customer_phone": "9876509999",
+            "files": [{
+                "job_file_id": fid,
+                "upload_secret": sec,
+                "color_mode": "bw",
+                "sides": "single",
+                "paper_size": "A4",
+                "pages_per_sheet": 2,
+                "page_range": "2-3",
+                "copies": 1,
+            }],
+        },
+    )
+    assert ord_r.status_code == 200
+    jid = ord_r.json()["job_id"]
+
+    # GET /api/jobs exposes file_sha256, compact_size_bytes, and honors ?since=
+    jobs_res = requests.get(f"{BASE}/api/jobs", params={"status": "queued"}, headers={"X-Api-Key": TEST_API_KEY})
+    assert jobs_res.status_code == 200
+    matched = [j for j in jobs_res.json() if j["id"] == jid][0]
+    expected_sha = matched["files"][0]["file_sha256"]
+    assert expected_sha and len(expected_sha) == 64
+
+    future_since = "2099-01-01T00:00:00"
+    empty_since = requests.get(
+        f"{BASE}/api/jobs",
+        params={"status": "queued", "since": future_since},
+        headers={"X-Api-Key": TEST_API_KEY},
+    )
+    assert empty_since.status_code == 200
+    assert empty_since.json() == []
+
+    # Full download is much smaller than original 4-page color PDF and imposes 2 pages -> 1 N-up sheet
+    full = requests.get(f"{BASE}/api/jobs/{jid}/files/{fid}/pdf", headers={"X-Api-Key": TEST_API_KEY})
+    assert full.status_code == 200
+    assert full.headers.get("Accept-Ranges") == "bytes"
+    assert full.headers.get("X-File-SHA256") == expected_sha
+    assert hashlib.sha256(full.content).hexdigest() == expected_sha
+    assert len(full.content) < len(orig_bytes) * 0.6
+    out_reader = pypdf.PdfReader(io.BytesIO(full.content))
+    assert len(out_reader.pages) == 1
+
+    # Partial HTTP Range 206 resume splits cleanly & reassembles identically
+    cut = len(full.content) // 2
+    p1 = requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes=0-{cut - 1}"},
+    )
+    p2 = requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes={cut}-"},
+    )
+    assert p1.status_code == 206 and p2.status_code == 206
+    assert (p1.content + p2.content) == full.content
+    assert hashlib.sha256(p1.content + p2.content).hexdigest() == expected_sha
+    assert requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes={len(full.content) + 10}-"},
+    ).status_code == 416
+
+    # Pairing code lookup & exchange
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    qr_d = requests.get(f"{BASE}/api/dashboard/shop/qr-data", headers=dash_h).json()
+    pair_code = qr_d["pairing_code"]
+    assert pair_code.startswith("PQ-")
+    paired = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": pair_code})
+    assert paired.status_code == 200
+    assert paired.json()["api_key"] == TEST_API_KEY
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCOD"}).status_code == 401

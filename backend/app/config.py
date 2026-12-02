@@ -25,5 +25,10 @@ class Settings(BaseSettings):
     ENABLE_SEED: bool = False
     CONVERSION_MODE: str = "embedded"  # "embedded" (dev BackgroundTasks) | "worker" (external worker.py)
 
+    # Kill switches (toggle via env + restart; no code edits)
+    ENABLE_CHUNKED_UPLOAD: bool = True
+    ENABLE_OFFLINE_QUEUE: bool = True
+    ENABLE_AGENT_PREDOWNLOAD: bool = True
+
 
 settings = Settings()

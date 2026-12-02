@@ -356,8 +356,24 @@ async def chunk_upload_complete(
         raise HTTPException(status_code=403, detail="Forbidden")
 
     total_chunks = int(body.get("total_chunks") or 0)
+    if total_chunks <= 0:
+        raise HTTPException(status_code=400, detail="total_chunks must be positive")
     filename = meta["filename"]
     max_bytes = meta["max_bytes"]
+
+    missing_chunks = [
+        idx
+        for idx in range(total_chunks)
+        if not os.path.exists(os.path.join(chunk_dir, f"part_{idx:06d}"))
+    ]
+    if missing_chunks:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "detail": f"Missing chunks: {', '.join(str(i) for i in missing_chunks[:20])}",
+                "missing_chunks": missing_chunks,
+            },
+        )
 
     pub_id = uuid.uuid4().hex
     rel_dir = os.path.join(f"shop_{shop.id}", "pending", pub_id)
@@ -366,12 +382,11 @@ async def chunk_upload_complete(
     abs_path = os.path.join(abs_dir, filename)
 
     assembled_bytes = 0
+    cleanup_chunks = True
     try:
         with open(abs_path, "wb") as out:
             for idx in range(total_chunks):
                 part_path = os.path.join(chunk_dir, f"part_{idx:06d}")
-                if not os.path.exists(part_path):
-                    raise HTTPException(status_code=400, detail=f"Missing chunk {idx}")
                 with open(part_path, "rb") as pf:
                     while buf := pf.read(1024 * 1024):
                         assembled_bytes += len(buf)
@@ -381,13 +396,20 @@ async def chunk_upload_complete(
                                 detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
                             )
                         out.write(buf)
+    except OSError:
+        cleanup_chunks = False
+        if os.path.exists(abs_path):
+            os.remove(abs_path)
+        db.rollback()
+        raise
     except Exception:
         if os.path.exists(abs_path):
             os.remove(abs_path)
         db.rollback()
         raise
     finally:
-        shutil.rmtree(chunk_dir, ignore_errors=True)
+        if cleanup_chunks:
+            shutil.rmtree(chunk_dir, ignore_errors=True)
 
     stored_path = os.path.join(rel_dir, filename)
     return _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)

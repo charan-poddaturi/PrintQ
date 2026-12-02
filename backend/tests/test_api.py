@@ -1556,3 +1556,37 @@ def test_r8_image_exif_alpha_and_multiframe_tiff(tmp_path):
     exif_pdf = file_handler.convert_to_pdf(str(exif_path), str(tmp_path))
     box = pypdf.PdfReader(exif_pdf).pages[0].mediabox
     assert float(box.height) > float(box.width), f"EXIF orientation 6 stayed landscape: {box.width}x{box.height}"
+
+
+def test_r9_chunk_upload_preserves_session_on_missing_chunk():
+    """R9: /upload-chunk/{id}/complete with missing chunk returns 400 + missing_chunks and keeps session alive for retry."""
+    import io, pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+    part_len = len(pdf_bytes) // 3
+    chunks = [pdf_bytes[:part_len], pdf_bytes[part_len:2 * part_len], pdf_bytes[2 * part_len:]]
+
+    init = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/init",
+        json={"filename": "resumable.pdf", "total_size": len(pdf_bytes)},
+    )
+    assert init.status_code == 200
+    uid = init.json()["upload_id"]
+
+    # Upload chunks 0 and 2, intentionally skipping 1
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=chunks[0]).status_code == 200
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/2", data=chunks[2]).status_code == 200
+
+    r_miss = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 3})
+    assert r_miss.status_code == 400
+    assert r_miss.json().get("missing_chunks") == [1], r_miss.text
+
+    # Now upload only missing chunk 1 and retry /complete without re-sending 0 or 2
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/1", data=chunks[1]).status_code == 200
+    r_ok = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 3})
+    assert r_ok.status_code == 200, f"Retry /complete failed after session wiped: {r_ok.text}"
+    assert "job_file_id" in r_ok.json() and "upload_secret" in r_ok.json()

@@ -904,14 +904,33 @@ if (!window.SHOP_CONFIG) {
         updateFileProgress(idx, Math.min(95, Math.round(((c + 1) / totalChunks) * 95)));
       }
 
-      const compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
+      let compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ total_chunks: totalChunks })
       });
       if (!compRes.ok) {
         const err = await compRes.json().catch(() => ({}));
-        throw new Error(err.detail || 'Chunk assembly failed');
+        if (Array.isArray(err.missing_chunks) && err.missing_chunks.length) {
+          for (const mc of err.missing_chunks) {
+            const start = mc * chunk_size;
+            const end = Math.min(file.size, start + chunk_size);
+            const rPut = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/${mc}`, {
+              method: 'PUT',
+              body: file.slice(start, end)
+            });
+            if (!rPut.ok) throw new Error(`Retry chunk ${mc} failed (${rPut.status})`);
+          }
+          compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ total_chunks: totalChunks })
+          });
+        }
+        if (!compRes.ok) {
+          const err2 = await compRes.json().catch(() => ({}));
+          throw new Error(err2.detail || err.detail || 'Chunk assembly failed');
+        }
       }
       const data = await compRes.json();
       if (!uploadedFiles[idx]) return;

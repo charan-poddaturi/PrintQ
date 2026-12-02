@@ -646,6 +646,11 @@ async def create_job(
             old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first()
             if jf_rec.attached_at is not None or (old_job and old_job.customer_name != "__upload__"):
                 raise HTTPException(status_code=409, detail="Uploaded file already attached to an order")
+            if jf_rec.upload_status != "ready":
+                raise HTTPException(
+                    status_code=422,
+                    detail=jf_rec.error_message or f"File '{jf_rec.original_filename}' is {jf_rec.upload_status}. Please wait until it finishes preparing.",
+                )
             fname = jf_rec.original_filename
             detected_pages = jf_rec.page_count or 0
             if old_job and old_job.customer_name == "__upload__":

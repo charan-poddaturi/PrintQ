@@ -1312,3 +1312,65 @@ def test_r1_pricing_and_option_validation():
     from app.models import Job
     with _Session() as db:
         assert db.query(Job).filter(Job.id == r_ok.json()["job_id"]).first().total_pages == 3
+
+
+def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
+    """R2: Corrupt, encrypted, or still-pending JobFiles must not succeed silently or attach to an order."""
+    import io, pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    # 1. Corrupt PDF -> upload_status == "error", create_job rejected
+    up_bad = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("corrupt.pdf", b"not-a-pdf-at-all", "application/pdf")},
+    )
+    assert up_bad.status_code == 200
+    bad_id, bad_sec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
+    for _ in range(25):
+        st_bad = requests.get(f"{BASE}/s/test-shop/files/{bad_id}", params={"secret": bad_sec}).json()
+        if st_bad["upload_status"] != "processing":
+            break
+        time.sleep(0.15)
+    assert st_bad["upload_status"] == "error", f"corrupt PDF must end in error, got {st_bad}"
+    r_bad_job = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "Bad PDF", "customer_phone": "9876543221", "files": [{"job_file_id": bad_id, "upload_secret": bad_sec}]},
+    )
+    assert r_bad_job.status_code == 422
+
+    # 2. Password-encrypted PDF -> upload_status == "error"
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.encrypt("ownerpass")
+    w.write(buf)
+    up_enc = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("locked.pdf", buf.getvalue(), "application/pdf")},
+    ).json()
+    for _ in range(25):
+        st_enc = requests.get(f"{BASE}/s/test-shop/files/{up_enc['job_file_id']}", params={"secret": up_enc["upload_secret"]}).json()
+        if st_enc["upload_status"] != "processing":
+            break
+        time.sleep(0.15)
+    assert st_enc["upload_status"] == "error", f"encrypted PDF must end in error, got {st_enc}"
+
+    # 3. Worker mode pending file cannot be submitted until worker finishes conversion
+    monkeypatch.setattr(settings, "CONVERSION_MODE", "worker")
+    client = TestClient(fastapi_app)
+    buf2 = io.BytesIO()
+    w2 = pypdf.PdfWriter()
+    for _ in range(5):
+        w2.add_blank_page(595, 842)
+    w2.write(buf2)
+    up_pend = client.post(
+        "/s/test-shop/upload-file",
+        files={"file": ("pending_80p.pdf", buf2.getvalue(), "application/pdf")},
+    ).json()
+    r_pend = client.post(
+        "/s/test-shop/jobs",
+        json={"customer_name": "Unready", "customer_phone": "9876543221", "files": [{"job_file_id": up_pend["job_file_id"], "upload_secret": up_pend["upload_secret"]}]},
+    )
+    assert r_pend.status_code == 422

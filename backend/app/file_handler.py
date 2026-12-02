@@ -143,6 +143,17 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
     suffix = p.suffix.lower()
 
     if suffix in SUPPORTED_PDF:
+        try:
+            reader = pypdf.PdfReader(str(p), strict=False)
+            if reader.is_encrypted:
+                raise ValueError("Password-protected PDFs are not supported. Remove the password and re-upload.")
+            num_pages = len(reader.pages)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"Corrupt or unreadable PDF file: {e}") from e
+        if num_pages <= 0:
+            raise ValueError("PDF file contains 0 pages")
         return str(p.resolve())
 
     if suffix in SUPPORTED_LIBRE:

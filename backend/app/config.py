@@ -25,10 +25,5 @@ class Settings(BaseSettings):
     ENABLE_SEED: bool = False
     CONVERSION_MODE: str = "embedded"  # "embedded" (dev BackgroundTasks) | "worker" (external worker.py)
 
-    # Razorpay (set in .env for production)
-    RAZORPAY_KEY_ID: str = "rzp_test_XXXX"
-    RAZORPAY_KEY_SECRET: str = "rzp_secret_XXXX"
-    RAZORPAY_WEBHOOK_SECRET: str = ""
-
 
 settings = Settings()

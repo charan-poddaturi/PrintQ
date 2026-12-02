@@ -275,7 +275,7 @@ async def update_job_priority(
 # ---------------------------------------------------------------------------
 
 VALID_PAYMENT_STATUSES = {"unpaid", "verifying", "paid"}
-VALID_PAYMENT_METHODS = {"counter", "cash", "upi", "razorpay"}
+VALID_PAYMENT_METHODS = {"counter", "cash", "upi"}
 
 
 @router.patch("/jobs/{job_id}/payment")

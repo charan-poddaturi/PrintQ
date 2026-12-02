@@ -1,0 +1,18 @@
+# PrintQ Slow-Network & Production Hardening Progress
+
+Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
+
+## Done
+- **0a** Base check verified on `hardening` (`ddd1f1f`) -> `slow-network`: 73/73 pytest (`backend/tests/` + `agent/test_agent.py`) passing with OOXML/Pillow fallback (LibreOffice not installed on Windows host); `printq-repros/run_all.py` all 8 sections exited `0`.
+- **0b** Removed Razorpay routes (`/api/payments/create-order`, `/api/payments/verify`, `/api/payments/webhook` now 404), config keys, and `"razorpay"` payment method while keeping `razorpay_*` DB columns unused; kept & hardened `/api/upi-webhook/{shop_slug}` (actively surfaced in shopkeeper Settings) with `amount <= 0` guard alongside debit/credit/UTR deduplication. Verified 73/73 pytest passing.
+
+## In Progress
+- **0c** Ensure commission ledger & totals strictly equal collected jobs, remain idempotent across retries/replays, and lock settled periods immutably.
+
+## Next
+- **Step 1** Build `tools/netsim/` harness (`customer` & `shop` profiles), measure baseline vs Postgres/Caddy/Docker stack (or report env gaps honestly), write `docs/SLOW_NETWORK_DESIGN.md`.
+- **Step 2** Compact print-ready server PDF + resilient pre-downloading Range/SHA-256 conditional-polling agent + Caddy HTTP/3 & zstd/gzip.
+- **Step 3** Mobile-data customer flow (`<= 150 KB`, `<= 5 taps` after file selection, idempotency keys, adaptive resumable chunks, client photo downscale, persisted UPI return state, NAT-safe rate limits, Retry UX).
+- **Step 4** Dashboard offline action queue + Quick Print offline polish + link-status indicator.
+- **Step 5** Production observability, alerts, daily backup + restore verification, migration rehearsal + rollback doc, kill switches, `docs/PILOT.md`, `docs/RUNBOOK.md`.
+- **Step 6** Full acceptance suite, load test, before/after table, and final `printq-repros/run_all.py`.

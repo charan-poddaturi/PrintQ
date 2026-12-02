@@ -929,11 +929,14 @@ def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
 
 
 def test_s1_reject_demo_payment_verify(monkeypatch):
-    """S1: Unauthenticated order_DEMO_x or demo verify in production must be rejected (4xx) and leave unpaid."""
-    from fastapi.testclient import TestClient
-    from app.main import app as fastapi_app
-    from app.config import settings
+    """0b: Razorpay is removed; create-order/verify/webhook return 404 while counter & shop-UPI work."""
     from app.models import Job
+    from app.config import settings
+
+    # Removed Razorpay config keys must not exist on Settings
+    assert not hasattr(settings, "RAZORPAY_KEY_ID")
+    assert not hasattr(settings, "RAZORPAY_KEY_SECRET")
+    assert not hasattr(settings, "RAZORPAY_WEBHOOK_SECRET")
 
     r = requests.post(
         f"{BASE}/s/test-shop/jobs",
@@ -946,25 +949,24 @@ def test_s1_reject_demo_payment_verify(monkeypatch):
     assert r.status_code == 200
     jid = r.json()["job_id"]
 
-    # 1. Blind order_DEMO_x with no matching order_id must fail even in dev
-    res1 = requests.post(
-        f"{BASE}/api/payments/verify",
-        json={"razorpay_order_id": "order_DEMO_x", "job_id": jid},
-    )
-    assert 400 <= res1.status_code < 500
+    # All removed Razorpay routes return 404 and never mark jobs paid
+    for path, payload in [
+        ("/api/payments/create-order", {"job_id": jid, "shop_slug": "test-shop"}),
+        ("/api/payments/verify", {"razorpay_order_id": f"order_DEMO_{jid}", "job_id": jid}),
+        ("/api/payments/webhook", {"event": "payment.captured"}),
+    ]:
+        res = requests.post(f"{BASE}{path}", json=payload)
+        assert res.status_code == 404, (path, res.status_code, res.text)
     with _Session() as db:
         assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
 
-    # 2. In production config even order_DEMO_{jid} is rejected (requires real HMAC)
-    client = TestClient(fastapi_app)
-    monkeypatch.setattr(settings, "APP_ENV", "production")
-    res2 = client.post(
-        "/api/payments/verify",
-        json={"razorpay_order_id": f"order_DEMO_{jid}", "job_id": jid},
+    # Pay-at-counter & shop-UPI intent remain active
+    pi = requests.post(
+        f"{BASE}/s/test-shop/jobs/{r.json()['token']}/pay-intent",
+        json={"method": "upi", "phone": "9000000001"},
     )
-    assert 400 <= res2.status_code < 500
-    with _Session() as db:
-        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+    assert pi.status_code == 200
+    assert pi.json()["payment_status"] == "verifying"
 
 
 def test_s2_file_ownership_and_secret():

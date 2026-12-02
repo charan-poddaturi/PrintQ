@@ -72,10 +72,13 @@ async def create_razorpay_order(body: dict, db: Session = Depends(get_db)):
     # Amount in paise (INR smallest unit)
     amount_paise = int(round(job.total_price * 100))
 
-    if not settings.RAZORPAY_KEY_ID or settings.RAZORPAY_KEY_ID == "rzp_test_XXXX":
-        # Dev/demo mode — return a fake order so the UI can be tested
+    if (not settings.RAZORPAY_KEY_ID or settings.RAZORPAY_KEY_ID == "rzp_test_XXXX") and settings.APP_ENV.lower() != "production":
+        # Dev/demo mode — record demo order ID on the job so /verify verifies ownership
+        demo_order_id = f"order_DEMO_{job_id}"
+        job.razorpay_order_id = demo_order_id
+        db.commit()
         return {
-            "order_id": f"order_DEMO_{job_id}",
+            "order_id": demo_order_id,
             "amount": amount_paise,
             "currency": "INR",
             "key": settings.RAZORPAY_KEY_ID or "rzp_test_demo",
@@ -129,16 +132,22 @@ async def verify_payment(body: dict, db: Session = Depends(get_db)):
     Body: { razorpay_order_id, razorpay_payment_id, razorpay_signature, job_id }
     Verifies HMAC signature, marks job as paid + queued.
     """
-    order_id   = body.get("razorpay_order_id", "")
-    payment_id = body.get("razorpay_payment_id", "")
-    signature  = body.get("razorpay_signature", "")
+    order_id   = str(body.get("razorpay_order_id") or "")
+    payment_id = str(body.get("razorpay_payment_id") or "")
+    signature  = str(body.get("razorpay_signature") or "")
     job_id     = body.get("job_id")
 
-    # Demo mode pass-through
-    if order_id.startswith("order_DEMO_"):
-        job = db.query(Job).filter(Job.id == job_id).first()
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found")
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    is_demo_allowed = (
+        (not settings.RAZORPAY_KEY_ID or settings.RAZORPAY_KEY_ID == "rzp_test_XXXX")
+        and settings.APP_ENV.lower() != "production"
+    )
+    if is_demo_allowed and order_id.startswith("order_DEMO_"):
+        if not job.razorpay_order_id or job.razorpay_order_id != order_id or order_id != f"order_DEMO_{job.id}":
+            raise HTTPException(status_code=400, detail="Order ID does not match job")
         job.payment_status = "paid"
         job.status = "queued"
         job.razorpay_payment_id = "DEMO"
@@ -150,6 +159,12 @@ async def verify_payment(body: dict, db: Session = Depends(get_db)):
         db.commit()
         return {"ok": True, "demo": True, "token": job.token, "status": job.status}
 
+    if not order_id or not payment_id or not signature:
+        raise HTTPException(status_code=400, detail="Missing payment verification fields")
+
+    if not job.razorpay_order_id or job.razorpay_order_id != order_id:
+        raise HTTPException(status_code=400, detail="Order ID does not match job")
+
     # Verify HMAC
     expected = hmac.new(
         settings.RAZORPAY_KEY_SECRET.encode(),
@@ -159,10 +174,6 @@ async def verify_payment(body: dict, db: Session = Depends(get_db)):
 
     if not hmac.compare_digest(expected, signature):
         raise HTTPException(status_code=400, detail="Invalid payment signature")
-
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
 
     job.payment_status      = "paid"
     job.status              = "queued"

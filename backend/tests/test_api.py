@@ -924,3 +924,42 @@ def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q_data = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
     assert any(st["token"] == "R-001" for st in q_data.get("stalled_jobs", []))
+
+
+def test_s1_reject_demo_payment_verify(monkeypatch):
+    """S1: Unauthenticated order_DEMO_x or demo verify in production must be rejected (4xx) and leave unpaid."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+    from app.models import Job
+
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Pay Victim",
+            "customer_phone": "9000000001",
+            "files": [{"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+
+    # 1. Blind order_DEMO_x with no matching order_id must fail even in dev
+    res1 = requests.post(
+        f"{BASE}/api/payments/verify",
+        json={"razorpay_order_id": "order_DEMO_x", "job_id": jid},
+    )
+    assert 400 <= res1.status_code < 500
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+
+    # 2. In production config even order_DEMO_{jid} is rejected (requires real HMAC)
+    client = TestClient(fastapi_app)
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    res2 = client.post(
+        "/api/payments/verify",
+        json={"razorpay_order_id": f"order_DEMO_{jid}", "job_id": jid},
+    )
+    assert 400 <= res2.status_code < 500
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     BASE_URL: str = "http://localhost:8000"
     PLATFORM_COMMISSION_PCT: float = 5.0
     APP_ENV: str = "development"
+    TRUST_PROXY_HEADERS: bool = True
     ENABLE_SEED: bool = False
     CONVERSION_MODE: str = "embedded"  # "embedded" (dev BackgroundTasks) | "worker" (external worker.py)
 

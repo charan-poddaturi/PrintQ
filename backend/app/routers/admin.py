@@ -2,16 +2,57 @@ import secrets
 import string
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 from slugify import slugify
 
 from app.database import get_db
 from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule, Settlement
-from app.auth import get_current_user, require_admin, hash_password, create_access_token
+from app.auth import (
+    ADMIN_COOKIE_NAME,
+    get_current_user,
+    require_admin,
+    hash_password,
+    verify_password,
+    create_access_token,
+)
+from app.schemas import LoginRequest
 from app.config import settings
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+@router.post("/login")
+async def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == body.email).first()
+    if not user or not verify_password(body.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="Account inactive")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Platform admin account required")
+
+    token = create_access_token({"sub": user.email, "role": user.role, "shop_id": None})
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=24 * 3600,
+        path="/",
+    )
+    return {"ok": True, "role": user.role, "email": user.email}
+
+
+@router.post("/logout")
+async def admin_logout(response: Response):
+    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,4 @@
 const API = '';
-let TOKEN = localStorage.getItem('printq_admin_token') || '';
 
 function esc(s) {
   return String(s ?? '')
@@ -10,8 +9,12 @@ function esc(s) {
     .replace(/'/g, '&#39;');
 }
 
-function authHeaders() {
-  return { 'Content-Type': 'application/json', 'Authorization': `Bearer ${TOKEN}` };
+function apiFetch(url, opts = {}) {
+  const headers = Object.assign(
+    { 'Content-Type': 'application/json', 'X-Requested-With': 'PrintQ' },
+    opts.headers || {},
+  );
+  return fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
 }
 
 function fmt(n) {
@@ -28,18 +31,15 @@ async function doLogin() {
   const pwd   = document.getElementById('loginPwd').value;
   document.getElementById('loginErr').style.display = 'none';
   try {
-    const r = await fetch(`${API}/api/dashboard/auth/login`, {
+    const r = await apiFetch(`${API}/api/admin/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password: pwd }),
     });
-    if (!r.ok) throw new Error('Invalid credentials');
-    const d = await r.json();
-    if (d.role !== 'admin' || d.shop_id) {
-      throw new Error('This is the Platform Admin Dashboard. Shop owners should sign in at /dashboard.');
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      throw new Error(err.detail || 'Invalid credentials');
     }
-    TOKEN = d.access_token;
-    localStorage.setItem('printq_admin_token', TOKEN);
+    localStorage.removeItem('printq_admin_token');
     showApp();
   } catch (e) {
     const el = document.getElementById('loginErr');
@@ -48,9 +48,9 @@ async function doLogin() {
   }
 }
 
-function logout() {
+async function logout() {
   localStorage.removeItem('printq_admin_token');
-  TOKEN = '';
+  try { await apiFetch(`${API}/api/admin/logout`, { method: 'POST' }); } catch (_) {}
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'flex';
 }
@@ -89,9 +89,8 @@ async function createShop() {
     return;
   }
   try {
-    const r = await fetch(`${API}/api/admin/shops`, {
+    const r = await apiFetch(`${API}/api/admin/shops`, {
       method: 'POST',
-      headers: authHeaders(),
       body: JSON.stringify({
         name,
         slug: slug || undefined,
@@ -129,7 +128,7 @@ async function createShop() {
 
 async function loadShops() {
   try {
-    const r = await fetch(`${API}/api/admin/shops`, { headers: authHeaders() });
+    const r = await apiFetch(`${API}/api/admin/shops`);
     if (r.status === 401) { logout(); return; }
     const shops = await r.json();
     const tbody = document.getElementById('shopsBody');
@@ -182,9 +181,8 @@ async function saveShopTerms(shopId, shopName) {
     return;
   }
   try {
-    const r = await fetch(`${API}/api/admin/shops/${shopId}`, {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, {
       method: 'PATCH',
-      headers: authHeaders(),
       body: JSON.stringify({ commission_pct: pct, plan }),
     });
     if (!r.ok) {
@@ -203,9 +201,8 @@ async function saveShopTerms(shopId, shopName) {
 
 async function toggleShop(shopId, active) {
   try {
-    const r = await fetch(`${API}/api/admin/shops/${shopId}`, {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, {
       method: 'PATCH',
-      headers: authHeaders(),
       body: JSON.stringify({ is_active: active }),
     });
     if (!r.ok) throw new Error('Failed');
@@ -217,7 +214,7 @@ async function toggleShop(shopId, active) {
 
 async function loadCommission() {
   try {
-    const r = await fetch(`${API}/api/admin/commission`, { headers: authHeaders() });
+    const r = await apiFetch(`${API}/api/admin/commission`);
     if (!r.ok) return;
     const d = await r.json();
     document.getElementById('gmvTotal').textContent = '₹' + (d.total_gmv || 0).toFixed(2);
@@ -257,9 +254,8 @@ async function loadCommission() {
 async function settleCommission(shopId, shopName, amount) {
   if (!confirm(`Confirm you collected ₹${amount} commission from ${shopName} for this month?`)) return;
   try {
-    const r = await fetch(`${API}/api/admin/shops/${shopId}/settle-commission`, {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/settle-commission`, {
       method: 'POST',
-      headers: authHeaders(),
     });
     if (!r.ok) throw new Error('Failed to mark settled');
     loadCommission();
@@ -268,7 +264,7 @@ async function settleCommission(shopId, shopName, amount) {
   }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btnSignIn').addEventListener('click', doLogin);
   document.getElementById('btnLogout').addEventListener('click', logout);
   document.getElementById('shopName').addEventListener('input', autoSlug);
@@ -297,5 +293,8 @@ document.addEventListener('DOMContentLoaded', () => {
     settleCommission(Number(btn.dataset.shopId), btn.dataset.shopName || '', btn.dataset.amount || '0');
   });
 
-  if (TOKEN) showApp();
+  try {
+    const probe = await apiFetch(`${API}/api/admin/shops`);
+    if (probe.ok) showApp();
+  } catch (_) {}
 });

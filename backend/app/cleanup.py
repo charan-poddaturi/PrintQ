@@ -4,6 +4,7 @@ Run periodically (e.g., every hour) to delete files older than AUTO_DELETE_HOURS
 Call cleanup_old_files() from a scheduler or background thread.
 """
 
+import glob
 import logging
 import os
 from datetime import datetime, timedelta
@@ -17,8 +18,35 @@ logger = logging.getLogger(__name__)
 TERMINAL_STATUSES = {"collected", "cancelled", "failed"}
 
 
+def _delete_job_file_artifacts(jf: JobFile) -> int:
+    deleted = 0
+    up_root = os.path.abspath(settings.UPLOAD_DIR)
+    for rel_path in [jf.stored_path, jf.pdf_path, jf.thumbnail_path]:
+        if not rel_path:
+            continue
+        abs_path = os.path.join(up_root, rel_path)
+        if os.path.exists(abs_path):
+            try:
+                os.remove(abs_path)
+                deleted += 1
+            except OSError as e:
+                logger.warning(f"Could not delete {abs_path}: {e}")
+    if jf.pdf_path:
+        abs_pdf = os.path.join(up_root, jf.pdf_path)
+        for nup_file in glob.glob(f"{abs_pdf}_nup*.pdf"):
+            try:
+                os.remove(nup_file)
+                deleted += 1
+            except OSError:
+                pass
+    jf.stored_path = ""
+    jf.pdf_path = None
+    jf.thumbnail_path = None
+    return deleted
+
+
 def cleanup_old_files():
-    """Delete uploaded/converted files for jobs older than AUTO_DELETE_HOURS."""
+    """Delete uploaded/converted/N-up files for jobs or orphan uploads older than AUTO_DELETE_HOURS."""
     db = SessionLocal()
     cutoff = datetime.utcnow() - timedelta(hours=settings.AUTO_DELETE_HOURS)
     try:
@@ -31,22 +59,7 @@ def cleanup_old_files():
         for job in old_jobs:
             files = db.query(JobFile).filter(JobFile.job_id == job.id).all()
             for jf in files:
-                for rel_path in [jf.stored_path, jf.pdf_path, jf.thumbnail_path]:
-                    if not rel_path:
-                        continue
-                    abs_path = os.path.join(
-                        os.path.abspath(settings.UPLOAD_DIR), rel_path
-                    )
-                    if os.path.exists(abs_path):
-                        try:
-                            os.remove(abs_path)
-                            deleted_files += 1
-                        except OSError as e:
-                            logger.warning(f"Could not delete {abs_path}: {e}")
-                # Clear paths in DB so we don't retry
-                jf.stored_path = ""
-                jf.pdf_path = None
-                jf.thumbnail_path = None
+                deleted_files += _delete_job_file_artifacts(jf)
 
         orphan_files = (
             db.query(JobFile)
@@ -54,19 +67,7 @@ def cleanup_old_files():
             .all()
         )
         for jf in orphan_files:
-            for rel_path in [jf.stored_path, jf.pdf_path, jf.thumbnail_path]:
-                if not rel_path:
-                    continue
-                abs_path = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_path)
-                if os.path.exists(abs_path):
-                    try:
-                        os.remove(abs_path)
-                        deleted_files += 1
-                    except OSError as e:
-                        logger.warning(f"Could not delete {abs_path}: {e}")
-            jf.stored_path = ""
-            jf.pdf_path = None
-            jf.thumbnail_path = None
+            deleted_files += _delete_job_file_artifacts(jf)
         db.commit()
         if deleted_files:
             logger.info(f"Cleanup: deleted {deleted_files} files from {len(old_jobs)} old jobs")

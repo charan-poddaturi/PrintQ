@@ -1787,23 +1787,101 @@ def test_p3_etag_304_and_static_cache_and_visibility_backoff():
 
     st1 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status")
     assert st1.status_code == 200
+    assert "private" in st1.headers.get("Cache-Control", "") and "no-store" in st1.headers.get("Cache-Control", "")
     etag = st1.headers.get("ETag")
     assert etag, "GET /jobs/{token}/status must return ETag header"
     st2 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status", headers={"If-None-Match": etag})
     assert st2.status_code == 304
+    assert "private" in st2.headers.get("Cache-Control", "") and "no-store" in st2.headers.get("Cache-Control", "")
 
     login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
     h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q1 = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
     assert q1.status_code == 200
+    assert "private" in q1.headers.get("Cache-Control", "") and "no-store" in q1.headers.get("Cache-Control", "")
     q_etag = q1.headers.get("ETag")
     assert q_etag, "GET /api/dashboard/queue must return ETag header"
     q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**h, "If-None-Match": q_etag})
     assert q2.status_code == 304
+    assert "private" in q2.headers.get("Cache-Control", "") and "no-store" in q2.headers.get("Cache-Control", "")
 
-    js = requests.get(f"{BASE}/static/admin.js")
-    assert js.status_code == 200 and "max-age=" in js.headers.get("Cache-Control", "")
+    import re
+    adm = requests.get(f"{BASE}/admin")
+    assert "no-cache" in adm.headers.get("Cache-Control", "")
+    m = re.search(r'/static/admin\.js\?v=[0-9a-f]+', adm.text)
+    assert m, "admin HTML must embed hashed /static/admin.js?v=..."
+    js_ver = requests.get(f"{BASE}{m.group(0)}")
+    assert js_ver.status_code == 200 and "immutable" in js_ver.headers.get("Cache-Control", "")
+    js_unver = requests.get(f"{BASE}/static/admin.js")
+    assert js_unver.status_code == 200 and "no-cache" in js_unver.headers.get("Cache-Control", "")
+
+    for html_path in ("/", "/dashboard"):
+        r_html = requests.get(f"{BASE}{html_path}")
+        assert r_html.status_code == 200 and "no-cache" in r_html.headers.get("Cache-Control", "")
 
     front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
     assert "visibilitychange" in (front / "index.html").read_text(encoding="utf-8")
     assert "visibilitychange" in (front / "dashboard.html").read_text(encoding="utf-8")
+
+
+def test_item4_proxy_ip_csrf_cookie_and_unattached_thumbnail(monkeypatch):
+    """Item 4+5: XFF spoofing blocked, admin uses HttpOnly SameSite cookie + CSRF header, and unattached thumbnails work."""
+    import io, pathlib, pypdf
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+    from app.ratelimit import get_client_ip
+
+    # 1. Rate-limiter IP spoofing check
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+    req_public_spoof = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.10"),
+        headers={"x-forwarded-for": "9.9.9.9"},
+    )
+    assert get_client_ip(req_public_spoof) == "198.51.100.10"
+
+    req_behind_docker_proxy = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"x-forwarded-for": "9.9.9.9, 203.0.113.5"},
+    )
+    assert get_client_ip(req_behind_docker_proxy) == "203.0.113.5"
+
+    req_behind_render_cgnat = SimpleNamespace(
+        client=SimpleNamespace(host="100.64.1.5"),
+        headers={"x-forwarded-for": "1.1.1.1, 192.0.2.44"},
+    )
+    assert get_client_ip(req_behind_render_cgnat) == "192.0.2.44"
+
+    # 2. Admin HttpOnly SameSite cookie auth + CSRF header + zero localStorage token
+    client = TestClient(fastapi_app)
+    r_login = client.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert r_login.status_code == 200
+    set_cookie = r_login.headers.get("set-cookie", "").lower()
+    assert "httponly" in set_cookie and "samesite=lax" in set_cookie
+    assert client.get("/api/admin/shops").status_code == 200
+    # Cookie mutation without X-Requested-With rejected (403); with X-Requested-With allowed (non-403)
+    assert client.post("/api/admin/shops/999999/settle-commission").status_code == 403
+    assert client.post("/api/admin/shops/999999/settle-commission", headers={"X-Requested-With": "PrintQ"}).status_code == 404
+    client.post("/api/admin/logout")
+    assert client.get("/api/admin/shops").status_code == 401
+
+    admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert "localStorage.setItem" not in admin_js
+
+    # 3. Unattached uploaded file thumbnail works BEFORE job creation
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("pre_thumb.pdf", buf.getvalue(), "application/pdf")}).json()
+    jid, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        st = requests.get(f"{BASE}/s/test-shop/files/{jid}", params={"secret": sec}).json()
+        if st["upload_status"] in ("ready", "error"):
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["thumbnail_url"]
+    th = requests.get(f"{BASE}{st['thumbnail_url']}")
+    assert th.status_code == 200 and th.content.startswith(b"\x89PNG")

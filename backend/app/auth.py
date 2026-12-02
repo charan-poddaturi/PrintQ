@@ -4,13 +4,14 @@ import time
 import bcrypt as _bcrypt
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login")
+ADMIN_COOKIE_NAME = "printq_admin_session"
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login", auto_error=False)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 
@@ -46,7 +47,8 @@ def decode_access_token(token: str) -> dict:
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
     from app.models import User
@@ -56,6 +58,18 @@ async def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    used_cookie = False
+    if not token:
+        token = request.cookies.get(ADMIN_COOKIE_NAME)
+        used_cookie = bool(token)
+    if not token:
+        raise credentials_exception
+    if used_cookie and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if request.headers.get("x-requested-with") != "PrintQ":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing CSRF protection header",
+            )
     payload = decode_access_token(token)
     email: str = payload.get("sub")
     if email is None:

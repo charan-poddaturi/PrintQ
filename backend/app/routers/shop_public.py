@@ -114,7 +114,7 @@ async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_
             config_json = json.dumps(_shop_config_json(shop, db)).replace("</", "<\\/")
             script_tag = f"<script>window.SHOP_CONFIG={config_json};</script>"
             html = html.replace("</body>", f"{script_tag}\n</body>")
-            return HTMLResponse(content=html)
+            return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
     return JSONResponse(content=_shop_config_json(shop, db))
 
@@ -455,7 +455,11 @@ async def get_signed_thumbnail(
     db: Session = Depends(get_db),
 ):
     shop = get_shop_or_404(shop_slug, db)
-    q = db.query(JobFile).join(Job, JobFile.job_id == Job.id).filter(Job.shop_id == shop.id)
+    q = (
+        db.query(JobFile)
+        .outerjoin(Job, JobFile.job_id == Job.id)
+        .filter(or_(JobFile.shop_id == shop.id, Job.shop_id == shop.id))
+    )
     jf = q.filter(JobFile.public_id == job_file_id).first()
     if not jf and job_file_id.isdigit():
         jf = q.filter(JobFile.id == int(job_file_id)).first()
@@ -466,7 +470,7 @@ async def get_signed_thumbnail(
     abs_thumb = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.thumbnail_path)
     if not os.path.exists(abs_thumb):
         raise HTTPException(status_code=404, detail="Thumbnail file missing")
-    return FileResponse(abs_thumb, media_type="image/png")
+    return FileResponse(abs_thumb, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 # ---------------------------------------------------------------------------
@@ -875,8 +879,8 @@ async def job_status(shop_slug: str, token: str, request: Request, db: Session =
     etag_src = f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}:{queue_position}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-    return JSONResponse(content=out.model_dump(mode="json"), headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
+    return JSONResponse(content=out.model_dump(mode="json"), headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
 
 @router.get("/jobs/{token}/upi-qr.svg")

@@ -159,7 +159,7 @@ async def get_queue(
     etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{job_sig}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
     payload = {
         "agent_online": agent_online,
@@ -172,7 +172,7 @@ async def get_queue(
         "shop_slug": shop.slug,
         "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
     }
-    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
 
 # ---------------------------------------------------------------------------

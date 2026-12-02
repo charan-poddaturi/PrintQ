@@ -19,7 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
+    """Upgrade schema and safely migrate legacy placeholder jobs & duplicate tokens."""
     op.create_table(
         'shop_token_counters',
         sa.Column('id', sa.Integer(), nullable=False),
@@ -37,13 +37,48 @@ def upgrade() -> None:
     with op.batch_alter_table('jobs', schema=None) as batch_op:
         batch_op.add_column(sa.Column('token_date', sa.String(), nullable=True))
         batch_op.create_index(batch_op.f('ix_jobs_token_date'), ['token_date'], unique=False)
-        batch_op.create_unique_constraint('uq_jobs_shop_token_date', ['shop_id', 'token_date', 'token'])
 
     with op.batch_alter_table('job_files', schema=None) as batch_op:
         batch_op.alter_column('job_id', existing_type=sa.Integer(), nullable=True)
         batch_op.add_column(sa.Column('shop_id', sa.Integer(), nullable=True))
         batch_op.create_index(batch_op.f('ix_job_files_shop_id'), ['shop_id'], unique=False)
         batch_op.create_foreign_key('fk_job_files_shop_id_shops', 'shops', ['shop_id'], ['id'])
+
+    bind = op.get_bind()
+
+    # 1. Backfill JobFile.shop_id from owning Job and unlink legacy __upload__ placeholder jobs cleanly
+    bind.execute(sa.text(
+        "UPDATE job_files SET shop_id = (SELECT shop_id FROM jobs WHERE jobs.id = job_files.job_id) "
+        "WHERE shop_id IS NULL AND job_id IS NOT NULL"
+    ))
+    placeholder_rows = bind.execute(sa.text("SELECT id FROM jobs WHERE customer_name = '__upload__'")).fetchall()
+    placeholder_ids = [r[0] for r in placeholder_rows]
+    if placeholder_ids:
+        for pid in placeholder_ids:
+            bind.execute(sa.text("UPDATE job_files SET job_id = NULL, attached_at = NULL WHERE job_id = :pid"), {"pid": pid})
+            bind.execute(sa.text("DELETE FROM audit_log WHERE job_id = :pid"), {"pid": pid})
+            bind.execute(sa.text("DELETE FROM commission_ledger WHERE job_id = :pid"), {"pid": pid})
+            bind.execute(sa.text("DELETE FROM jobs WHERE id = :pid"), {"pid": pid})
+
+    # 2. Backfill token_date and deterministically deduplicate any legacy same-day duplicate tokens (keeping newest row)
+    job_rows = bind.execute(sa.text(
+        "SELECT id, shop_id, token, created_at FROM jobs ORDER BY created_at DESC, id DESC"
+    )).fetchall()
+    seen_tokens: set[tuple[int, str, str]] = set()
+    for jid, sid, tok, created_at in job_rows:
+        t_date = str(created_at)[:10] if created_at else "1970-01-01"
+        new_tok = tok
+        if (sid, t_date, new_tok) in seen_tokens:
+            new_tok = f"{tok}~{jid}"
+        seen_tokens.add((sid, t_date, new_tok))
+        bind.execute(
+            sa.text("UPDATE jobs SET token_date = :td, token = :tok WHERE id = :id"),
+            {"td": t_date, "tok": new_tok, "id": jid},
+        )
+
+    # 3. Now safe to apply unique constraint (shop_id, token_date, token)
+    with op.batch_alter_table('jobs', schema=None) as batch_op:
+        batch_op.create_unique_constraint('uq_jobs_shop_token_date', ['shop_id', 'token_date', 'token'])
 
 
 def downgrade() -> None:

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import pathlib
 import logging
@@ -9,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import RedirectResponse, JSONResponse, FileResponse
+from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 
 from app.config import settings
 from app.routers import shop_public, jobs, dashboard, admin
@@ -116,26 +117,41 @@ app.include_router(qr_router.router)
 FRONTEND_DIR = pathlib.Path(__file__).parent.parent.parent / "frontend"
 
 
+def _admin_js_hash() -> str:
+    p = FRONTEND_DIR / "admin.js"
+    if not p.exists():
+        return "0"
+    return hashlib.sha256(p.read_bytes()).hexdigest()[:10]
+
+
 @app.get("/dashboard", include_in_schema=False)
 async def dashboard_page():
     p = FRONTEND_DIR / "dashboard.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
 
 
 @app.get("/admin", include_in_schema=False)
 async def admin_page():
     p = FRONTEND_DIR / "admin.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    if not p.exists():
+        return RedirectResponse("/docs")
+    html = p.read_text(encoding="utf-8")
+    ver = _admin_js_hash()
+    html = html.replace('src="/static/admin.js"', f'src="/static/admin.js?v={ver}"')
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/static/admin.js", include_in_schema=False)
-async def admin_js():
+async def admin_js(v: str | None = None):
     p = FRONTEND_DIR / "admin.js"
-    return FileResponse(
-        str(p),
-        media_type="application/javascript",
-        headers={"Cache-Control": "public, max-age=300"},
-    ) if p.exists() else RedirectResponse("/docs")
+    if not p.exists():
+        return RedirectResponse("/docs")
+    cc = (
+        "public, max-age=31536000, immutable"
+        if v and v == _admin_js_hash()
+        else "public, no-cache"
+    )
+    return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": cc})
 
 
 @app.get("/health")
@@ -158,7 +174,7 @@ async def network_info(request: Request):
 @app.get("/", include_in_schema=False)
 async def root():
     p = FRONTEND_DIR / "portal.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
 
 
 @app.exception_handler(404)

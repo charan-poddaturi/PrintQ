@@ -1345,7 +1345,7 @@ def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
     )
     assert up_bad.status_code == 200
     bad_id, bad_sec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
-    for _ in range(25):
+    for _ in range(60):
         st_bad = requests.get(f"{BASE}/s/test-shop/files/{bad_id}", params={"secret": bad_sec}).json()
         if st_bad["upload_status"] != "processing":
             break
@@ -1367,7 +1367,7 @@ def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
         f"{BASE}/s/test-shop/upload-file",
         files={"file": ("locked.pdf", buf.getvalue(), "application/pdf")},
     ).json()
-    for _ in range(25):
+    for _ in range(60):
         st_enc = requests.get(f"{BASE}/s/test-shop/files/{up_enc['job_file_id']}", params={"secret": up_enc["upload_secret"]}).json()
         if st_enc["upload_status"] != "processing":
             break

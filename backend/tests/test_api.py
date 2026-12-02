@@ -2105,16 +2105,18 @@ def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
         headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes={len(full.content) + 10}-"},
     ).status_code == 416
 
-    # Pairing code lookup & exchange
+    # Pairing code lookup & exchange (on-demand one-time code)
     login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     qr_d = requests.get(f"{BASE}/api/dashboard/shop/qr-data", headers=dash_h).json()
-    pair_code = qr_d["pairing_code"]
+    assert "pairing_code" not in qr_d
+    pair_resp = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()
+    pair_code = pair_resp["pairing_code"]
     assert pair_code.startswith("PQ-")
     paired = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": pair_code})
     assert paired.status_code == 200
     assert paired.json()["api_key"] == TEST_API_KEY
-    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCOD"}).status_code == 401
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCODEX"}).status_code == 401
 
 
 def test_2b_caddy_http3_compression_timeouts():
@@ -2570,3 +2572,78 @@ def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
             proc.kill()
         srv_log_f.close()
         eng.dispose()
+
+
+def test_2_one_time_pairing_code_security():
+    """Item 2: Pairing codes are random >=8 chars (no lookalikes), hashed, expire in 15m, burned on use, lockout after 5 failures, non-ASCII 401, 1000 guesses hit 429."""
+    from datetime import datetime, timedelta
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.models import Shop
+    from app import ratelimit
+
+    client = TestClient(fastapi_app)
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    # 1. Non-ASCII input returns 401, never 500
+    for bad in ("PQ-1-ТЕСТ1234", "પ્રિન્ટ123", "PQ-1-café1234"):
+        r_nonascii = client.post("/api/jobs/pair", json={"pairing_code": bad})
+        assert r_nonascii.status_code == 401, f"Non-ASCII returned {r_nonascii.status_code}: {r_nonascii.text}"
+
+    # 2. On-demand code generation: random, >=8 secret chars, no look-alikes (0, O, 1, I, L), stored hashed
+    r_gen1 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h)
+    assert r_gen1.status_code == 200, r_gen1.text
+    code1 = r_gen1.json()["pairing_code"]
+    r_gen2 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h)
+    assert r_gen2.status_code == 200
+    code2 = r_gen2.json()["pairing_code"]
+    assert code1 != code2, "Pairing codes must be random, not deterministic"
+    secret_part = "".join(code2.split("-")[2:])
+    assert len(secret_part) >= 8
+    assert not any(c in secret_part for c in "01ILO"), f"Look-alike character in {secret_part}"
+
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        assert shop.pairing_code_hash and secret_part not in shop.pairing_code_hash
+        assert shop.pairing_code_expires_at is not None
+    finally:
+        db.close()
+
+    # 3. Valid code works once and is burned on first use (reuse -> 401)
+    r_ok = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
+    assert r_ok.status_code == 200 and r_ok.json()["api_key"] == TEST_API_KEY
+    r_reuse = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
+    assert r_reuse.status_code == 401, f"Reused pairing code returned {r_reuse.status_code}"
+
+    # 4. Expired code (>15m) returns 401
+    code3 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        shop.pairing_code_expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code3}).status_code == 401
+
+    # 5. Admin on-demand code & 5-failure lockout + 1000 wrong guesses -> 429
+    code4 = requests.post(f"{BASE}/api/admin/shops/1/pairing-code", headers=dash_h).json()["pairing_code"]
+    assert code4.startswith("PQ-1-")
+    ratelimit._BUCKETS.clear()
+    statuses = [client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-ZZZZ{i:04d}"}).status_code for i in range(1000)]
+    assert 429 in statuses, f"Expected 429 in 1000 wrong guesses, got {set(statuses)}"
+    assert statuses[4] == 429 or statuses[5] == 429, f"Expected per-shop lockout by 5-6th attempt, got {statuses[:10]}"
+
+    # Clean up rate limit & lockout state for downstream tests
+    ratelimit._BUCKETS.clear()
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        shop.pairing_failed_attempts = 0
+        shop.pairing_locked_until = None
+        db.commit()
+    finally:
+        db.close()

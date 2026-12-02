@@ -1759,7 +1759,10 @@
         <div class="qr-wrap">
           <div style="font-size:13px;color:var(--grey-400);margin-bottom:8px;">Customer order page link:</div>
           <div class="qr-url">${esc(url)}</div>
-          ${data.pairing_code ? `<div style="margin:10px 0;padding:10px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);"><strong>Agent Pairing Code:</strong> <code style="font-size:15px;font-weight:800;color:var(--indigo);">${esc(data.pairing_code)}</code></div>` : ''}
+          <div id="dash-pair-box" style="margin:10px 0;padding:10px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+            <button type="button" class="btn btn-secondary" onclick="generateDashPairingCode()">🔑 Generate Pairing Code (15 min, one-time)</button>
+            <div id="dash-pair-out" style="margin-top:6px;font-size:13px;color:var(--grey-600);">${data.pairing_code_active ? 'An active one-time pairing code exists. Generate a new one if needed.' : 'Click to generate a one-time pairing code for the shop PC agent.'}</div>
+          </div>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
             <a href="${esc(url)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Open Link</a>
             <button type="button" class="btn btn-secondary" onclick="window.print()">🖨 Print QR Sheet</button>
@@ -1776,6 +1779,22 @@
       wrap.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
     }
   }
+
+  async function generateDashPairingCode() {
+    const out = document.getElementById('dash-pair-out');
+    if (out) out.textContent = 'Generating one-time code...';
+    try {
+      const res = await fetch('/api/dashboard/shop/pairing-code', { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not generate pairing code');
+      if (out) {
+        out.innerHTML = '<strong>One-Time Pairing Code:</strong> <code style="font-size:16px;font-weight:800;color:var(--indigo);">' + esc(data.pairing_code) + '</code> <span style="color:var(--grey-500);">(expires in 15 min, single use)</span>';
+      }
+    } catch (e) {
+      if (out) out.textContent = e.message;
+    }
+  }
+  window.generateDashPairingCode = generateDashPairingCode;
 
   /* ── Unauth handler ── */
   function handleUnauth() {

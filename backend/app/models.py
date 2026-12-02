@@ -33,6 +33,10 @@ class Shop(Base):
     razorpay_account_id = Column(String, nullable=True)
     upi_id = Column(String, nullable=True)
     auto_print = Column(Boolean, default=True)
+    pairing_code_hash = Column(String, nullable=True)
+    pairing_code_expires_at = Column(DateTime, nullable=True)
+    pairing_failed_attempts = Column(Integer, default=0, nullable=False)
+    pairing_locked_until = Column(DateTime, nullable=True)
 
 
 class User(Base):

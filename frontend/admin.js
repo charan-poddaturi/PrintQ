@@ -162,6 +162,7 @@ async function loadShops() {
           : '<span class="badge badge-red">Disabled</span>'}</td>
         <td>${esc(fmtDate(s.created_at))}</td>
         <td style="white-space:nowrap">
+          <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="save-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💾 Save</button>
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
@@ -265,6 +266,17 @@ async function settleCommission(shopId, shopName, amount) {
   }
 }
 
+async function newPairingCode(shopId, shopName) {
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/pairing-code`, { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'Failed to generate pairing code');
+    alert(`One-time pairing code for ${shopName} (valid 15 min, single use):\n\n${d.pairing_code}`);
+  } catch (e) {
+    alert('Error: ' + e.message);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btnSignIn').addEventListener('click', doLogin);
   document.getElementById('btnLogout').addEventListener('click', logout);
@@ -280,6 +292,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = e.target.closest('button[data-action]');
     if (!btn) return;
     const id = Number(btn.dataset.shopId);
+    if (btn.dataset.action === 'pair-code') newPairingCode(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'save-shop') saveShopTerms(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'toggle-shop') toggleShop(id, btn.dataset.active === '1');
   });

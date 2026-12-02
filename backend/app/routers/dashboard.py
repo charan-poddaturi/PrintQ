@@ -434,7 +434,8 @@ async def get_shop_settings(
     shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
-    from app.auth import pairing_code_for_shop
+    now = datetime.utcnow()
+    pair_active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
     return {
         "id": shop.id,
         "name": shop.name,
@@ -447,7 +448,8 @@ async def get_shop_settings(
         "min_order": shop.min_order or 0.0,
         "upi_id": shop.upi_id,
         "api_key": shop.api_key,
-        "pairing_code": pairing_code_for_shop(shop),
+        "pairing_code_active": pair_active,
+        "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
         "commission_pct": shop.commission_pct,
@@ -530,14 +532,32 @@ async def get_qr_data(
         raise HTTPException(status_code=404, detail="Shop not found")
 
     from app.network import get_effective_base_url
-    from app.auth import pairing_code_for_shop
     base = get_effective_base_url(request)
     shop_url = f"{base.rstrip('/')}/s/{shop.slug}"
+    now = datetime.utcnow()
+    pair_active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
     return {
         "url": shop_url,
         "shop_url": shop_url,
         "qr_image_url": f"/api/shop/{shop.slug}/qr.png",
-        "pairing_code": pairing_code_for_shop(shop),
+        "pairing_code_active": pair_active,
+        "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
+    }
+
+
+@router.post("/shop/pairing-code")
+async def dashboard_generate_pairing_code(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mint and show a fresh random 15-minute one-time pairing code on demand."""
+    shop = _require_shop(current_user, db)
+    from app.auth import generate_pairing_code
+    code, exp = generate_pairing_code(shop, db)
+    return {
+        "pairing_code": code,
+        "expires_at": exp.isoformat(),
+        "ttl_minutes": 15,
     }
 
 

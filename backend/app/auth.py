@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import secrets
 import time
 import bcrypt as _bcrypt
 from jose import JWTError, jwt
@@ -113,23 +114,124 @@ def verify_file_token(file_id: int, sig: str, exp: int) -> bool:
     return hmac.compare_digest(expected, sig)
 
 
-def pairing_code_for_shop(shop) -> str:
-    """Return deterministic, short pairing code for a shop (rotates if api_key changes)."""
-    msg = f"pair:{shop.id}:{shop.api_key}".encode()
-    tag = hmac.new(settings.SECRET_KEY.encode(), msg, hashlib.sha256).hexdigest()[:6].upper()
-    return f"PQ-{shop.id}-{tag}"
+PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # excludes 0, O, 1, I, L
+PAIRING_SECRET_LEN = 8
+PAIRING_TTL_MINUTES = 15
+PAIRING_MAX_FAILURES = 5
+PAIRING_LOCKOUT_MINUTES = 15
 
 
-def verify_pairing_code(code: str, db):
-    """Resolve a pairing code (e.g. PQ-1-A1B2C3) to an active Shop, else None."""
+def _hash_pairing_secret(shop_id: int, secret_norm: str) -> str:
+    msg = f"pair:{shop_id}:{secret_norm}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def parse_pairing_code(code: str) -> tuple[int, str] | None:
+    """Parse PQ-<shop_id>-<secret> strictly as ASCII without raising on non-ASCII."""
+    raw = str(code or "").strip()
+    if not raw or not raw.isascii():
+        return None
+    parts = raw.upper().split("-")
+    if len(parts) < 3 or parts[0] != "PQ" or not parts[1].isdigit():
+        return None
+    secret_norm = "".join(parts[2:])
+    if len(secret_norm) < PAIRING_SECRET_LEN:
+        return None
+    return int(parts[1]), secret_norm
+
+
+def parse_pairing_shop_id(code: str) -> int | None:
+    """Extract numeric shop_id prefix for per-shop rate limiting, or None."""
+    raw = str(code or "").strip()
+    if not raw or not raw.isascii():
+        return None
+    parts = raw.upper().split("-")
+    if len(parts) >= 2 and parts[0] == "PQ" and parts[1].isdigit():
+        return int(parts[1])
+    return None
+
+
+def generate_pairing_code(shop, db) -> tuple[str, datetime]:
+    """Mint a random 8-char one-time pairing code (no look-alikes), store hashed with 15m expiry."""
+    secret = "".join(secrets.choice(PAIRING_ALPHABET) for _ in range(PAIRING_SECRET_LEN))
+    expires_at = datetime.utcnow() + timedelta(minutes=PAIRING_TTL_MINUTES)
+    shop.pairing_code_hash = _hash_pairing_secret(shop.id, secret)
+    shop.pairing_code_expires_at = expires_at
+    shop.pairing_failed_attempts = 0
+    shop.pairing_locked_until = None
+    db.commit()
+    return f"PQ-{shop.id}-{secret[:4]}-{secret[4:]}", expires_at
+
+
+def verify_and_consume_pairing_code(code: str, db):
+    """
+    Validate a one-time pairing code cleanly against stored hash & 15m TTL, burn on first use,
+    and enforce per-shop 5-failure lockout. Non-ASCII inputs return None cleanly (never 500).
+    """
     from app.models import Shop
 
-    raw = (code or "").strip().upper()
-    parts = raw.split("-")
-    if len(parts) != 3 or parts[0] != "PQ" or not parts[1].isdigit():
+    parsed = parse_pairing_code(code)
+    if parsed is None:
         return None
-    shop = db.query(Shop).filter(Shop.id == int(parts[1]), Shop.is_active == True).first()
+    shop_id, secret_norm = parsed
+    shop = db.query(Shop).filter(Shop.id == shop_id, Shop.is_active == True).first()
     if not shop:
         return None
-    expected = pairing_code_for_shop(shop)
-    return shop if hmac.compare_digest(expected, raw) else None
+
+    now = datetime.utcnow()
+    if shop.pairing_locked_until and shop.pairing_locked_until > now:
+        retry_sec = max(1, int((shop.pairing_locked_until - now).total_seconds()) + 1)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed pairing attempts. Wait 15 minutes or generate a fresh code.",
+            headers={"Retry-After": str(retry_sec)},
+        )
+
+    candidate_hash = _hash_pairing_secret(shop.id, secret_norm)
+    matches = bool(
+        shop.pairing_code_hash
+        and shop.pairing_code_expires_at
+        and shop.pairing_code_expires_at > now
+        and hmac.compare_digest(shop.pairing_code_hash.encode("ascii"), candidate_hash.encode("ascii"))
+    )
+
+    if not matches:
+        fails = (shop.pairing_failed_attempts or 0) + 1
+        shop.pairing_failed_attempts = fails
+        if fails >= PAIRING_MAX_FAILURES:
+            shop.pairing_locked_until = now + timedelta(minutes=PAIRING_LOCKOUT_MINUTES)
+            shop.pairing_code_hash = None
+            shop.pairing_code_expires_at = None
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed pairing attempts. Shop pairing locked for 15 minutes.",
+                headers={"Retry-After": str(PAIRING_LOCKOUT_MINUTES * 60)},
+            )
+        db.commit()
+        return None
+
+    # Atomic single-use burn (safe under --workers 2 / concurrent Postgres)
+    updated = (
+        db.query(Shop)
+        .filter(
+            Shop.id == shop.id,
+            Shop.is_active == True,
+            Shop.pairing_code_hash == candidate_hash,
+            Shop.pairing_code_expires_at > now,
+        )
+        .update(
+            {
+                Shop.pairing_code_hash: None,
+                Shop.pairing_code_expires_at: None,
+                Shop.pairing_failed_attempts: 0,
+                Shop.pairing_locked_until: None,
+            },
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    if updated != 1:
+        return None
+    db.refresh(shop)
+    return shop

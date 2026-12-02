@@ -149,7 +149,8 @@ async def create_shop(
     db.commit()
     db.refresh(shop)
 
-    from app.auth import pairing_code_for_shop
+    from app.auth import generate_pairing_code
+    p_code, p_exp = generate_pairing_code(shop, db)
     return {
         "id": shop.id,
         "name": shop.name,
@@ -159,9 +160,30 @@ async def create_shop(
         "plan": shop.plan,
         "is_active": shop.is_active,
         "api_key": api_key,
-        "pairing_code": pairing_code_for_shop(shop),
+        "pairing_code": p_code,
+        "pairing_code_expires_at": p_exp.isoformat(),
         "temp_password": temp_password,
         "created_at": shop.created_at.isoformat() if shop.created_at else None,
+    }
+
+
+@router.post("/shops/{shop_id}/pairing-code")
+async def admin_generate_pairing_code(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Generate and show a fresh random 15-minute one-time pairing code for a shop."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    from app.auth import generate_pairing_code
+    code, exp = generate_pairing_code(shop, db)
+    return {
+        "shop_id": shop.id,
+        "pairing_code": code,
+        "expires_at": exp.isoformat(),
+        "ttl_minutes": 15,
     }
 
 
@@ -174,11 +196,13 @@ async def list_shops(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    from app.auth import pairing_code_for_shop
+    from datetime import datetime
+    now = datetime.utcnow()
     shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
         job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
+        active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
         result.append({
             "id": shop.id,
             "name": shop.name,
@@ -188,7 +212,8 @@ async def list_shops(
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
             "commission_pct": shop.commission_pct,
-            "pairing_code": pairing_code_for_shop(shop),
+            "pairing_code_active": active,
+            "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if active else None,
             "job_count": job_count,
             "created_at": shop.created_at.isoformat() if shop.created_at else None,
         })

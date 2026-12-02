@@ -12,7 +12,8 @@ from app.database import get_db
 from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption
 from app.schemas import HeartbeatIn
 from app.config import settings
-from app.auth import verify_pairing_code
+from app.auth import parse_pairing_shop_id, verify_and_consume_pairing_code
+from app.ratelimit import enforce_rate_limit
 
 router = APIRouter(prefix="/api/jobs", tags=["agent"])
 
@@ -56,12 +57,22 @@ def _get_print_ready_pdf(abs_pdf: str, jf: JobFile) -> tuple[str, str, int]:
 
 
 @router.post("/pair")
-async def pair_agent(body: dict, db: Session = Depends(get_db)):
-    """Exchange a one-time-simple shop pairing code (e.g. PQ-1-A1B2C3) for agent credentials."""
+async def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
+    """Exchange a random one-time shop pairing code for agent credentials."""
     code = str(body.get("pairing_code") or "").strip()
-    shop = verify_pairing_code(code, db)
+    enforce_rate_limit(request, "pair_ip", settings.RATE_LIMIT_PAIR_PER_MIN, window_seconds=60)
+    shop_id_hint = parse_pairing_shop_id(code)
+    if shop_id_hint is not None:
+        enforce_rate_limit(
+            request,
+            "pair_shop",
+            settings.RATE_LIMIT_PAIR_SHOP_PER_MIN,
+            window_seconds=60,
+            subject_key=f"shop:{shop_id_hint}",
+        )
+    shop = verify_and_consume_pairing_code(code, db)
     if not shop:
-        raise HTTPException(status_code=401, detail="Invalid pairing code")
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
     return {
         "ok": True,
         "shop_id": shop.id,

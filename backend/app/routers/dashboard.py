@@ -173,6 +173,7 @@ async def get_queue(
         "paused_reason": paused_reason,
         "stalled_jobs": stalled_jobs,
         "auto_print": auto_print,
+        "enable_offline_queue": bool(settings.ENABLE_OFFLINE_QUEUE),
         "printer_names": printer_names,
         "shop_name": shop.name,
         "shop_slug": shop.slug,

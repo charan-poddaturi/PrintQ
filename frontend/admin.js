@@ -106,9 +106,10 @@ async function createShop() {
     const d = await r.json();
     document.getElementById('createResultBody').innerHTML = `
       <div style="margin-top:.5rem"><b>Shop:</b> ${esc(d.name)} (/${esc(d.slug)}) • <b>Plan:</b> ${esc(d.plan)} • <b>Commission:</b> ${esc(d.commission_pct)}%</div>
-      <div><b>API Key:</b> <code style="font-size:.78rem;word-break:break-all">${esc(d.api_key)}</code></div>
+      <div><b>Agent Pairing Code:</b> <code style="font-size:.95rem;font-weight:700">${esc(d.pairing_code || '')}</code></div>
       <div><b>Owner Login:</b> ${esc(email)}</div>
       <div><b>Temp Password:</b> <code>${esc(d.temp_password)}</code></div>
+      <div style="margin-top:.5rem"><a class="btn btn-sm btn-secondary" href="/api/shop/${esc(d.slug)}/qr.png" target="_blank" rel="noopener">🖨 Printable QR Poster</a></div>
       <div style="color:#92400e;margin-top:.5rem;font-size:.8rem">⚠️ Save these now — the password won't be shown again.</div>
     `;
     document.getElementById('createResult').style.display = 'block';

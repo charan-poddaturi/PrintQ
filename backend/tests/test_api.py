@@ -2257,3 +2257,44 @@ def test_3b_frontend_size_no_external_cdn_and_resumable_features():
         "retryFileUpload",
     ):
         assert marker in html, marker
+
+
+def test_4_dashboard_offline_queue_link_status_and_pairing():
+    """4: Dashboard mutations honor Idempotency-Key replays, UI ships offline action outbox + link status dot + Quick Print/pairing code."""
+    import pathlib
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
+    assert q.status_code == 200
+    assert q.json()["enable_offline_queue"] is True
+
+    # Create job and replay dashboard offline payment + status actions with Idempotency-Key
+    jr = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Dash Offline",
+            "customer_phone": "9876543299",
+            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    ).json()
+    jid = jr["job_id"]
+    idem_pay = {"Idempotency-Key": f"dash-pay-{jid}"}
+    p1 = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{jid}/payment",
+        headers={**h, **idem_pay},
+        json={"payment_status": "paid", "payment_method": "upi"},
+    )
+    p2 = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{jid}/payment",
+        headers={**h, **idem_pay},
+        json={"payment_status": "paid", "payment_method": "upi"},
+    )
+    assert p1.status_code == 200 and p2.status_code == 200
+    assert p2.headers.get("Idempotency-Replayed") == "true"
+
+    dash_html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
+    for marker in ("printq_dash_outbox", "flushDashOutbox", "Internet OK", "Offline, printing continues", "If-None-Match", "visibilitychange"):
+        assert marker in dash_html, marker
+    admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert "pairing_code" in admin_js

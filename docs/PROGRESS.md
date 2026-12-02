@@ -12,9 +12,10 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **Step 2c** Upgraded `agent/agent.py` with queued pre-download, HTTP Range resume + SHA-256 verification, `>= 5s` adaptive conditional polling (`ETag` + `since`), extended `pending_sync` outbox on heartbeat/status writes, bad-job isolation, one-code pairing, and offline localhost Quick Print (`127.0.0.1:8766`).
 - **Step 3a** Added DB-backed `Idempotency-Key` support (`idempotency.py`, `d2e3f4a5b6c7_3a_idempotency_keys.py`) across `POST /jobs`, `pay-intent`, `upload-chunk/*`, and dashboard mutations; subject-keyed NAT-safe rate limits (`50` concurrent customers behind 1 IP without 429); `GET /upload-chunk/{id}/status` + SHA-256 chunk/file checksums; and kill switches in `/s/{slug}/config`.
 - **Step 3b** Upgraded `frontend/index.html` (79 KB raw, 0 external CDNs/fonts): client-side photo downscaling (`<= 1654x2339`), adaptive 256 KB–1 MB resumable chunks with SHA-256 + reload/network-switch checkpoint + ETA + 1-tap Retry, `Idempotency-Key` submit/pay-intent headers, and persisted form + token across UPI app round-trips.
+- **Step 4** Added shop dashboard offline action queue (`printq_dash_outbox`, sequential `Idempotency-Key` replay on reconnect/visibility), live link-status dot (`Internet OK` / `Slow` / `Offline, printing continues`), Quick Print link, and pairing code + printable QR sheet in `/dashboard` & `/admin`.
 
 ## In Progress
-- **Step 4** Shop dashboard offline action queue + link status dot (`Internet OK` / `Slow` / `Offline, printing continues`) + Quick Print / pairing code visibility.
+- **Step 5** Production safety: structured logs with `X-Request-ID`, admin alerting (`alerts.py`), daily Postgres backup & restore verification script, realistic migration test + rollback doc, `docs/PILOT.md`, and `docs/RUNBOOK.md`.
 
 ## Next
 - **Step 4** Dashboard offline action queue + link status dot ("Internet OK" / "Slow" / "Offline, printing continues").

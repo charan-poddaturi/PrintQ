@@ -299,8 +299,14 @@
       <div class="shop-name" id="header-shop-name">Dashboard</div>
     </div>
     <div class="header-spacer"></div>
+    <div class="agent-dot" id="link-dot" style="background:#22c55e;"></div>
+    <div class="agent-label" id="link-label" style="margin-right:10px;">Internet OK</div>
     <div class="agent-dot" id="agent-dot"></div>
     <div class="agent-label" id="agent-label">Agent</div>
+    <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener" class="btn btn-sm"
+      style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;text-decoration:none;" title="Print walk-in files directly without internet">
+      🖨 Quick Print
+    </a>
     <a href="/" class="btn btn-sm"
       style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;text-decoration:none;">
       Portals
@@ -344,6 +350,7 @@
     </div>
     <div id="printer-fault-banner"></div>
     <div id="stalled-jobs-banner"></div>
+    <div id="outbox-banner"></div>
     <div id="queue-alert"></div>
     <div class="table-wrap">
       <table id="queue-table">
@@ -610,9 +617,107 @@
   let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
   let autoPrint   = false;
+  let enableOfflineQueue = true;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
   let unpaidOnly  = false;
   let lastPausedReason = '';
+
+  /* ── Link Status & Offline Action Outbox ── */
+  const OUTBOX_KEY = 'printq_dash_outbox';
+  function getOutbox() {
+    try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(_) { return []; }
+  }
+  function saveOutbox(list) {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); } catch(_) {}
+    renderOutboxBanner();
+  }
+  function genDashIdemKey() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'pqd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+  function setLinkStatus(state) {
+    const dot = document.getElementById('link-dot');
+    const lbl = document.getElementById('link-label');
+    if (!dot || !lbl) return;
+    if (state === 'offline') {
+      dot.style.background = '#ef4444';
+      lbl.textContent = 'Offline, printing continues';
+    } else if (state === 'slow') {
+      dot.style.background = '#f59e0b';
+      lbl.textContent = 'Slow';
+    } else {
+      dot.style.background = '#22c55e';
+      lbl.textContent = 'Internet OK';
+    }
+  }
+  function renderOutboxBanner() {
+    const el = document.getElementById('outbox-banner');
+    if (!el) return;
+    const list = getOutbox();
+    if (!list.length) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⏳ <strong>${list.length} offline action(s) queued</strong> (next: ${esc(list[0].label || 'update')}) — syncing automatically when back online.</span><button type="button" class="btn btn-sm btn-secondary" onclick="flushDashOutbox()">↻ Sync Now</button></div>`;
+  }
+  async function flushDashOutbox() {
+    if (!jwt) return;
+    const list = getOutbox();
+    if (!list.length) return;
+    const remaining = [...list];
+    while (remaining.length) {
+      const item = remaining[0];
+      try {
+        const res = await fetch(item.url, {
+          method: item.method,
+          headers: { ...authHeaders(), 'Idempotency-Key': item.idemKey },
+          body: item.body != null ? JSON.stringify(item.body) : undefined,
+        });
+        if (res.status === 401) { handleUnauth(); return; }
+        if (res.status >= 500) break;
+        remaining.shift();
+        saveOutbox(remaining);
+      } catch(_) {
+        setLinkStatus('offline');
+        break;
+      }
+    }
+  }
+  window.flushDashOutbox = flushDashOutbox;
+
+  async function runOrQueueAction(method, url, body, label, optimisticFn) {
+    const idemKey = genDashIdemKey();
+    if (enableOfflineQueue && !navigator.onLine) {
+      const q = getOutbox();
+      q.push({ method, url, body, label, idemKey, ts: Date.now() });
+      saveOutbox(q);
+      setLinkStatus('offline');
+      if (optimisticFn) optimisticFn();
+      return { queued: true };
+    }
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { ...authHeaders(), 'Idempotency-Key': idemKey },
+        body: body != null ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) { handleUnauth(); return { unauth: true }; }
+      if (res.status >= 500 && enableOfflineQueue) throw new Error('Server unreachable');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Action failed');
+      }
+      setLinkStatus('ok');
+      return { ok: true, res };
+    } catch(e) {
+      if (enableOfflineQueue && (e.name === 'TypeError' || e.message === 'Server unreachable' || !navigator.onLine)) {
+        const q = getOutbox();
+        q.push({ method, url, body, label, idemKey, ts: Date.now() });
+        saveOutbox(q);
+        setLinkStatus('offline');
+        if (optimisticFn) optimisticFn();
+        return { queued: true };
+      }
+      throw e;
+    }
+  }
 
   function buildWaUrl(j) {
     const waPhone = (j.customer_phone || '').replace(/\D/g, '');
@@ -736,8 +841,10 @@
 
     fetchQueue();
     queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
+    window.addEventListener('online', () => { setLinkStatus('ok'); flushDashOutbox().then(fetchQueue); });
+    window.addEventListener('offline', () => { setLinkStatus('offline'); });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && jwt) fetchQueue();
+      if (!document.hidden && jwt) { flushDashOutbox().then(fetchQueue); }
     });
 
     // Tab switching
@@ -810,15 +917,23 @@
   ═══════════════════════════════════ */
   let _queueEtag = '';
   async function fetchQueue() {
+    renderOutboxBanner();
+    await flushDashOutbox();
+    const t0 = performance.now();
     try {
       const hdrs = authHeaders();
       if (_queueEtag) hdrs['If-None-Match'] = _queueEtag;
       const res = await fetch('/api/dashboard/queue', { headers: hdrs });
+      const rtt = performance.now() - t0;
+      setLinkStatus(rtt >= 2000 ? 'slow' : 'ok');
       if (res.status === 304) return;
       if (res.status === 401) { handleUnauth(); return; }
       if (!res.ok) throw new Error('Queue fetch failed');
       _queueEtag = res.headers.get('ETag') || _queueEtag;
       const data = await res.json();
+      if (typeof data.enable_offline_queue === 'boolean') {
+        enableOfflineQueue = data.enable_offline_queue;
+      }
       const jobs = Array.isArray(data) ? data : (data.jobs || []);
 
       // Update agent online indicator & persisted auto_print
@@ -890,7 +1005,9 @@
 
       queueData = jobs;
       renderQueue(jobs);
-    } catch(e) { /* silent */ }
+    } catch(e) {
+      setLinkStatus('offline');
+    }
   }
 
   function renderPaymentCell(j) {
@@ -984,14 +1101,11 @@
   /* Priority PATCH */
   window.patchPriority = async function (jobId, priority) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/priority`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ priority: Number(priority) })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Priority update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/priority`, { priority: Number(priority) },
+        `Priority #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.priority = Number(priority); renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -1000,14 +1114,11 @@
   /* Payment PATCH (Cash / UPI / Unpaid) */
   window.patchPayment = async function (jobId, paymentStatus, paymentMethod) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/payment`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ payment_status: paymentStatus, payment_method: paymentMethod })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Payment update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/payment`, { payment_status: paymentStatus, payment_method: paymentMethod },
+        `Mark ${paymentStatus} #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.payment_status = paymentStatus; j.payment_method = paymentMethod; renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -1025,14 +1136,11 @@
       }
     }
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/status`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ status })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Status update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/status`, { status },
+        `Mark ${status} #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.status = status; renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -1040,27 +1148,28 @@
 
   window.triggerPrint = async function (jobId) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/print`, {
-        method: 'POST', headers: authHeaders()
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Print trigger failed');
-      showAlert('queue-alert', '🖨 Sent to print agent queue!', 'success');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'POST', `/api/dashboard/jobs/${jobId}/print`, null, `Print #${jobId}`
+      );
+      if (r.ok) {
+        showAlert('queue-alert', '🖨 Sent to print agent queue!', 'success');
+        fetchQueue();
+      }
     } catch(e) { showAlert('queue-alert', e.message, 'error'); }
   };
 
   window.triggerReprint = async function (jobId) {
     if (!confirm('Queue this job for reprinting?')) return;
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/reprint`, {
-        method: 'POST', headers: authHeaders()
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Reprint failed');
-      showAlert('queue-alert', '🔁 Job re-queued for printing!', 'success');
-      closeJobModal();
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'POST', `/api/dashboard/jobs/${jobId}/reprint`, null, `Reprint #${jobId}`,
+        () => { const j = queueData.find(x => x.id === jobId); if (j) { j.status = 'queued'; renderQueue(queueData); } }
+      );
+      if (r.ok) {
+        showAlert('queue-alert', '🔁 Job re-queued for printing!', 'success');
+        closeJobModal();
+        fetchQueue();
+      }
     } catch(e) { showAlert('queue-alert', e.message, 'error'); }
   };
 
@@ -1650,8 +1759,10 @@
         <div class="qr-wrap">
           <div style="font-size:13px;color:var(--grey-400);margin-bottom:8px;">Customer order page link:</div>
           <div class="qr-url">${esc(url)}</div>
+          ${data.pairing_code ? `<div style="margin:10px 0;padding:10px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);"><strong>Agent Pairing Code:</strong> <code style="font-size:15px;font-weight:800;color:var(--indigo);">${esc(data.pairing_code)}</code></div>` : ''}
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
             <a href="${esc(url)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Open Link</a>
+            <button type="button" class="btn btn-secondary" onclick="window.print()">🖨 Print QR Sheet</button>
             ${data.qr_image_url
               ? `<a href="${esc(data.qr_image_url)}" download="shop-qr-poster.png" class="btn btn-secondary">⬇ Download QR Poster</a>`
               : ''}

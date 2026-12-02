@@ -2237,3 +2237,23 @@ def test_3a_idempotency_nat_rate_limits_and_chunk_resume(monkeypatch):
     cfg = requests.get(f"{BASE}/s/test-shop/config").json()
     assert cfg["enable_chunked_upload"] is True
     assert cfg["enable_offline_queue"] is True
+
+
+def test_3b_frontend_size_no_external_cdn_and_resumable_features():
+    """3b: Customer page stays <= 150 KB with 0 external CDNs/fonts and supports photo downscale, adaptive resumable chunks, Idempotency-Key, and UPI state restore."""
+    import pathlib
+
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert len(html.encode("utf-8")) <= 150 * 1024
+    for ext in ("fonts.googleapis.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com"):
+        assert ext not in html
+    for marker in (
+        "downscalePhotoIfNeeded",
+        "preferredChunkSize",
+        "upload-chunk/",
+        "X-Chunk-SHA256",
+        "Idempotency-Key",
+        "saveActiveOrder",
+        "retryFileUpload",
+    ):
+        assert marker in html, marker

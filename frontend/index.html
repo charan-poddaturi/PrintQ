@@ -653,14 +653,75 @@ if (!window.SHOP_CONFIG) {
   const C = window.SHOP_CONFIG;
 
   /* ── State ── */
-  let uploadedFiles   = [];   // { file, tusUpload, tusUrl, name, size, status, pageCount }
+  let uploadedFiles   = [];   // { file, origFile, tusUpload, name, size, status, pageCount, etaText }
   let priceDebounceTimer = null;
   let currentJobToken = null;
   let statusPollInterval = null;
   let myOrdersPollInterval = null;
   let _lastPayBoxKey = '';
+  let _submitIdemKey = '';
+  let _submitSig = '';
 
+  function genIdemKey() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'pq-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+  function formStorageKey() { return `printq_form_${C.shop_slug}`; }
+  function activeOrderKey() { return `printq_active_order_${C.shop_slug}`; }
+  function chunkCkptKey() { return `printq_chunk_ckpt_${C.shop_slug}`; }
   function myOrdersKey() { return `printq_my_orders_${C.shop_slug}`; }
+
+  function saveCustForm() {
+    try {
+      localStorage.setItem(formStorageKey(), JSON.stringify({
+        name: document.getElementById('cust-name')?.value || '',
+        phone: document.getElementById('cust-phone')?.value || '',
+        notes: document.getElementById('cust-notes')?.value || '',
+      }));
+    } catch(_) {}
+  }
+  function loadCustForm() {
+    try {
+      const f = JSON.parse(localStorage.getItem(formStorageKey()) || 'null');
+      if (!f) return;
+      if (f.name && document.getElementById('cust-name')) document.getElementById('cust-name').value = f.name;
+      if (f.phone && document.getElementById('cust-phone')) document.getElementById('cust-phone').value = f.phone;
+      if (f.notes && document.getElementById('cust-notes')) document.getElementById('cust-notes').value = f.notes;
+    } catch(_) {}
+  }
+  function saveActiveOrder(data, phone) {
+    try {
+      if (!data || !data.token) return;
+      localStorage.setItem(activeOrderKey(), JSON.stringify({ ...data, phone }));
+    } catch(_) {}
+  }
+  function clearActiveOrder() {
+    try { localStorage.removeItem(activeOrderKey()); } catch(_) {}
+  }
+  function getUploadCkpts() {
+    try { return JSON.parse(localStorage.getItem(chunkCkptKey()) || '{}'); } catch(_) { return {}; }
+  }
+  function setUploadCkpt(fp, val) {
+    try {
+      const m = getUploadCkpts();
+      if (val === null) delete m[fp];
+      else m[fp] = { ...val, ts: Date.now() };
+      localStorage.setItem(chunkCkptKey(), JSON.stringify(m));
+    } catch(_) {}
+  }
+  function fileFingerprint(file) {
+    return `${file.name}|${file.size}|${file.lastModified || 0}`;
+  }
+  async function sha256Hex(buf) {
+    try {
+      if (window.crypto && crypto.subtle) {
+        const d = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(d)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch(_) {}
+    return '';
+  }
+
   function getSavedOrders() {
     try { return JSON.parse(localStorage.getItem(myOrdersKey()) || '[]'); }
     catch(_) { return []; }
@@ -714,6 +775,22 @@ if (!window.SHOP_CONFIG) {
     // File input accept
     document.getElementById('file-input').setAttribute('accept', acceptedList);
     updateOrdersBadge();
+    loadCustForm();
+    ['cust-name', 'cust-phone', 'cust-notes'].forEach(id => {
+      document.getElementById(id)?.addEventListener('input', saveCustForm);
+    });
+    // Restore active order confirmation across UPI app redirect / page reload
+    try {
+      const savedActive = JSON.parse(localStorage.getItem(activeOrderKey()) || 'null');
+      if (savedActive && savedActive.token && !(['cancelled', 'failed'].includes(savedActive.status)) && !(savedActive.status === 'collected' && savedActive.payment_status === 'paid')) {
+        if (savedActive.phone && document.getElementById('cust-phone')) {
+          document.getElementById('cust-phone').value = savedActive.phone;
+        }
+        currentJobToken = savedActive.token;
+        showConfirmation(savedActive);
+        pollStatus(savedActive.token);
+      }
+    } catch(_) {}
   }
 
   /* ═══════════════════════════════════════
@@ -771,10 +848,10 @@ if (!window.SHOP_CONFIG) {
           <div class="file-name" title="${escHtml(f.name)}">${escHtml(f.name)}</div>
           <div class="file-size">${formatBytes(f.size)}${f.pageCount ? ` • ${f.pageCount} page${f.pageCount === 1 ? '' : 's'}` : ''}</div>
           ${isUp || isProc ? `<div class="progress-bar"><div class="progress-bar-fill" id="pb-${i}" style="width:${pct}%"></div></div>` : ''}
-          ${isErr  ? `<div class="file-status error">❌ ${escHtml(f.error || 'Upload failed')}</div>` : ''}
+          ${isErr  ? `<div class="file-status error">❌ ${escHtml(f.error || 'Upload failed — check signal')} <button type="button" class="btn btn-primary btn-sm" style="margin-left:8px;padding:4px 10px;" onclick="retryFileUpload(${i})">↻ Retry</button></div>` : ''}
           ${isDone ? `<div class="file-status done">✓ Ready${f.pageCount ? ` (${f.pageCount}p)` : ''}</div>` : ''}
           ${isProc ? `<div class="file-status uploading">⏳ Converting &amp; counting pages…</div>` : ''}
-          ${isUp   ? `<div class="file-status uploading">↑ ${pct}%</div>` : ''}
+          ${isUp   ? `<div class="file-status uploading">↑ ${pct}%${f.etaText ? ' • ' + escHtml(f.etaText) : ''}</div>` : ''}
         </div>
         <button class="file-remove" data-idx="${i}" title="Remove">✕</button>
       `;
@@ -799,15 +876,18 @@ if (!window.SHOP_CONFIG) {
     checkProceedButton();
   }
 
-  function updateFileProgress(idx, pct) {
+  function updateFileProgress(idx, pct, etaText) {
+    const f = uploadedFiles[idx];
+    if (!f) return;
     const pb = document.getElementById('pb-' + idx);
     if (pb) pb.style.width = pct + '%';
     const item = document.getElementById('file-item-' + idx);
     if (item) {
       const st = item.querySelector('.file-status');
-      if (st) st.textContent = '↑ ' + pct + '%';
+      if (st) st.textContent = '↑ ' + pct + '%' + (etaText ? ' • ' + etaText : '');
     }
-    uploadedFiles[idx].progress = pct;
+    f.progress = pct;
+    if (etaText !== undefined) f.etaText = etaText;
   }
 
   function checkProceedButton() {
@@ -853,61 +933,169 @@ if (!window.SHOP_CONFIG) {
   }
 
   /* ═══════════════════════════════════════
-     DIRECT & CHUNKED UPLOAD + CONVERSION POLLING
+     CLIENT PHOTO DOWNSCALING + ADAPTIVE RESUMABLE CHUNKED UPLOAD
   ════════════════════════════════════════ */
-  const CHUNK_THRESHOLD_BYTES = 2 * 1024 * 1024; // 2 MB
+  const CHUNK_THRESHOLD_BYTES = 262144; // >256 KB uses resumable chunks when enabled
+
+  async function downscalePhotoIfNeeded(file) {
+    if (!file || !/^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '') || file.size <= 350000) {
+      return file;
+    }
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = url;
+      });
+      URL.revokeObjectURL(url);
+      const maxW = 1654, maxH = 2339;
+      let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      const ratio = Math.min(1, maxW / w, maxH / h);
+      w = Math.max(1, Math.round(w * ratio));
+      h = Math.max(1, Math.round(h * ratio));
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.84));
+      if (blob && blob.size > 0 && blob.size < file.size) {
+        const cleanName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+        return new File([blob], cleanName, { type: 'image/jpeg', lastModified: file.lastModified });
+      }
+    } catch(_) {}
+    return file;
+  }
+
+  function preferredChunkSize() {
+    const dl = (navigator.connection && navigator.connection.downlink) || 4;
+    if (dl >= 8) return 1048576; // 1 MB
+    if (dl >= 2) return 524288;  // 512 KB
+    return 262144;               // 256 KB
+  }
 
   function startTusUpload(file, idx) {
-    if (file.size > CHUNK_THRESHOLD_BYTES) {
+    const f = uploadedFiles[idx];
+    if (!f) return;
+    if (C.enable_chunked_upload !== false && file.size > CHUNK_THRESHOLD_BYTES) {
       chunkedUpload(file, idx);
     } else {
       directUpload(file, idx);
     }
   }
 
+  window.retryFileUpload = function(idx) {
+    const f = uploadedFiles[idx];
+    if (!f || !f.file) return;
+    f.status = 'uploading';
+    f.error = null;
+    f.etaText = 'Resuming…';
+    renderFileList();
+    startTusUpload(f.file, idx);
+  };
+
   async function chunkedUpload(file, idx) {
+    const fp = fileFingerprint(file);
     try {
-      const initRes = await fetch(`/s/${C.shop_slug}/upload-chunk/init`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: file.name, total_size: file.size })
-      });
-      if (!initRes.ok) {
-        const err = await initRes.json().catch(() => ({}));
-        throw new Error(err.detail || 'Could not start upload');
+      const fullBuf = file.size <= 32 * 1024 * 1024 ? await file.arrayBuffer() : null;
+      const fileSha = fullBuf ? await sha256Hex(fullBuf) : '';
+      let upload_id = '';
+      let chunk_size = preferredChunkSize();
+      const uploadedSet = new Set();
+
+      const ckpt = getUploadCkpts()[fp];
+      if (ckpt && ckpt.upload_id) {
+        try {
+          const stRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${ckpt.upload_id}/status`);
+          if (stRes.ok) {
+            const st = await stRes.json();
+            upload_id = ckpt.upload_id;
+            chunk_size = st.chunk_size || ckpt.chunk_size || chunk_size;
+            (st.uploaded_chunks || []).forEach(c => uploadedSet.add(c));
+          }
+        } catch(_) {}
       }
-      const { upload_id, chunk_size } = await initRes.json();
+
+      if (!upload_id) {
+        const initRes = await fetch(`/s/${C.shop_slug}/upload-chunk/init`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': genIdemKey() },
+          body: JSON.stringify({
+            filename: file.name,
+            total_size: file.size,
+            chunk_size,
+            file_sha256: fileSha || undefined
+          })
+        });
+        if (!initRes.ok) {
+          const err = await initRes.json().catch(() => ({}));
+          throw new Error(err.detail || 'Could not start upload');
+        }
+        const initData = await initRes.json();
+        upload_id = initData.upload_id;
+        chunk_size = initData.chunk_size || chunk_size;
+        setUploadCkpt(fp, { upload_id, chunk_size, file_sha256: fileSha });
+      }
+
       const totalChunks = Math.ceil(file.size / chunk_size);
+      const tStart = performance.now();
+      let sentBytesSession = 0;
 
       for (let c = 0; c < totalChunks; c++) {
-        if (!uploadedFiles[idx]) return; // user removed file
+        if (!uploadedFiles[idx]) return;
+        if (uploadedSet.has(c)) {
+          const pctDone = Math.min(95, Math.round(((c + 1) / totalChunks) * 95));
+          updateFileProgress(idx, pctDone, 'Resumed');
+          continue;
+        }
         const start = c * chunk_size;
         const end = Math.min(file.size, start + chunk_size);
         const blob = file.slice(start, end);
+        const chunkSha = await sha256Hex(await blob.arrayBuffer());
 
         let sent = false;
         let lastErr = null;
-        for (let attempt = 0; attempt < 3 && !sent; attempt++) {
+        for (let attempt = 0; attempt < 5 && !sent; attempt++) {
           try {
+            const hdrs = chunkSha ? { 'X-Chunk-SHA256': chunkSha } : {};
             const putRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/${c}`, {
               method: 'PUT',
+              headers: hdrs,
               body: blob
             });
-            if (!putRes.ok) throw new Error(`Chunk ${c} failed (${putRes.status})`);
+            if (putRes.status === 429) {
+              const ra = parseInt(putRes.headers.get('Retry-After') || '2', 10) * 1000;
+              await new Promise(r => setTimeout(r, Math.max(1000, ra)));
+              continue;
+            }
+            if (!putRes.ok) throw new Error(`Upload interrupted (${putRes.status})`);
             sent = true;
           } catch (e) {
             lastErr = e;
-            await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+            const waitMs = Math.min(8000, 800 * Math.pow(2, attempt));
+            updateFileProgress(idx, uploadedFiles[idx].progress || 0, `Signal paused — retrying in ${Math.round(waitMs/1000)}s`);
+            await new Promise(r => setTimeout(r, waitMs));
           }
         }
-        if (!sent) throw lastErr || new Error('Chunk upload failed');
-        updateFileProgress(idx, Math.min(95, Math.round(((c + 1) / totalChunks) * 95)));
+        if (!sent) throw lastErr || new Error('Connection lost — tap Retry to resume where it stopped');
+
+        sentBytesSession += (end - start);
+        const elapsedS = Math.max(0.2, (performance.now() - tStart) / 1000);
+        const bps = sentBytesSession / elapsedS;
+        const remBytes = Math.max(0, file.size - end);
+        const etaS = bps > 0 ? Math.ceil(remBytes / bps) : 0;
+        const etaLabel = etaS > 0 ? `~${etaS}s left` : 'Finishing…';
+        updateFileProgress(idx, Math.min(95, Math.round(((c + 1) / totalChunks) * 95)), etaLabel);
       }
 
+      const compIdem = genIdemKey();
       let compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ total_chunks: totalChunks })
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': compIdem },
+        body: JSON.stringify({ total_chunks: totalChunks, file_sha256: fileSha || undefined })
       });
       if (!compRes.ok) {
         const err = await compRes.json().catch(() => ({}));
@@ -915,23 +1103,27 @@ if (!window.SHOP_CONFIG) {
           for (const mc of err.missing_chunks) {
             const start = mc * chunk_size;
             const end = Math.min(file.size, start + chunk_size);
+            const blob = file.slice(start, end);
+            const cSha = await sha256Hex(await blob.arrayBuffer());
             const rPut = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/${mc}`, {
               method: 'PUT',
-              body: file.slice(start, end)
+              headers: cSha ? { 'X-Chunk-SHA256': cSha } : {},
+              body: blob
             });
             if (!rPut.ok) throw new Error(`Retry chunk ${mc} failed (${rPut.status})`);
           }
           compRes = await fetch(`/s/${C.shop_slug}/upload-chunk/${upload_id}/complete`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ total_chunks: totalChunks })
+            headers: { 'Content-Type': 'application/json', 'Idempotency-Key': genIdemKey() },
+            body: JSON.stringify({ total_chunks: totalChunks, file_sha256: fileSha || undefined })
           });
         }
         if (!compRes.ok) {
           const err2 = await compRes.json().catch(() => ({}));
-          throw new Error(err2.detail || err.detail || 'Chunk assembly failed');
+          throw new Error(err2.detail || err.detail || 'Could not finish upload');
         }
       }
+      setUploadCkpt(fp, null);
       const data = await compRes.json();
       if (!uploadedFiles[idx]) return;
       uploadedFiles[idx].jobFileId    = data.job_file_id;
@@ -943,7 +1135,7 @@ if (!window.SHOP_CONFIG) {
     } catch (err) {
       if (!uploadedFiles[idx]) return;
       uploadedFiles[idx].status = 'error';
-      uploadedFiles[idx].error  = err.message || 'Chunked upload failed';
+      uploadedFiles[idx].error  = err.message || 'Upload paused — tap Retry to continue';
       renderFileList();
     }
   }
@@ -1038,18 +1230,25 @@ if (!window.SHOP_CONFIG) {
   /* ═══════════════════════════════════════
      ADD FILES
   ════════════════════════════════════════ */
-  function addFiles(fileList) {
+  async function addFiles(fileList) {
     showGlobalError('');
-    const files = Array.from(fileList);
-    const errors = validateFiles(files);
+    const rawFiles = Array.from(fileList);
+    const errors = validateFiles(rawFiles);
     if (errors.length) { showGlobalError(errors.join(' ')); return; }
 
-    files.forEach(file => {
+    for (const orig of rawFiles) {
       const idx = uploadedFiles.length;
-      uploadedFiles.push({ file, name: file.name, size: file.size, status: 'uploading', progress: 0 });
+      uploadedFiles.push({ file: orig, origFile: orig, name: orig.name, size: orig.size, status: 'uploading', progress: 0, etaText: 'Preparing…' });
       renderFileList();
-      startTusUpload(file, idx);
-    });
+      const prepped = await downscalePhotoIfNeeded(orig);
+      if (uploadedFiles[idx]) {
+        uploadedFiles[idx].file = prepped;
+        uploadedFiles[idx].name = prepped.name;
+        uploadedFiles[idx].size = prepped.size;
+        renderFileList();
+        startTusUpload(prepped, idx);
+      }
+    }
   }
 
   /* ═══════════════════════════════════════
@@ -1211,10 +1410,14 @@ if (!window.SHOP_CONFIG) {
       panel.innerHTML = `
         <div class="price-row"><span>Subtotal</span><span>₹—</span></div>
         <div class="price-row total"><span>Total</span><span>₹—</span></div>
-        <div style="font-size:11px;color:var(--red);margin-top:6px;">${escHtml(e.message || 'Could not fetch live price.')}</div>
+        <div style="font-size:12px;color:var(--red);margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>Couldn't check live price — check connection.</span>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="retryPricePreview()">↻ Retry</button>
+        </div>
       `;
     }
   }
+  window.retryPricePreview = function() { fetchPricePreview(); };
 
   function renderPriceBreakdown(data) {
     const panel = document.getElementById('price-content');
@@ -1274,27 +1477,35 @@ if (!window.SHOP_CONFIG) {
         payment_method: 'counter',
         files: collectOptionsPayload()
       };
+      const sig = JSON.stringify(payload);
+      if (!_submitIdemKey || _submitSig !== sig) {
+        _submitSig = sig;
+        _submitIdemKey = genIdemKey();
+      }
 
       const res = await fetch(`/s/${C.shop_slug}/jobs`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': _submitIdemKey },
+        body: sig
       });
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || err.message || 'Order submission failed');
+        throw new Error(err.detail || err.message || 'Could not place order — please try again');
       }
 
       const data = await res.json();
 
+      _submitIdemKey = '';
+      _submitSig = '';
       currentJobToken = data.token || data.job_token;
       saveConsumerOrder(currentJobToken, phone);
+      saveActiveOrder({ ...data, payment_status: data.payment_status || 'unpaid' }, phone);
       showConfirmation(data);
 
     } catch(e) {
       document.getElementById('submit-error').innerHTML =
-        `<div class="alert alert-error">❌ ${escHtml(e.message)}</div>`;
+        `<div class="alert alert-error" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>❌ ${escHtml(e.message || 'Network interrupted while sending your order.')}</span><button type="button" class="btn btn-primary btn-sm" onclick="submitOrder()">↻ Retry</button></div>`;
     } finally {
       spinner.style.display = 'none';
       btn.disabled = false;
@@ -1391,17 +1602,20 @@ if (!window.SHOP_CONFIG) {
     try {
       const res = await fetch(`/s/${C.shop_slug}/jobs/${encodeURIComponent(token)}/pay-intent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `pi-${token}-${method}-${utr}` },
         body: JSON.stringify({ method, utr, phone })
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error('Could not update payment status');
       const d = await res.json();
       pollStatus(token);
       if (d.payment_status === 'unpaid' && method === 'cash') {
         const box = document.getElementById('confirm-pay-box');
         if (box) box.insertAdjacentHTML('beforeend', '<div style="font-size:12px;color:var(--green);margin-top:6px;">✓ Marked Cash at Counter — shop owner will confirm when collected.</div>');
       }
-    } catch(_) {}
+    } catch(e) {
+      const box = document.getElementById('confirm-pay-box');
+      if (box) box.insertAdjacentHTML('beforeend', `<div class="alert alert-error" style="margin-top:8px;">Network error — please tap Retry. <button type="button" class="btn btn-sm btn-secondary" onclick="submitPayIntent('${escHtml(token)}','${escHtml(phone)}','${escHtml(method)}')">↻ Retry</button></div>`);
+    }
   };
 
   function renderQueueEta(status, pos, mins, prio) {
@@ -1427,13 +1641,16 @@ if (!window.SHOP_CONFIG) {
       _statusEtag = res.headers.get('ETag') || _statusEtag;
       const data = await res.json();
       const phone = document.getElementById('cust-phone').value.trim();
+      saveActiveOrder(data, phone);
       renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.estimated_minutes ?? 0, data.priority || 0);
       renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
       updateStatusSteps(data.status || 'queued');
       if (data.status === 'collected' && data.payment_status === 'paid') {
+        clearActiveOrder();
         clearInterval(statusPollInterval);
       }
       if (['cancelled','failed'].includes(data.status)) {
+        clearActiveOrder();
         clearInterval(statusPollInterval);
       }
     } catch(e) { /* silent */ }
@@ -1508,11 +1725,13 @@ if (!window.SHOP_CONFIG) {
   });
 
   // Submit
+  window.submitOrder = submitOrder;
   document.getElementById('btn-submit').addEventListener('click', submitOrder);
 
   // New order
   document.getElementById('btn-new-order').addEventListener('click', () => {
     if (statusPollInterval) clearInterval(statusPollInterval);
+    clearActiveOrder();
     uploadedFiles = [];
     currentJobToken = null;
     _statusEtag = '';

@@ -35,13 +35,13 @@ def sync_job_commission_on_status_change(
     )
 
     if ledger is not None and ledger.status == "settled":
-        if new_status != "collected":
-            raise HTTPException(
-                status_code=409,
-                detail="Job belongs to a settled commission period and cannot be modified",
-            )
-        # Replaying status="collected" on an already-settled job is a safe no-op.
-        return ledger
+        if new_status in ("queued", "printing", "printed", "ready", "collected"):
+            # Allow reprinting and normal print lifecycle for settled jobs without altering settled commission.
+            return ledger
+        raise HTTPException(
+            status_code=409,
+            detail="Job belongs to a settled commission period and cannot be cancelled or modified",
+        )
 
     if new_status == "collected":
         if ledger is None:

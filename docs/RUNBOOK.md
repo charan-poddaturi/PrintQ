@@ -12,6 +12,7 @@
   - `ENABLE_CHUNKED_UPLOAD=false` -> falls back to plain single-POST upload
   - `ENABLE_OFFLINE_QUEUE=false` -> disables dashboard action queuing
   - `ENABLE_AGENT_PREDOWNLOAD=false` -> agent downloads only at print time
+- **Rate Limits Note:** HTTP sliding-window rate limits (`backend/app/ratelimit.py`) are enforced **per Uvicorn worker process** (`--workers 2` allows up to 2x burst ceiling across workers with zero DB lock overhead), while agent pairing 5-failure lockouts are persisted in Postgres and shared across all workers.
 
 ## 3. If a Payment / UPI Confirmation Is Stuck
 - Never use screenshots blindly. Owner checks their UPI app (PhonePe/GPay/Paytm bank SMS) and taps **Cash** or **UPI** on the order row once money arrives.

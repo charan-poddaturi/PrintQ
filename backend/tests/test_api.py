@@ -77,7 +77,40 @@ def _seed():
     db.close()
 
 
-# ---------------------------------------------------------------------------
+def _up_pdf(pages: int = 1, slug: str = "test-shop", base: str = BASE, client=None) -> dict:
+    """Upload a real blank PDF and return a ready file option payload referencing its server-assigned job_file_id."""
+    import io
+    import pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(max(1, pages)):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    files_arg = {"file": (f"doc_{pages}p.pdf", buf.getvalue(), "application/pdf")}
+    if client is not None:
+        up = client.post(f"/s/{slug}/upload-file", files=files_arg)
+    else:
+        up = requests.post(f"{base}/s/{slug}/upload-file", files=files_arg, timeout=15)
+    assert up.status_code == 200, up.text
+    jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+    for _ in range(40):
+        if client is not None:
+            st = client.get(f"/s/{slug}/files/{jf_id}", params={"secret": sec}).json()
+        else:
+            st = requests.get(f"{base}/s/{slug}/files/{jf_id}", params={"secret": sec}, timeout=10).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.08)
+    assert st["upload_status"] == "ready", st
+    return {
+        "job_file_id": jf_id,
+        "upload_secret": sec,
+        "color_mode": "bw",
+        "sides": "single",
+        "paper_size": "A4",
+        "copies": 1,
+    }
 # Start uvicorn in a daemon thread
 # ---------------------------------------------------------------------------
 def _start_server():
@@ -182,8 +215,7 @@ def test_create_job():
         "customer_name": "Test Customer",
         "customer_phone": "9876543210",
         "payment_method": "counter",
-        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
-                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+        "files": [_up_pdf(10)],
     })
     assert r.status_code == 200
     d = r.json()
@@ -198,8 +230,7 @@ def test_job_status_after_create():
         "customer_name": "Status Tester",
         "customer_phone": "9876543211",
         "payment_method": "counter",
-        "files": [{"page_count":5,"color_mode":"bw","sides":"single",
-                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+        "files": [_up_pdf(5)],
     })
     token = r.json()["token"]
     r2 = requests.get(f"{BASE}/s/test-shop/jobs/{token}/status")
@@ -398,7 +429,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
             "customer_name": "Manual Gate",
             "customer_phone": "9000011111",
             "payment_method": "counter",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2)],
         },
     ).json()
     polled = requests.get(f"{BASE}/api/jobs", params={"status": "queued", "agent_poll": "true"}, headers={"X-Api-Key": TEST_API_KEY}).json()
@@ -490,6 +521,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"min_order": 0.0})
 
     # 4. Closed shop rejects orders (403)
+    f_closed = _up_pdf(1)
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"open": False})
     closed_job = requests.post(
         f"{BASE}/s/test-shop/jobs",
@@ -497,7 +529,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
             "customer_name": "Late User",
             "customer_phone": "9111122222",
             "payment_method": "counter",
-            "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [f_closed],
         },
     )
     assert closed_job.status_code == 403
@@ -518,7 +550,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
             "customer_name": "Alice Consumer",
             "customer_phone": "9812345678",
             "payment_method": "counter",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2, slug="fresh-xerox")],
         },
     ).json()
 
@@ -645,7 +677,7 @@ def test_priority_queue_ordering():
                 "customer_name": name,
                 "customer_phone": "9000011111",
                 "payment_method": "counter",
-                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(1)],
             },
         )
         assert r.status_code == 200
@@ -732,7 +764,7 @@ def test_counter_payment_and_upi_webhook():
                 "customer_name": name,
                 "customer_phone": phone,
                 "payment_method": "counter",
-                "files": [{"page_count": pages, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(pages)],
             },
         )
         assert r.status_code == 200
@@ -941,7 +973,7 @@ def test_s1_reject_demo_payment_verify(monkeypatch):
         json={
             "customer_name": "Pay Victim",
             "customer_phone": "9000000001",
-            "files": [{"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(3)],
         },
     )
     assert r.status_code == 200
@@ -1055,7 +1087,7 @@ def test_s4_exact_10_digit_phone_check():
         json={
             "customer_name": "Phone Guard",
             "customer_phone": "9876543217",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2)],
         },
     )
     assert r.status_code == 200
@@ -1153,7 +1185,7 @@ def test_s6_upi_webhook_rejects_debit_sms():
         json={
             "customer_name": "Debit Victim",
             "customer_phone": "9876543218",
-            "files": [{"page_count": 4, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(4)],
         },
     )
     assert r.status_code == 200
@@ -1235,7 +1267,7 @@ def test_s7_rate_limits_and_page_caps(monkeypatch):
         json={
             "customer_name": "Big Pages",
             "customer_phone": "9876543219",
-            "files": [{"page_count": 6, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
         },
     )
     assert 400 <= r_big_job.status_code < 500
@@ -1408,7 +1440,7 @@ def test_r3_no_upload_ghost_jobs_and_atomic_tokens():
             json={
                 "customer_name": f"Conc {i}",
                 "customer_phone": "9876543222",
-                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(1)],
             },
         )
 
@@ -1739,7 +1771,7 @@ def test_p3_etag_304_and_static_cache_and_visibility_backoff():
         json={
             "customer_name": "ETag User",
             "customer_phone": "9876543229",
-            "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(1)],
         },
     )
     tok = r_job.json()["token"]
@@ -1880,7 +1912,7 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
             json={
                 "customer_name": name,
                 "customer_phone": "9888877777",
-                "files": [{"page_count": pages, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(pages, slug=slug)],
             },
         )
         assert r.status_code == 200
@@ -1934,11 +1966,12 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
     assert settle2.json()["settled_amount"] == pytest.approx(0.0)
     assert settle2.json()["entries_settled"] == 0
 
-    # After settlement: change shop commission %, replay collected, try to cancel/reprint settled job
+    # After settlement: change shop commission %, replay collected, cancel blocked (409), reprint allowed (200) without altering settled commission
     assert requests.patch(f"{BASE}/api/admin/shops/{sid}", headers=admin_h, json={"commission_pct": 25.0}).status_code == 200
     assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
     assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 409
-    assert requests.post(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/reprint", headers=shop_h).status_code == 409
+    assert requests.post(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/reprint", headers=shop_h).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
 
     with _Session() as db:
         settlements = db.query(Settlement).filter(Settlement.shop_id == sid).all()
@@ -2093,7 +2126,7 @@ def test_3a_idempotency_nat_rate_limits_and_chunk_resume(monkeypatch):
     payload = {
         "customer_name": "Idem User",
         "customer_phone": "9876543210",
-        "files": [{"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        "files": [_up_pdf(3)],
     }
     r1 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
     r2 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
@@ -2171,7 +2204,7 @@ def test_3a_idempotency_nat_rate_limits_and_chunk_resume(monkeypatch):
             json={
                 "customer_name": f"NAT {k}",
                 "customer_phone": f"980000{k:04d}",
-                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(1, client=client)],
             },
         )
         statuses_50.append(res_k.status_code)
@@ -2219,7 +2252,7 @@ def test_4_dashboard_offline_queue_link_status_and_pairing():
         json={
             "customer_name": "Dash Offline",
             "customer_phone": "9876543299",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2)],
         },
     ).json()
     jid = jr["job_id"]
@@ -2428,7 +2461,7 @@ def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
             "customer_name": "Race User",
             "customer_phone": "9876500001",
             "payment_method": "counter",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2, slug="race-shop", base=base_url)],
         }
         job_hdrs = {"Idempotency-Key": "race-create-job-1"}
         res_jobs = _fire_12(lambda _i: requests.post(f"{base_url}/s/race-shop/jobs", json=job_body, headers=job_hdrs, timeout=15))
@@ -2634,3 +2667,81 @@ def test_6_ops_upgrade_abort_and_offsite_backup():
     assert "Off-Server Backup" in runbook or "off-server" in runbook.lower()
     rst = (root / "scripts" / "restore_test.sh").read_text(encoding="utf-8")
     assert "DROP DATABASE IF EXISTS ${RESTORE_DB}; CREATE DATABASE" not in rst
+
+
+def test_7_settled_reprint_and_reject_unverified_file_orders():
+    """Item 7: Settled jobs allow reprint without changing commission; orders without uploaded job_file_id are rejected (422)."""
+    import io
+    import pathlib
+    import pypdf
+    from app.models import CommissionLedger, Settlement
+
+    # 1. Orders with no uploaded file or missing job_file_id must be rejected (422)
+    r_empty = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "NoFiles", "customer_phone": "9876543211", "files": []},
+    )
+    assert r_empty.status_code == 422, f"Empty files got {r_empty.status_code}"
+
+    r_fake = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "SpoofPages",
+            "customer_phone": "9876543211",
+            "files": [{"page_count": 10, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert r_fake.status_code == 422, f"Order with no job_file_id got {r_fake.status_code}: {r_fake.text}"
+
+    # 2. Upload a real 2-page PDF, collect + settle, then reprint -> 200 without changing settled commission
+    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+    admin_h = {"Authorization": f"Bearer {admin_tok}"}
+    slug = f"settle-reprint-{secrets.token_hex(4)}"
+    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Reprint Settled", "slug": slug, "owner_email": f"{slug}@printq.local", "commission_pct": 10.0}).json()
+    sid = sc["id"]
+    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@printq.local", "password": sc["temp_password"]}).json()["access_token"]
+    shop_h = {"Authorization": f"Bearer {shop_tok}"}
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/{slug}/upload-file", files={"file": ("doc.pdf", buf.getvalue(), "application/pdf")}).json()
+    jf_id, jf_sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        if requests.get(f"{BASE}/s/{slug}/files/{jf_id}", params={"secret": jf_sec}).json()["upload_status"] == "ready":
+            break
+        time.sleep(0.1)
+
+    job_res = requests.post(
+        f"{BASE}/s/{slug}/jobs",
+        json={"customer_name": "Settled Reprint", "customer_phone": "9876543212", "files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert job_res.status_code == 200
+    jid = job_res.json()["job_id"]
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    settle = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h).json()
+    orig_comm = settle["settled_amount"]
+    assert orig_comm > 0
+
+    # Reprint in settled period -> 200!
+    rep = requests.post(f"{BASE}/api/dashboard/jobs/{jid}/reprint", headers=shop_h)
+    assert rep.status_code == 200, f"Settled reprint failed: {rep.status_code} {rep.text}"
+    assert rep.json()["print_attempt"] == 2
+    assert rep.json()["status"] == "queued"
+
+    # Full print lifecycle transition after settled reprint succeeds and preserves settled ledger
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "printing"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "ready"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 409
+
+    with _Session() as db:
+        ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == jid).first()
+        assert ledger.status == "settled" and ledger.commission_amount == pytest.approx(orig_comm)
+        assert db.query(Settlement).filter(Settlement.shop_id == sid).one().total_commission == pytest.approx(orig_comm)
+
+    # Rate-limit per-worker documentation check
+    rl_src = (pathlib.Path(__file__).resolve().parent.parent / "app" / "ratelimit.py").read_text(encoding="utf-8")
+    assert "per-worker" in rl_src.lower() or "per uvicorn worker" in rl_src.lower()

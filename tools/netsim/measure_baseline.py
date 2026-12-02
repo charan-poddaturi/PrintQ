@@ -141,7 +141,7 @@ def _measure_5mb_upload_and_drop(customer_url: str, proxy: NetSimProxy, pdf_5mb:
             json={
                 "customer_name": "RetryTest",
                 "customer_phone": "9876501111",
-                "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [{"job_file_id": fid, "upload_secret": sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
             },
             timeout=10,
         )

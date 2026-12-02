@@ -244,7 +244,7 @@ async def upload_file(
     db: Session = Depends(get_db),
 ):
     from fastapi import UploadFile
-    enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN)
+    enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN, subject_key=f"upload:{shop_slug}")
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
@@ -751,8 +751,13 @@ def create_job(
     if claim.replay is not None:
         return claim.replay
 
+    if not body.files:
+        db.rollback()
+        raise HTTPException(status_code=422, detail="At least one uploaded file is required")
+
     max_files = min(shop.max_files_per_job or settings.MAX_FILES_PER_JOB, settings.MAX_FILES_PER_JOB)
     if len(body.files) > max_files:
+        db.rollback()
         raise HTTPException(
             status_code=400,
             detail=f"Too many files. Max {max_files} allowed.",
@@ -779,37 +784,39 @@ def create_job(
     for bo in db.query(BindingOption).filter(BindingOption.shop_id == shop.id).all():
         binding_prices[bo.id] = bo.price
 
-    # Build files data for pricing and resolve uploaded JobFiles
+    # Build files data for pricing and resolve uploaded JobFiles (page counts from server only)
     files_data = []
     resolved_jfs = []
     for i, f in enumerate(body.files):
-        jf_rec = None
-        fname = f"file_{i + 1}"
-        detected_pages = 0
-        if f.job_file_id:
-            jf_rec = _resolve_uploaded_file(db, shop.id, f.job_file_id, f.upload_secret)
-            old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first() if jf_rec.job_id else None
-            if jf_rec.attached_at is not None or (old_job is not None):
-                raise HTTPException(status_code=409, detail="Uploaded file already attached to an order")
-            if jf_rec.upload_status != "ready":
-                raise HTTPException(
-                    status_code=422,
-                    detail=jf_rec.error_message or f"File '{jf_rec.original_filename}' is {jf_rec.upload_status}. Please wait until it finishes preparing.",
-                )
-            fname = jf_rec.original_filename
-            detected_pages = jf_rec.page_count or 0
+        if not f.job_file_id:
+            db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail="Each order item must reference an uploaded file (job_file_id)",
+            )
+        jf_rec = _resolve_uploaded_file(db, shop.id, f.job_file_id, f.upload_secret)
+        old_job = db.query(Job).filter(Job.id == jf_rec.job_id).first() if jf_rec.job_id else None
+        if jf_rec.attached_at is not None or (old_job is not None):
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Uploaded file already attached to an order")
+        if jf_rec.upload_status != "ready":
+            db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail=jf_rec.error_message or f"File '{jf_rec.original_filename}' is {jf_rec.upload_status}. Please wait until it finishes preparing.",
+            )
+        fname = jf_rec.original_filename
+        page_count = jf_rec.page_count or 0
         resolved_jfs.append(jf_rec)
 
-        if jf_rec is not None:
-            page_count = detected_pages
-            if page_count <= 0:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"File '{fname}' is not ready yet or has 0 pages",
-                )
-        else:
-            page_count = f.page_count if f.page_count > 0 else 1
+        if page_count <= 0:
+            db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail=f"File '{fname}' is not ready yet or has 0 pages",
+            )
         if page_count > settings.MAX_PAGES_PER_FILE:
+            db.rollback()
             raise HTTPException(
                 status_code=422,
                 detail=f"File '{fname}' has {page_count} pages, exceeding max allowed ({settings.MAX_PAGES_PER_FILE} pages)",

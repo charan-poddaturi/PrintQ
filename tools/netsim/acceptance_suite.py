@@ -217,6 +217,19 @@ def main() -> int:
             assert r_o1.json()["token"] == r_o2.json()["token"] == r_o3.json()["token"]
             jid_5mb = r_o1.json()["job_id"]
 
+            def _upload_tiny(slug: str) -> dict:
+                up_r = requests.post(
+                    f"{c_url}/s/{slug}/upload-file",
+                    files={"file": ("tiny.pdf", b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n", "application/pdf")},
+                    timeout=15,
+                ).json()
+                for _ in range(40):
+                    st_u = requests.get(f"{c_url}/s/{slug}/files/{up_r['job_file_id']}", params={"secret": up_r["upload_secret"]}, timeout=10).json()
+                    if st_u["upload_status"] == "ready":
+                        break
+                    time.sleep(0.05)
+                return {"job_file_id": up_r["job_file_id"], "upload_secret": up_r["upload_secret"], "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}
+
             # 4. 50 customers behind one IP order without 429
             st_50 = [
                 requests.post(
@@ -224,7 +237,7 @@ def main() -> int:
                     json={
                         "customer_name": f"SameIP {k}",
                         "customer_phone": f"970000{k:04d}",
-                        "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                        "files": [_upload_tiny("test-shop")],
                     },
                     timeout=15,
                 ).status_code
@@ -321,12 +334,21 @@ def main() -> int:
 
             def _submit_load(idx: int) -> int:
                 slug = slugs[idx % 3]
+                up_r = requests.post(
+                    f"{direct}/s/{slug}/upload-file",
+                    files={"file": ("load.pdf", b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n182\n%%EOF\n", "application/pdf")},
+                    timeout=30,
+                ).json()
+                for _ in range(40):
+                    if requests.get(f"{direct}/s/{slug}/files/{up_r['job_file_id']}", params={"secret": up_r["upload_secret"]}, timeout=15).json()["upload_status"] == "ready":
+                        break
+                    time.sleep(0.05)
                 rr = requests.post(
                     f"{direct}/s/{slug}/jobs",
                     json={
                         "customer_name": f"Load {idx}",
                         "customer_phone": f"96{idx:08d}",
-                        "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                        "files": [{"job_file_id": up_r["job_file_id"], "upload_secret": up_r["upload_secret"], "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
                     },
                     headers={"Idempotency-Key": f"load-{idx}"},
                     timeout=30,

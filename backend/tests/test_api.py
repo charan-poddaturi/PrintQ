@@ -1756,3 +1756,16 @@ def test_p1_hot_query_indexes_used():
             "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE created_at < '2020-01-01'"
         )).fetchall())
         assert "SCAN jobs" not in plan_cleanup and "INDEX" in plan_cleanup, plan_cleanup
+
+
+def test_p2_worker_idle_backoff():
+    """P2: Worker backs off idle polling from 1s up to 5s and resets immediately when work arrives."""
+    import worker
+
+    s = 1.0
+    sleeps = []
+    for _ in range(8):
+        s = worker.next_idle_sleep(s, had_work=False)
+        sleeps.append(s)
+    assert sleeps[0] > 1.0 and sleeps[-1] == 5.0
+    assert worker.next_idle_sleep(s, had_work=True) == 1.0

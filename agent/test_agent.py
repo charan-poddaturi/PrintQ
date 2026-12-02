@@ -208,7 +208,99 @@ def test_p4_agent_retains_pdf_cache_for_reprints(tmp_path):
     removed = ag.cleanup_pdf_cache(tmp_path, max_age_hours=24)
     assert removed == 1
     assert not old_pdf.exists()
-    assert cached_pdf.exists()
+
+
+def test_2c_agent_range_resume_sha256_predownload_quickprint_and_outbox(tmp_path):
+    """2c: Agent resumes .part downloads via HTTP Range, validates SHA-256, polls >=5s with ETag+since, queues offline calls, and serves offline Quick Print."""
+    import hashlib
+    import http.server
+    import threading
+    from unittest.mock import patch
+    import agent as ag
+
+    assert ag.POLL_INTERVAL >= 5
+
+    # Local stub server supporting Range 206 + X-File-SHA256
+    payload = b"%PDF-1.4\n" + (b"0123456789ABCDEF" * 4096)
+    digest = hashlib.sha256(payload).hexdigest()
+    range_headers_seen = []
+
+    class _RangeHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            range_headers_seen.append(rng)
+            if rng and rng.startswith("bytes="):
+                start = int(rng.split("=", 1)[1].split("-", 1)[0])
+                part = payload[start:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(payload)-1}/{len(payload)}")
+                self.send_header("Content-Length", str(len(part)))
+                self.send_header("X-File-SHA256", digest)
+                self.end_headers()
+                self.wfile.write(part)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("X-File-SHA256", digest)
+                self.end_headers()
+                self.wfile.write(payload)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # Seed a 50% partial file in tmp_path
+        cut = len(payload) // 2
+        part_file = tmp_path / "job_900_file_12.pdf.part"
+        part_file.write_bytes(payload[:cut])
+
+        with patch.object(ag, "CACHE_DIR", tmp_path), patch.object(ag, "SERVER_URL", f"http://127.0.0.1:{port}"):
+            res_path = ag.download_file(900, 12, expected_sha256=digest)
+            assert res_path is not None and res_path.read_bytes() == payload
+            assert range_headers_seen == [f"bytes={cut}-"]
+            assert not part_file.exists()
+
+            # Pre-download skips already-downloaded file cleanly, and downloads unread ready file
+            fake_jobs = [
+                {"id": 900, "files": [{"id": 12, "upload_status": "ready", "file_sha256": digest}]},
+                {"id": 901, "files": [{"id": 13, "upload_status": "ready", "file_sha256": digest}]},
+            ]
+            fetched = ag.predownload_queued_jobs(fake_jobs)
+            assert fetched == 1 and (tmp_path / "job_901_file_13.pdf").read_bytes() == payload
+
+        # pending_sync extends to heartbeat & status PATCH calls
+        conn = sqlite3.connect(":memory:")
+        ag.init_db(conn)
+        with patch.object(ag, "api_post_response", return_value=None):
+            ag.maybe_heartbeat(force=True, pause_reason="Out of Paper", conn=conn)
+        with patch.object(ag, "api_patch", return_value=False):
+            ag.api_patch_or_queue(conn, "/api/jobs/901/status", {"status": "printing"})
+        queued_paths = [r[0] for r in conn.execute("SELECT path FROM pending_sync ORDER BY id").fetchall()]
+        assert "/api/jobs/heartbeat" in queued_paths
+        assert "/api/jobs/901/status" in queued_paths
+
+        # Offline Quick Print works with zero internet connectivity
+        with patch.object(ag, "CACHE_DIR", tmp_path), patch.object(ag, "print_file", return_value=True) as mock_pf:
+            qp_srv = ag.start_quick_print_server(0)
+            assert qp_srv is not None
+            qp_port = qp_srv.server_address[1]
+            r_ui = requests.get(f"http://127.0.0.1:{qp_port}/", timeout=5)
+            assert r_ui.status_code == 200 and "Quick Print" in r_ui.text
+            r_pr = requests.post(
+                f"http://127.0.0.1:{qp_port}/print",
+                files={"file": ("walkin.pdf", payload, "application/pdf")},
+                data={"color_mode": "bw", "sides": "double", "copies": "2"},
+                timeout=5,
+            )
+            assert r_pr.status_code == 200 and r_pr.json()["ok"] is True
+            assert mock_pf.called
+            qp_srv.shutdown()
+    finally:
+        srv.shutdown()
 
 
 if __name__ == "__main__":

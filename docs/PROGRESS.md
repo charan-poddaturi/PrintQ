@@ -9,14 +9,12 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **Step 1** Built `tools/netsim/` (`profiles.py`, `netsim_proxy.py`, `tc_netem.sh`, `measure_baseline.py`), measured baseline wire/latency/drop metrics locally via NetSimProxy (Docker daemon not running on host), and wrote `docs/SLOW_NETWORK_DESIGN.md`.
 - **Step 2a** Added compact print-ready PDF preparation (`file_handler.prepare_compact_pdf` — A4 @ 200dpi image downscale, page-range pruning, N-up, stream/object compression), HTTP `Range` `206`/`416` + `X-File-SHA256`, `?since=` cursor on `/api/jobs`, `POST /api/jobs/pair` pairing codes, and kill switches (`ENABLE_CHUNKED_UPLOAD`, `ENABLE_OFFLINE_QUEUE`, `ENABLE_AGENT_PREDOWNLOAD`).
 - **Step 2b** Configured `Caddyfile` + `docker-compose.yml` for HTTP/3 QUIC (`443/udp`), `encode zstd gzip`, long slow-upload proxy timeouts, and kill-switch env passthrough.
+- **Step 2c** Upgraded `agent/agent.py` with queued pre-download, HTTP Range resume + SHA-256 verification, `>= 5s` adaptive conditional polling (`ETag` + `since`), extended `pending_sync` outbox on heartbeat/status writes, bad-job isolation, one-code pairing, and offline localhost Quick Print (`127.0.0.1:8766`).
 
 ## In Progress
-- **Step 2c** Upgrade `agent/agent.py` with queued pre-download, HTTP Range resume + SHA-256 verification, `>= 5s` adaptive conditional polling (`ETag` + `since`), full `pending_sync` outbox coverage, bad-job isolation, one-code pairing, and localhost Quick Print offline printing.
+- **Step 3** Customer mobile data flow: DB-backed `Idempotency-Key` support, NAT-safe rate limits with `Retry-After`, browser image downscaling, adaptive resumable chunked upload with checksum + ETA + reload recovery, `index.html` <= 150 KB (`<= 5` taps after choosing files), persisted UPI round-trip state, and Retry UX.
 
 ## Next
-- **Step 1** Build `tools/netsim/` harness (`customer` & `shop` profiles), measure baseline vs Postgres/Caddy/Docker stack (or report env gaps honestly), write `docs/SLOW_NETWORK_DESIGN.md`.
-- **Step 2** Compact print-ready server PDF + resilient pre-downloading Range/SHA-256 conditional-polling agent + Caddy HTTP/3 & zstd/gzip.
-- **Step 3** Mobile-data customer flow (`<= 150 KB`, `<= 5 taps` after file selection, idempotency keys, adaptive resumable chunks, client photo downscale, persisted UPI return state, NAT-safe rate limits, Retry UX).
-- **Step 4** Dashboard offline action queue + Quick Print offline polish + link-status indicator.
+- **Step 4** Dashboard offline action queue + link status dot ("Internet OK" / "Slow" / "Offline, printing continues").
 - **Step 5** Production observability, alerts, daily backup + restore verification, migration rehearsal + rollback doc, kill switches, `docs/PILOT.md`, `docs/RUNBOOK.md`.
 - **Step 6** Full acceptance suite, load test, before/after table, and final `printq-repros/run_all.py`.

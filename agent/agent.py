@@ -65,16 +65,20 @@ if "--key" in sys.argv:
     _ki = sys.argv.index("--key")
     if _ki + 1 < len(sys.argv):
         API_KEY = sys.argv[_ki + 1].strip()
-PRINTERS        = dict(CFG["printers"])          # bw, color, a3
-POLL_INTERVAL   = int(CFG["agent"].get("poll_interval", 3))
-MAX_BACKOFF     = int(CFG["agent"].get("max_backoff", 60))
+PRINTERS            = dict(CFG["printers"])          # bw, color, a3
+POLL_INTERVAL       = max(5, int(CFG["agent"].get("poll_interval", 5)))
+IDLE_MAX_POLL       = max(POLL_INTERVAL, int(CFG["agent"].get("idle_max_poll", 30)))
+MAX_BACKOFF         = int(CFG["agent"].get("max_backoff", 60))
+HTTP_TIMEOUT        = (5, 20)
+ENABLE_PREDOWNLOAD  = CFG["agent"].get("predownload", "true").strip().lower() in ("1", "true", "yes", "on")
+QUICK_PRINT_PORT    = int(CFG["agent"].get("quick_print_port", 8766))
 SEPARATOR_PAGE      = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
 AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "false").strip().lower() in ("1", "true", "yes", "on")
 AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
-CACHE_DIR       = Path(CFG["agent"].get("cache_dir", "./cache"))
-DB_PATH         = Path(CFG["agent"].get("db_path", "./agent_state.db"))
-LOG_FILE        = CFG["agent"].get("log_file", "./agent.log")
+CACHE_DIR           = Path(CFG["agent"].get("cache_dir", "./cache"))
+DB_PATH             = Path(CFG["agent"].get("db_path", "./agent_state.db"))
+LOG_FILE            = CFG["agent"].get("log_file", "./agent.log")
 
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -220,9 +224,22 @@ def process_auto_collect(conn: sqlite3.Connection):
 
 HEADERS = {"X-API-Key": API_KEY}
 
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
 def api_get(path: str, **kwargs) -> Optional[requests.Response]:
+    kwargs.setdefault("timeout", HTTP_TIMEOUT)
     try:
-        r = requests.get(f"{SERVER_URL}{path}", headers=HEADERS, timeout=10, **kwargs)
+        r = requests.get(f"{SERVER_URL}{path}", headers=HEADERS, **kwargs)
         return r
     except requests.RequestException as e:
         log.warning("GET %s failed: %s", path, e)
@@ -232,30 +249,47 @@ def api_patch(path: str, data: dict) -> bool:
     try:
         r = requests.patch(
             f"{SERVER_URL}{path}", headers=HEADERS,
-            json=data, timeout=10
+            json=data, timeout=HTTP_TIMEOUT
         )
         return r.ok
     except requests.RequestException as e:
         log.warning("PATCH %s failed: %s", path, e)
         return False
 
-def api_post(path: str, data: dict) -> bool:
+def api_post_response(path: str, data: dict) -> Optional[requests.Response]:
     try:
         r = requests.post(
             f"{SERVER_URL}{path}", headers=HEADERS,
-            json=data, timeout=10
+            json=data, timeout=HTTP_TIMEOUT
         )
-        return r.ok
+        return r
     except requests.RequestException as e:
         log.warning("POST %s failed: %s", path, e)
-        return False
+        return None
+
+def api_post(path: str, data: dict) -> bool:
+    r = api_post_response(path, data)
+    return bool(r and r.ok)
+
+def api_patch_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
+    if api_patch(path, data):
+        return True
+    enqueue_sync(conn, "PATCH", path, data)
+    return False
+
+def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
+    if api_post(path, data):
+        return True
+    enqueue_sync(conn, "POST", path, data)
+    return False
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.1.0"
+AGENT_VERSION = "1.2.0"
 _last_heartbeat = 0.0
 _cached_printers: list[str] = []
 _last_printer_scan = 0.0
+_server_predownload_enabled: bool = True
 
 
 def discover_printers(force: bool = False) -> list[str]:
@@ -289,8 +323,13 @@ def discover_printers(force: bool = False) -> list[str]:
     return _cached_printers
 
 
-def maybe_heartbeat(force: bool = False, pause_reason: Optional[str] = None, health_map: Optional[dict] = None):
-    global _last_heartbeat
+def maybe_heartbeat(
+    force: bool = False,
+    pause_reason: Optional[str] = None,
+    health_map: Optional[dict] = None,
+    conn: Optional[sqlite3.Connection] = None,
+):
+    global _last_heartbeat, _server_predownload_enabled
     now = time.time()
     if force or (now - _last_heartbeat >= 30):
         payload = {
@@ -301,27 +340,39 @@ def maybe_heartbeat(force: bool = False, pause_reason: Optional[str] = None, hea
         }
         if health_map is not None:
             payload["printer_health"] = health_map
-        ok = api_post("/api/jobs/heartbeat", payload)
-        if ok:
+        r = api_post_response("/api/jobs/heartbeat", payload)
+        if r is not None and r.ok:
             _last_heartbeat = now
+            try:
+                hb_data = r.json()
+                if "enable_agent_predownload" in hb_data:
+                    _server_predownload_enabled = bool(hb_data["enable_agent_predownload"])
+            except Exception:
+                pass
             log.debug("Heartbeat sent (paused=%s)", bool(pause_reason))
+        elif force and conn is not None:
+            enqueue_sync(conn, "POST", "/api/jobs/heartbeat", payload)
 
-# ── Fetch queued jobs (ETag / 304 aware) ─────────────────────────────────────
+# ── Fetch queued jobs (ETag / 304 + since cursor aware) ──────────────────────
 
 _last_jobs_etag: Optional[str] = None
+_last_jobs_since: Optional[str] = None
 _cached_queued_jobs: list[dict] = []
 
 def fetch_queued_jobs() -> list[dict]:
-    global _last_jobs_etag, _cached_queued_jobs
+    global _last_jobs_etag, _last_jobs_since, _cached_queued_jobs
     extra_headers = dict(HEADERS)
     if _last_jobs_etag:
         extra_headers["If-None-Match"] = _last_jobs_etag
+    params = {"status": "queued", "agent_poll": "true"}
+    if _last_jobs_since and _cached_queued_jobs:
+        params["since"] = _last_jobs_since
     try:
         r = requests.get(
             f"{SERVER_URL}/api/jobs",
             headers=extra_headers,
-            params={"status": "queued", "agent_poll": "true"},
-            timeout=10,
+            params=params,
+            timeout=HTTP_TIMEOUT,
         )
     except requests.RequestException as e:
         log.warning("GET /api/jobs failed: %s", e)
@@ -332,25 +383,100 @@ def fetch_queued_jobs() -> list[dict]:
         return []
     _last_jobs_etag = r.headers.get("ETag") or _last_jobs_etag
     data = r.json()
-    _cached_queued_jobs = data if isinstance(data, list) else data.get("jobs", [])
+    incoming = data if isinstance(data, list) else data.get("jobs", [])
+    if "since" in params:
+        by_id = {j["id"]: j for j in _cached_queued_jobs}
+        for j in incoming:
+            if j.get("status") == "queued":
+                by_id[j["id"]] = j
+            else:
+                by_id.pop(j["id"], None)
+        merged = sorted(
+            by_id.values(),
+            key=lambda x: (-(int(x.get("priority") or 0)), str(x.get("created_at") or "")),
+        )
+        _cached_queued_jobs = merged
+    else:
+        _cached_queued_jobs = incoming
+    upd_vals = [j.get("updated_at") for j in _cached_queued_jobs if j.get("updated_at")]
+    if upd_vals:
+        _last_jobs_since = max(upd_vals)
     return list(_cached_queued_jobs)
 
-# ── Download PDF ──────────────────────────────────────────────────────────────
+# ── Download PDF (HTTP Range resume + SHA-256 verification + pre-download) ───
 
-def download_file(job_id: int, file_id: int) -> Optional[Path]:
+def download_file(job_id: int, file_id: int, expected_sha256: str = "") -> Optional[Path]:
     out_path = CACHE_DIR / f"job_{job_id}_file_{file_id}.pdf"
     if out_path.exists() and out_path.stat().st_size > 0:
-        return out_path  # already cached (e.g. fast reprint or retry after crash)
-    r = api_get(f"/api/jobs/{job_id}/files/{file_id}/pdf", stream=True)
-    if r is None or not r.ok:
-        log.error("Failed to download PDF for job %d file %d: %s",
-                  job_id, file_id, r.status_code if r else "no response")
-        return None
-    with open(out_path, "wb") as f:
-        for chunk in r.iter_content(chunk_size=65536):
-            f.write(chunk)
-    log.info("Downloaded job %d file %d -> %s", job_id, file_id, out_path)
-    return out_path
+        if not expected_sha256 or _sha256_file(out_path) == expected_sha256:
+            return out_path  # cached and verified (fast reprint / pre-downloaded)
+        log.warning("Cached PDF checksum mismatch for job %d file %d — re-downloading", job_id, file_id)
+        out_path.unlink(missing_ok=True)
+
+    part_path = CACHE_DIR / f"job_{job_id}_file_{file_id}.pdf.part"
+    for attempt in range(2):
+        offset = part_path.stat().st_size if part_path.exists() else 0
+        req_headers = {}
+        if offset > 0:
+            req_headers["Range"] = f"bytes={offset}-"
+        try:
+            r = requests.get(
+                f"{SERVER_URL}/api/jobs/{job_id}/files/{file_id}/pdf",
+                headers={**HEADERS, **req_headers},
+                stream=True,
+                timeout=HTTP_TIMEOUT,
+            )
+        except requests.RequestException as e:
+            log.warning("Download interrupted for job %d file %d at offset=%d: %s", job_id, file_id, offset, e)
+            return None
+
+        if r.status_code == 416:
+            part_path.unlink(missing_ok=True)
+            continue
+        if not r.ok:
+            log.error("Failed to download PDF for job %d file %d: %s", job_id, file_id, r.status_code)
+            return None
+
+        mode = "ab" if (r.status_code == 206 and offset > 0) else "wb"
+        with open(part_path, mode) as f:
+            for chunk in r.iter_content(chunk_size=65536):
+                if chunk:
+                    f.write(chunk)
+
+        target_sha = (expected_sha256 or r.headers.get("X-File-SHA256") or "").strip().lower()
+        actual_sha = _sha256_file(part_path)
+        if target_sha and actual_sha != target_sha:
+            log.error("SHA-256 mismatch for job %d file %d (attempt %d)", job_id, file_id, attempt + 1)
+            part_path.unlink(missing_ok=True)
+            continue
+
+        os.replace(part_path, out_path)
+        log.info("Downloaded job %d file %d -> %s (sha256 ok)", job_id, file_id, out_path)
+        return out_path
+    return None
+
+def predownload_queued_jobs(jobs: list[dict], max_prefetch: int = 3) -> int:
+    """Pre-download upcoming queued job PDFs while current work or idle link is free."""
+    if not (ENABLE_PREDOWNLOAD and _server_predownload_enabled):
+        return 0
+    prefetched = 0
+    for j in jobs[:max_prefetch]:
+        jid = j.get("id")
+        if not jid:
+            continue
+        for jf in j.get("files") or []:
+            fid = jf.get("id")
+            if not fid or jf.get("upload_status") != "ready":
+                continue
+            target = CACHE_DIR / f"job_{jid}_file_{fid}.pdf"
+            if target.exists() and target.stat().st_size > 0:
+                continue
+            try:
+                if download_file(jid, fid, expected_sha256=jf.get("file_sha256") or "") is not None:
+                    prefetched += 1
+            except Exception as exc:
+                log.debug("Pre-download skipped for job %s file %s: %s", jid, fid, exc)
+    return prefetched
 
 
 def cleanup_pdf_cache(cache_dir: Path = CACHE_DIR, max_age_hours: int = 24) -> int:
@@ -900,8 +1026,8 @@ def process_job(job: dict, conn: sqlite3.Connection):
 
     log.info("── Processing job %s (id=%d, files=%d) ──", token, job_id, len(files))
 
-    # Mark as printing
-    api_patch(f"/api/jobs/{job_id}/status", {"status": "printing"})
+    # Mark as printing (queued in outbox if Wi-Fi drops briefly)
+    api_patch_or_queue(conn, f"/api/jobs/{job_id}/status", {"status": "printing"})
 
     printed_count = 0
     failed_count  = 0
@@ -914,13 +1040,23 @@ def process_job(job: dict, conn: sqlite3.Connection):
         page_count = jf.get("page_count", 0)
         file_opts["page_count"] = page_count  # pass through for range calc
 
-        pdf_path = download_file(job_id, file_id)
+        try:
+            pdf_path = download_file(job_id, file_id, expected_sha256=jf.get("file_sha256") or "")
+        except TypeError:
+            pdf_path = download_file(job_id, file_id)
+        except Exception as exc:
+            log.error("Download error for file %d: %s", file_id, exc)
+            pdf_path = None
         if pdf_path is None:
             log.error("Skipping file %d — download failed", file_id)
             failed_count += 1
             continue
 
-        ok = print_file(pdf_path, file_opts, copies)
+        try:
+            ok = print_file(pdf_path, file_opts, copies)
+        except Exception as exc:
+            log.error("Print exception for file %d of job %s: %s", file_id, token, exc)
+            ok = False
         if ok:
             printed_count += 1
             p_name = pick_printer(file_opts)
@@ -1019,6 +1155,141 @@ def _set_windows_keep_awake(active: bool):
         log.debug("SetThreadExecutionState failed: %s", e)
 
 
+# ── Localhost Quick Print (works 100% offline on shop PC) ───────────────────
+
+_QUICK_PRINT_HTML = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrintQ Quick Print (Offline)</title>
+<style>body{font-family:system-ui,sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#f8fafc;color:#0f172a}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+label{display:block;font-weight:600;margin:.75rem 0 .25rem}select,input,button{width:100%;padding:.65rem;border-radius:8px;border:1px solid #cbd5e1;font-size:1rem}
+button{background:#4f46e5;color:#fff;border:none;font-weight:700;margin-top:1rem;cursor:pointer}.msg{margin-top:.75rem;font-weight:600}</style>
+<div class="card"><h2>🖨️ Quick Print (No Internet Needed)</h2>
+<form id="qp"><label>File (PDF / Photo)</label><input type="file" name="file" accept=".pdf,image/*" required>
+<label>Colour</label><select name="color_mode"><option value="bw">Black &amp; White</option><option value="color">Colour</option></select>
+<label>Sides</label><select name="sides"><option value="single">Single-sided</option><option value="double">Double-sided</option></select>
+<label>Copies</label><input type="number" name="copies" value="1" min="1" max="500">
+<button type="submit">Print Now</button></form><div class="msg" id="msg"></div></div>
+<script>document.getElementById('qp').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');m.textContent='Printing...';
+try{const r=await fetch('/print',{method:'POST',body:new FormData(e.target)});const d=await r.json();m.textContent=r.ok?'✅ Sent to printer: '+(d.printer||'default'):'❌ '+(d.error||'Failed')}
+catch(err){m.textContent='❌ '+err.message}};</script>"""
+
+
+def handle_quick_print_bytes(filename: str, raw_bytes: bytes, color_mode: str = "bw", sides: str = "single", copies: int = 1) -> tuple[bool, str]:
+    """Convert raw PDF/image bytes locally if needed and print directly on local printer without internet."""
+    suffix = Path(filename or "doc.pdf").suffix.lower() or ".pdf"
+    local_dir = CACHE_DIR / "quick_print"
+    local_dir.mkdir(parents=True, exist_ok=True)
+    tmp_src = local_dir / f"qp_{int(time.time() * 1000)}{suffix}"
+    tmp_src.write_bytes(raw_bytes)
+    pdf_path = tmp_src
+    if suffix != ".pdf":
+        from PIL import Image, ImageOps
+        pdf_path = local_dir / f"qp_{int(time.time() * 1000)}.pdf"
+        im = ImageOps.exif_transpose(Image.open(tmp_src))
+        if im.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            if im.mode == "P":
+                im = im.convert("RGBA")
+            bg.paste(im, mask=im.split()[-1] if "A" in im.mode else None)
+            im = bg
+        elif im.mode != "RGB":
+            im = im.convert("RGB")
+        im.save(pdf_path, "PDF", resolution=200.0)
+    opts = {"color_mode": color_mode, "sides": sides, "paper_size": "A4", "copies": max(1, int(copies or 1))}
+    ok = print_file(pdf_path, opts, opts["copies"])
+    return ok, pick_printer(opts) or ""
+
+
+def _parse_multipart(content_type: str, body: bytes) -> dict[str, bytes]:
+    from email.parser import BytesParser
+    from email.policy import default as email_default
+
+    raw_msg = (
+        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1") + body
+    )
+    msg = BytesParser(policy=email_default).parsebytes(raw_msg)
+    fields: dict[str, bytes] = {}
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            cd = part.get("Content-Disposition", "")
+            name = part.get_param("name", header="Content-Disposition")
+            if name:
+                payload = part.get_payload(decode=True)
+                if payload is not None:
+                    fields[str(name)] = payload
+    return fields
+
+
+def start_quick_print_server(port: int = QUICK_PRINT_PORT):
+    """Run lightweight offline Quick Print UI on http://127.0.0.1:<port>."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            body = _QUICK_PRINT_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path != "/print":
+                self.send_response(404)
+                self.end_headers()
+                return
+            try:
+                ctype = self.headers.get("Content-Type", "")
+                if "multipart/form-data" not in ctype.lower():
+                    raise ValueError("Expected multipart/form-data")
+                clen = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(clen)
+                fields = _parse_multipart(ctype, body)
+                raw = fields.get("file", b"")
+                if not raw:
+                    raise ValueError("Empty file")
+                cm = fields.get("color_mode", b"bw").decode("utf-8", errors="ignore")
+                sd = fields.get("sides", b"single").decode("utf-8", errors="ignore")
+                cp = int((fields.get("copies", b"1").decode("utf-8", errors="ignore") or "1"))
+                ok, pr = handle_quick_print_bytes("quickprint.pdf" if raw.startswith(b"%PDF") else "quickprint.png", raw, cm, sd, cp)
+                resp = json.dumps({"ok": ok, "printer": pr, "error": None if ok else "Printer failed"}).encode()
+                self.send_response(200 if ok else 500)
+            except Exception as exc:
+                resp = json.dumps({"ok": False, "error": str(exc)}).encode()
+                self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True, name="quick-print")
+        t.start()
+        log.info("Quick Print offline UI ready at http://127.0.0.1:%d", port)
+        return srv
+    except OSError as exc:
+        log.warning("Could not bind Quick Print UI on 127.0.0.1:%d: %s", port, exc)
+        return None
+
+
+def pair_with_code(server_url: str, pairing_code: str) -> str:
+    """Exchange a one-time pairing code for the shop's API key."""
+    r = requests.post(
+        f"{server_url.rstrip('/')}/api/jobs/pair",
+        json={"pairing_code": pairing_code.strip()},
+        timeout=HTTP_TIMEOUT,
+    )
+    if not r.ok:
+        raise RuntimeError(f"Pairing failed ({r.status_code}): {r.text}")
+    data = r.json()
+    return data["api_key"]
+
+
 def run():
     log.info("PrintQ Agent starting — server=%s (spooler_monitor=%s)", SERVER_URL, HAS_WIN32PRINT)
     if API_KEY == "PASTE_YOUR_API_KEY_HERE":
@@ -1028,6 +1299,7 @@ def run():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     init_db(conn)
     _set_windows_keep_awake(True)
+    start_quick_print_server(QUICK_PRINT_PORT)
     flush_pending_sync(conn)
     check_interrupted_printing_jobs()
 
@@ -1048,7 +1320,7 @@ def run():
                 if not printers_ok:
                     if not was_paused:
                         log.warning("AUTO-PAUSED queue due to hardware fault: %s", pause_reason)
-                    maybe_heartbeat(force=not was_paused, pause_reason=pause_reason, health_map=health_map)
+                    maybe_heartbeat(force=not was_paused, pause_reason=pause_reason, health_map=health_map, conn=conn)
                     was_paused = True
                     process_auto_collect(conn)
                     time.sleep(POLL_INTERVAL)
@@ -1056,24 +1328,25 @@ def run():
 
                 if was_paused:
                     log.info("Printer fault cleared — AUTO-RESUMING print queue ✓")
-                    maybe_heartbeat(force=True, pause_reason=None, health_map=health_map)
+                    maybe_heartbeat(force=True, pause_reason=None, health_map=health_map, conn=conn)
                     was_paused = False
                 else:
-                    maybe_heartbeat(health_map=health_map)
+                    maybe_heartbeat(health_map=health_map, conn=conn)
 
                 process_auto_collect(conn)
                 jobs = fetch_queued_jobs()
                 consecutive_errors = 0
-                backoff = POLL_INTERVAL
 
-                next_job = None
-                for job in jobs:
-                    attempt = int(job.get("print_attempt") or 1)
-                    if not already_printed(conn, job["id"], attempt):
-                        next_job = job
-                        break
+                pending_jobs = [
+                    j for j in jobs
+                    if not already_printed(conn, j["id"], int(j.get("print_attempt") or 1))
+                ]
+                if len(pending_jobs) > 1:
+                    predownload_queued_jobs(pending_jobs[1:])
 
-                if next_job is not None:
+                if pending_jobs:
+                    backoff = POLL_INTERVAL
+                    next_job = pending_jobs[0]
                     job_id = next_job["id"]
                     attempt = int(next_job.get("print_attempt") or 1)
                     try:
@@ -1088,10 +1361,12 @@ def run():
                         if not api_patch(f"/api/jobs/{job_id}/status", err_payload):
                             enqueue_sync(conn, "PATCH", f"/api/jobs/{job_id}/status", err_payload)
                     continue
+                else:
+                    backoff = min(backoff + 5, IDLE_MAX_POLL)
 
             except Exception as e:
                 consecutive_errors += 1
-                backoff = min(backoff * 2, MAX_BACKOFF)
+                backoff = min(max(POLL_INTERVAL, backoff * 2), MAX_BACKOFF)
                 log.warning("Poll error #%d: %s — sleeping %ds", consecutive_errors, e, backoff)
 
             time.sleep(backoff)
@@ -1168,7 +1443,12 @@ def run_setup_wizard():
 
     default_url = SERVER_URL if SERVER_URL else "https://printq.in"
     url = input(f"Cloud Server URL [{default_url}]: ").strip() or default_url
-    key = input(f"Shop API Key [{API_KEY}]: ").strip() or API_KEY
+    pair_in = input("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ").strip()
+    if pair_in:
+        key = pair_with_code(url, pair_in)
+        print("Paired successfully ✓")
+    else:
+        key = input(f"Shop API Key [{API_KEY}]: ").strip() or API_KEY
 
     printers = discover_printers(force=True)
     if printers:
@@ -1200,8 +1480,11 @@ def run_setup_wizard():
     cfg["server"] = {"url": url.rstrip("/"), "api_key": key}
     cfg["printers"] = {"bw": bw_p, "color": color_p, "a3": a3_p}
     cfg["agent"] = {
-        "poll_interval": "3",
+        "poll_interval": "5",
+        "idle_max_poll": "30",
         "max_backoff": "60",
+        "predownload": "true",
+        "quick_print_port": "8766",
         "separator_page": sep_val,
         "auto_whatsapp": wa_val,
         "auto_collect_seconds": col_val,

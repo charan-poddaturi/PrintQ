@@ -17,10 +17,12 @@ Features
 
 import configparser
 import ctypes
+import hmac
 import json
 import logging
 import os
 import platform
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -1166,7 +1168,11 @@ def _set_windows_keep_awake(active: bool):
 
 # ── Localhost Quick Print (works 100% offline on shop PC) ───────────────────
 
+QUICK_PRINT_MAX_BODY_BYTES = 50 * 1024 * 1024
+QUICK_PRINT_MAX_COPIES = 500
+
 _QUICK_PRINT_HTML = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="qp-token" content="__QP_TOKEN__">
 <title>PrintQ Quick Print (Offline)</title>
 <style>body{font-family:system-ui,sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#f8fafc;color:#0f172a}
 .card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;box-shadow:0 1px 3px rgba(0,0,0,.06)}
@@ -1178,8 +1184,9 @@ button{background:#4f46e5;color:#fff;border:none;font-weight:700;margin-top:1rem
 <label>Sides</label><select name="sides"><option value="single">Single-sided</option><option value="double">Double-sided</option></select>
 <label>Copies</label><input type="number" name="copies" value="1" min="1" max="500">
 <button type="submit">Print Now</button></form><div class="msg" id="msg"></div></div>
-<script>document.getElementById('qp').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');m.textContent='Printing...';
-try{const r=await fetch('/print',{method:'POST',body:new FormData(e.target)});const d=await r.json();m.textContent=r.ok?'✅ Sent to printer: '+(d.printer||'default'):'❌ '+(d.error||'Failed')}
+<script>const _QP_TOK=document.querySelector('meta[name="qp-token"]').content;
+document.getElementById('qp').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');m.textContent='Printing...';
+try{const r=await fetch('/print',{method:'POST',headers:{'X-QP-Token':_QP_TOK},body:new FormData(e.target)});const d=await r.json();m.textContent=r.ok?'✅ Sent to printer: '+(d.printer||'default'):'❌ '+(d.error||'Failed')}
 catch(err){m.textContent='❌ '+err.message}};</script>"""
 
 
@@ -1234,29 +1241,77 @@ def start_quick_print_server(port: int = QUICK_PRINT_PORT):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
 
+    run_token = secrets.token_urlsafe(24)
+
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
 
+        def _send_json(self, code: int, payload: dict) -> None:
+            resp = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def _valid_host(self) -> Optional[str]:
+            actual_port = self.server.server_address[1]
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host in {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}:
+                return host
+            return None
+
         def do_GET(self):
-            body = _QUICK_PRINT_HTML.encode("utf-8")
+            if not self._valid_host():
+                self._send_json(403, {"ok": False, "error": "Forbidden host"})
+                return
+            body = _QUICK_PRINT_HTML.replace("__QP_TOKEN__", run_token).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_POST(self):
+            host = self._valid_host()
+            if not host:
+                self._send_json(403, {"ok": False, "error": "Forbidden host"})
+                return
             if self.path != "/print":
-                self.send_response(404)
-                self.end_headers()
+                self._send_json(404, {"ok": False, "error": "Not found"})
+                return
+            origin = self.headers.get("Origin")
+            if origin is not None and origin.strip().lower() != f"http://{host}":
+                self._send_json(403, {"ok": False, "error": "Cross-origin POST rejected"})
+                return
+            if origin is None:
+                ref = (self.headers.get("Referer") or "").strip().lower()
+                if ref and not (ref == f"http://{host}" or ref.startswith(f"http://{host}/")):
+                    self._send_json(403, {"ok": False, "error": "Cross-origin referer rejected"})
+                    return
+            tok = (self.headers.get("X-QP-Token") or "").strip()
+            if not tok or not tok.isascii() or not hmac.compare_digest(tok.encode("ascii"), run_token.encode("ascii")):
+                self._send_json(403, {"ok": False, "error": "Invalid or missing Quick Print token"})
                 return
             try:
                 ctype = self.headers.get("Content-Type", "")
                 if "multipart/form-data" not in ctype.lower():
                     raise ValueError("Expected multipart/form-data")
-                clen = int(self.headers.get("Content-Length", "0"))
+                try:
+                    clen = int(self.headers.get("Content-Length", "-1"))
+                except ValueError:
+                    clen = -1
+                if clen < 0:
+                    raise ValueError("Invalid Content-Length")
+                if clen > QUICK_PRINT_MAX_BODY_BYTES:
+                    self._send_json(413, {"ok": False, "error": "Payload exceeds 50 MB limit"})
+                    return
                 body = self.rfile.read(clen)
+                if len(body) > QUICK_PRINT_MAX_BODY_BYTES:
+                    self._send_json(413, {"ok": False, "error": "Payload exceeds 50 MB limit"})
+                    return
                 fields = _parse_multipart(ctype, body)
                 raw = fields.get("file", b"")
                 if not raw:
@@ -1264,19 +1319,16 @@ def start_quick_print_server(port: int = QUICK_PRINT_PORT):
                 cm = fields.get("color_mode", b"bw").decode("utf-8", errors="ignore")
                 sd = fields.get("sides", b"single").decode("utf-8", errors="ignore")
                 cp = int((fields.get("copies", b"1").decode("utf-8", errors="ignore") or "1"))
+                if cp < 1 or cp > QUICK_PRINT_MAX_COPIES:
+                    raise ValueError(f"copies must be between 1 and {QUICK_PRINT_MAX_COPIES}")
                 ok, pr = handle_quick_print_bytes("quickprint.pdf" if raw.startswith(b"%PDF") else "quickprint.png", raw, cm, sd, cp)
-                resp = json.dumps({"ok": ok, "printer": pr, "error": None if ok else "Printer failed"}).encode()
-                self.send_response(200 if ok else 500)
+                self._send_json(200 if ok else 500, {"ok": ok, "printer": pr, "error": None if ok else "Printer failed"})
             except Exception as exc:
-                resp = json.dumps({"ok": False, "error": str(exc)}).encode()
-                self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(resp)))
-            self.end_headers()
-            self.wfile.write(resp)
+                self._send_json(400, {"ok": False, "error": str(exc)})
 
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
+        srv.qp_token = run_token
         t = threading.Thread(target=srv.serve_forever, daemon=True, name="quick-print")
         t.start()
         log.info("Quick Print offline UI ready at http://127.0.0.1:%d", port)

@@ -289,8 +289,10 @@ def main() -> int:
             # 6. Server unreachable -> Quick Print & cached jobs still print cleanly
             with patch.object(ag, "SERVER_URL", "http://127.0.0.1:9"), patch.object(ag, "CACHE_DIR", ag_clean), patch.object(ag, "print_file", return_value=True) as mock_pf:
                 qp = ag.start_quick_print_server(0)
+                qp_port = qp.server_address[1]
                 qp_res = requests.post(
-                    f"http://127.0.0.1:{qp.server_address[1]}/print",
+                    f"http://127.0.0.1:{qp_port}/print",
+                    headers={"Origin": f"http://127.0.0.1:{qp_port}", "X-QP-Token": qp.qp_token},
                     files={"file": ("offline.pdf", sample_pdf_file.read_bytes(), "application/pdf")},
                     data={"color_mode": "bw", "sides": "single", "copies": "1"},
                     timeout=5,

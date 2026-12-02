@@ -308,6 +308,7 @@ def test_2c_agent_range_resume_sha256_predownload_quickprint_and_outbox(tmp_path
             assert r_ui.status_code == 200 and "Quick Print" in r_ui.text
             r_pr = requests.post(
                 f"http://127.0.0.1:{qp_port}/print",
+                headers={"Origin": f"http://127.0.0.1:{qp_port}", "X-QP-Token": qp_srv.qp_token},
                 files={"file": ("walkin.pdf", payload, "application/pdf")},
                 data={"color_mode": "bw", "sides": "double", "copies": "2"},
                 timeout=5,
@@ -321,3 +322,85 @@ def test_2c_agent_range_resume_sha256_predownload_quickprint_and_outbox(tmp_path
 
 if __name__ == "__main__":
     run_tests()
+
+
+def test_3_quick_print_host_origin_token_and_limits(tmp_path):
+    """Item 3: Quick Print enforces Host, Origin, per-run X-QP-Token, copies 1-500, and 50 MB cap."""
+    import re
+    from unittest.mock import patch
+    import requests
+    import agent as ag
+
+    sample_pdf = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF\n"
+    with patch.object(ag, "CACHE_DIR", tmp_path), patch.object(ag, "print_file", return_value=True):
+        srv = ag.start_quick_print_server(0)
+        assert srv is not None
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        try:
+            # 1. Invalid Host rejected (DNS rebinding guard)
+            r_host = requests.get(f"{base}/", headers={"Host": "evil.attacker.local"}, timeout=5)
+            assert r_host.status_code == 403, f"Bad Host got {r_host.status_code}"
+
+            # 2. Extract embedded per-run token from page
+            r_ui = requests.get(f"{base}/", timeout=5)
+            assert r_ui.status_code == 200
+            m = re.search(r'name=["\']qp-token["\']\s+content=["\']([^"\']+)["\']', r_ui.text)
+            assert m, "Per-run qp-token meta tag missing from Quick Print HTML"
+            qp_tok = m.group(1)
+
+            # 3. Cross-origin POST -> 403
+            r_xorig = requests.post(
+                f"{base}/print",
+                headers={"Origin": "https://evil.example", "X-QP-Token": qp_tok},
+                files={"file": ("a.pdf", sample_pdf, "application/pdf")},
+                data={"copies": "1"},
+                timeout=5,
+            )
+            assert r_xorig.status_code == 403, f"Cross-origin POST got {r_xorig.status_code}"
+
+            # 4. Missing or wrong X-QP-Token -> 403
+            r_notok = requests.post(
+                f"{base}/print",
+                headers={"Origin": base},
+                files={"file": ("a.pdf", sample_pdf, "application/pdf")},
+                data={"copies": "1"},
+                timeout=5,
+            )
+            assert r_notok.status_code == 403, f"Missing token got {r_notok.status_code}"
+
+            # 5. copies=100000 -> 400 (capped at 1-500)
+            r_copies = requests.post(
+                f"{base}/print",
+                headers={"Origin": base, "X-QP-Token": qp_tok},
+                files={"file": ("a.pdf", sample_pdf, "application/pdf")},
+                data={"copies": "100000"},
+                timeout=5,
+            )
+            assert r_copies.status_code == 400, f"copies=100000 got {r_copies.status_code}"
+
+            # 6. >50 MB Content-Length rejected cleanly
+            import http.client
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.putrequest("POST", "/print")
+            conn.putheader("Host", f"127.0.0.1:{port}")
+            conn.putheader("Origin", base)
+            conn.putheader("X-QP-Token", qp_tok)
+            conn.putheader("Content-Type", "multipart/form-data; boundary=x")
+            conn.putheader("Content-Length", str(51 * 1024 * 1024))
+            conn.endheaders()
+            big_resp = conn.getresponse()
+            assert big_resp.status in (400, 413), f"51MB Content-Length got {big_resp.status}"
+            conn.close()
+
+            # 7. Valid same-origin POST with embedded token succeeds
+            r_ok = requests.post(
+                f"{base}/print",
+                headers={"Origin": base, "X-QP-Token": qp_tok},
+                files={"file": ("a.pdf", sample_pdf, "application/pdf")},
+                data={"copies": "2"},
+                timeout=5,
+            )
+            assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
+        finally:
+            srv.shutdown()

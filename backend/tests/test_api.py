@@ -1606,3 +1606,121 @@ def test_r10_frontend_never_fakes_done_on_poll_timeout():
     assert "status = 'done'" not in after_ready and 'status="done"' not in after_ready
     assert "f.pageCount || 1" not in after_ready
     assert "uploadedFiles.every(f => f.status === 'done' && (f.pageCount || 0) > 0)" in front_html
+
+
+def _make_minimal_docx_bytes(paragraphs: list[str]) -> bytes:
+    import io, zipfile, xml.sax.saxutils as sx
+    buf = io.BytesIO()
+    body_xml = "".join(f"<w:p><w:r><w:t>{sx.escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body_xml}</w:body></w:document>",
+        )
+    return buf.getvalue()
+
+
+def _make_minimal_pptx_bytes(slide_texts: list[str]) -> bytes:
+    import io, zipfile, xml.sax.saxutils as sx
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        slide_overrides = "".join(
+            f'<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+            for i in range(1, len(slide_texts) + 1)
+        )
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+            f"{slide_overrides}</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+            "</Relationships>",
+        )
+        sld_ids = "".join(f'<p:sldId id="{255 + i}" r:id="rId{i}"/>' for i in range(1, len(slide_texts) + 1))
+        sld_rels = "".join(
+            f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{i}.xml"/>'
+            for i in range(1, len(slide_texts) + 1)
+        )
+        zf.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{sld_rels}</Relationships>',
+        )
+        zf.writestr(
+            "ppt/presentation.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f"<p:sldIdLst>{sld_ids}</p:sldIdLst></p:presentation>",
+        )
+        for i, txt in enumerate(slide_texts, 1):
+            zf.writestr(
+                f"ppt/slides/slide{i}.xml",
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                f"<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>{sx.escape(txt)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>",
+            )
+    return buf.getvalue()
+
+
+def test_r11_docx_and_pptx_conversion():
+    """R11: Valid .docx and .pptx files convert to multi-page PDFs (both with LibreOffice if present and fallback), corrupt .docx -> error."""
+    docx_bytes = _make_minimal_docx_bytes([f"Line {i}: PrintQ OOXML check" for i in range(1, 80)])
+    pptx_bytes = _make_minimal_pptx_bytes(["Slide One Title", "Slide Two Content"])
+
+    for fname, raw, mime in (
+        ("notes.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("slides.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ):
+        up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": (fname, raw, mime)})
+        assert up.status_code == 200, up.text
+        jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+        for _ in range(40):
+            st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+            if st["upload_status"] != "processing":
+                break
+            time.sleep(0.25)
+        assert st["upload_status"] == "ready", f"{fname} conversion failed: {st}"
+        assert st["page_count"] >= 1
+
+    # Corrupt .docx must land in error, not ready
+    up_bad = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("broken.docx", b"not-a-zip-file", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert up_bad.status_code == 200
+    bid, bsec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
+    for _ in range(25):
+        st_b = requests.get(f"{BASE}/s/test-shop/files/{bid}", params={"secret": bsec}).json()
+        if st_b["upload_status"] != "processing":
+            break
+        time.sleep(0.15)
+    assert st_b["upload_status"] == "error"

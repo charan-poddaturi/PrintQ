@@ -1724,3 +1724,14 @@ def test_r11_docx_and_pptx_conversion():
             break
         time.sleep(0.15)
     assert st_b["upload_status"] == "error"
+
+
+def test_r12_ci_workflow_exists():
+    """R12: Repository has GitHub Actions test workflow running pytest with libreoffice + poppler + alembic checks."""
+    import pathlib
+
+    wf = pathlib.Path(__file__).resolve().parent.parent.parent / ".github" / "workflows" / "test.yml"
+    assert wf.exists(), ".github/workflows/test.yml missing"
+    txt = wf.read_text(encoding="utf-8")
+    assert "libreoffice" in txt and "poppler-utils" in txt
+    assert "alembic check" in txt and "pytest" in txt

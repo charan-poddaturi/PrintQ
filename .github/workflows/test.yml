@@ -1,0 +1,62 @@
+name: PrintQ CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install LibreOffice & Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice \
+            poppler-utils \
+            fonts-liberation \
+            fonts-dejavu-core
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+
+      - name: Verify Alembic migrations and check
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite:///./ci_alembic_check.db
+          SECRET_KEY: ci-test-secret-key-not-for-production
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          rm -f ci_alembic_check.db
+
+      - name: Syntax check frontend scripts
+        run: |
+          node --check frontend/admin.js
+          python -c "import re, subprocess, tempfile, os; h=open('frontend/index.html',encoding='utf-8').read(); s=re.findall(r'<script>([\s\S]*?)</script>', h)[-1]; f=tempfile.NamedTemporaryFile(suffix='.js',delete=False,mode='w',encoding='utf-8'); f.write(s); f.close(); r=subprocess.run(['node','--check',f.name]); os.unlink(f.name); raise SystemExit(r.returncode)"
+
+      - name: Run backend tests
+        working-directory: backend
+        env:
+          SECRET_KEY: ci-test-secret-key-not-for-production
+        run: pytest tests/ -v --tb=short
+
+      - name: Run agent tests
+        run: pytest agent/test_agent.py -v --tb=short

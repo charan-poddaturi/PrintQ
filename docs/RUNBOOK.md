@@ -1,0 +1,38 @@
+# PrintQ Plain-Language Operations Runbook
+
+## 1. If the Shop Says "Orders Aren't Printing"
+1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:
+   - **"Offline, printing continues"** -> Shop Wi-Fi is down. Tell owner to use **Quick Print** (`http://127.0.0.1:8766` button in top bar) for walk-in USB/phone prints; online orders will sync & print automatically when internet returns.
+   - **Red banner "AUTO-PAUSED"** -> Printer is out of paper, jammed, or door open. Owner adds paper / clears jam -> resumes automatically within 10s.
+   - **"Printer PC Offline" (> 10m alert on phone)** -> Owner restarts PrintQ Agent from Desktop shortcut (`PrintQ Agent`) or reboots PC (auto-starts on login).
+
+## 2. If Customers See "Upload Failed" or Slow Pages
+- Ask customer to tap the **Retry** button on the file row — already-uploaded chunks are saved, so it does NOT restart from zero.
+- **Emergency Kill Switches** (edit `.env`, then `docker compose up -d api` — takes 5 seconds, no code change):
+  - `ENABLE_CHUNKED_UPLOAD=false` -> falls back to plain single-POST upload
+  - `ENABLE_OFFLINE_QUEUE=false` -> disables dashboard action queuing
+  - `ENABLE_AGENT_PREDOWNLOAD=false` -> agent downloads only at print time
+
+## 3. If a Payment / UPI Confirmation Is Stuck
+- Never use screenshots blindly. Owner checks their UPI app (PhonePe/GPay/Paytm bank SMS) and taps **Cash** or **UPI** on the order row once money arrives.
+
+## 4. If the Server / Website Is Down or Throws 500s
+1. SSH to VPS: `cd /opt/printq`
+2. Check status: `docker compose ps`
+3. Check last errors with Request ID: `docker compose logs --tail=100 api worker`
+4. Restart cleanly: `docker compose restart api worker`
+
+## 5. Backups, Upgrades & Database Migration Rollback
+- **One-command upgrade:** `./scripts/upgrade.sh` (auto-backs up first, runs Alembic `upgrade head`, restarts services).
+- **Manual backup & restore test:** `./scripts/backup.sh && ./scripts/restore_test.sh`
+- **Rollback a bad schema migration (written rollback procedure):**
+  1. Stop API & worker so no writes happen: `docker compose stop api worker`
+  2. Roll back 1 migration step cleanly: `docker compose run --rm api alembic downgrade -1`
+     - Notice: for `c1d2e3f4a5b6` (`uq_commission_ledger_job_id`) or `d2e3f4a5b6c7` (`idempotency_keys`), `downgrade` cleanly drops only the new constraint/table without deleting job/shop rows.
+  3. Or restore pre-upgrade `.sql.gz` dump: `gunzip -c backups/<file>.sql.gz | docker compose exec -T db psql -U printq printq`
+  4. Restart older code commit: `git checkout <prev-commit> && docker compose up -d --build`
+
+## 6. If VPS Disk Alert Fires (> 80%)
+1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`
+2. Prune unused Docker build cache/images: `docker system prune -f`
+3. Check old backups in `./backups` (14-day rotation runs in `backup.sh`).

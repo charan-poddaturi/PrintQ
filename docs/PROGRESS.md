@@ -14,11 +14,13 @@ Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 - **Step 3b** Upgraded `frontend/index.html` (79 KB raw, 0 external CDNs/fonts): client-side photo downscaling (`<= 1654x2339`), adaptive 256 KB–1 MB resumable chunks with SHA-256 + reload/network-switch checkpoint + ETA + 1-tap Retry, `Idempotency-Key` submit/pay-intent headers, and persisted form + token across UPI app round-trips.
 - **Step 4** Added shop dashboard offline action queue (`printq_dash_outbox`, sequential `Idempotency-Key` replay on reconnect/visibility), live link-status dot (`Internet OK` / `Slow` / `Offline, printing continues`), Quick Print link, and pairing code + printable QR sheet in `/dashboard` & `/admin`.
 - **Step 5a** Added structured JSON HTTP/error logs with `X-Request-ID`, deduplicated Telegram/webhook admin alerts (`backend/app/alerts.py`) on 500s, agent offline >10m, and disk >=80%.
+- **Step 5b** Added `scripts/backup.sh`, `scripts/restore_test.sh`, `scripts/upgrade.sh`, `scripts/verify_backup_and_migration.py` (tested SQLite backup/restore + realistic `2e0e5609ec27 -> head -> b4c8e21a9f03 -> head` migration & rollback), kill-switch toggle verification (`test_5b_kill_switches_and_backup_migration_roundtrip`), `docs/PILOT.md`, `docs/RUNBOOK.md`, and `docs/PAIRING_CHECKLIST.md`.
 
 ## In Progress
-- **Step 5b** Daily DB backup + restore test scripts, realistic migration + rollback verification script, kill-switch fallback tests, `docs/PILOT.md`, `docs/RUNBOOK.md`, and `docs/PAIRING_CHECKLIST.md`.
+- **Step 6** Acceptance tests (Playwright <=5 taps + <=150KB + TTI<=5s, 5MB upload across 3 drops & switch, POST /jobs 3x idempotency, 50 concurrent customers behind 1 IP, agent 50% cut Range+SHA-256 resume, offline Quick Print, idle dashboard <=1KB, 50-client / 3-shop / 200-job load test, before/after table, and final `printq-repros/run_all.py`).
 
 ## Next
+- Push `slow-network` (not `main`), restart port 8000 daemon on latest code, and compile final report.
 - **Step 4** Dashboard offline action queue + link status dot ("Internet OK" / "Slow" / "Offline, printing continues").
 - **Step 5** Production observability, alerts, daily backup + restore verification, migration rehearsal + rollback doc, kill switches, `docs/PILOT.md`, `docs/RUNBOOK.md`.
 - **Step 6** Full acceptance suite, load test, before/after table, and final `printq-repros/run_all.py`.

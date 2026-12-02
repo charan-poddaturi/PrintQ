@@ -2349,3 +2349,38 @@ def test_5a_request_id_logging_and_admin_alerts():
         hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
         hb.last_seen = datetime.utcnow()
         db.commit()
+
+
+def test_5b_kill_switches_and_backup_migration_roundtrip(monkeypatch):
+    """5b: Kill switches disable optional flows cleanly with simple fallback, and realistic data migration + rollback + backup roundtrip passes."""
+    import pathlib
+    import sys
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    client = TestClient(fastapi_app)
+    monkeypatch.setattr(settings, "ENABLE_CHUNKED_UPLOAD", False)
+    monkeypatch.setattr(settings, "ENABLE_OFFLINE_QUEUE", False)
+    monkeypatch.setattr(settings, "ENABLE_AGENT_PREDOWNLOAD", False)
+
+    cfg = client.get("/s/test-shop/config").json()
+    assert cfg["enable_chunked_upload"] is False
+    assert cfg["enable_offline_queue"] is False
+
+    hb = client.post("/api/jobs/heartbeat", headers={"X-API-Key": TEST_API_KEY}, json={"version": "1.2.0"})
+    assert hb.status_code == 200
+    assert hb.json()["enable_agent_predownload"] is False
+
+    # Realistic backup + migration + downgrade rollback verification
+    scripts_dir = pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    from verify_backup_and_migration import verify_migration_and_rollback_and_backup
+
+    res = verify_migration_and_rollback_and_backup()
+    assert res["rollback_and_reupgrade"] == "ok"
+    assert res["backup_bytes"] > 0
+
+    for doc in ("PILOT.md", "RUNBOOK.md", "PAIRING_CHECKLIST.md", "SLOW_NETWORK_DESIGN.md"):
+        p = pathlib.Path(__file__).resolve().parent.parent.parent / "docs" / doc
+        assert p.exists() and p.stat().st_size > 200, doc

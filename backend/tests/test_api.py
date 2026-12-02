@@ -1459,3 +1459,18 @@ def test_r4_no_create_all_outside_tests_and_compose_migrate():
     assert "migrate:" in compose_txt
     assert "alembic upgrade head" in compose_txt
     assert "service_completed_successfully" in compose_txt
+
+
+def test_r5_docker_render_include_frontend():
+    """R5: Docker Compose and Render build from repo root context so frontend/ is included in the image."""
+    import pathlib
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    render_txt = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile_txt = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "dockerContext: ." in render_txt
+    assert "build: ./backend" not in compose_txt
+    assert "dockerfile: backend/Dockerfile" in compose_txt
+    assert "frontend/" in dockerfile_txt

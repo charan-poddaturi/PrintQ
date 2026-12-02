@@ -1,0 +1,13 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+**/.venv
+**/venv
+**/*.db
+**/*.sqlite*
+**/uploads
+**/test_uploads
+agent/
+printq_agent.db
+agent.log

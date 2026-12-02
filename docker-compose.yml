@@ -15,7 +15,9 @@ services:
       retries: 10
 
   migrate:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: "no"
     depends_on:
       db:
@@ -27,7 +29,9 @@ services:
     command: alembic upgrade head
 
   api:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     depends_on:
       migrate:
@@ -59,7 +63,9 @@ services:
       retries: 3
 
   worker:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
     depends_on:
       migrate:

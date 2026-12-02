@@ -23,7 +23,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
       - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - APP_ENV=production
     command: alembic upgrade head
@@ -41,7 +41,7 @@ services:
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
       - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - BASE_URL=${BASE_URL:-}
@@ -73,7 +73,7 @@ services:
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
       - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - APP_ENV=production

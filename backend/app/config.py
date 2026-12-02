@@ -1,11 +1,21 @@
 from pydantic_settings import BaseSettings
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 
 
 class Settings(BaseSettings):
     model_config = ConfigDict(env_file=".env", extra="ignore")
 
     DATABASE_URL: str = "sqlite:///./printq.db"
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_pg_driver(cls, v: str) -> str:
+        val = str(v or "").strip()
+        if val.startswith("postgres://"):
+            return "postgresql+psycopg2://" + val[len("postgres://"):]
+        if val.startswith("postgresql://"):
+            return "postgresql+psycopg2://" + val[len("postgresql://"):]
+        return val
     SECRET_KEY: str = "change-me-in-production"
     UPLOAD_DIR: str = "./uploads"
     MAX_FILE_SIZE_MB: int = 500

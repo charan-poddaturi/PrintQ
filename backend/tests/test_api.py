@@ -2589,3 +2589,32 @@ def test_2_one_time_pairing_code_security():
         db.commit()
     finally:
         db.close()
+
+
+def test_5_pinned_requirements_and_pg_driver_normalization():
+    """Item 5: All dependencies are pinned with == and postgresql:// normalizes to postgresql+psycopg2://."""
+    import pathlib
+    from app.config import Settings
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    for req_file in (
+        root / "backend" / "requirements.txt",
+        root / "backend" / "requirements-dev.txt",
+        root / "agent" / "requirements_agent.txt",
+    ):
+        lines = [
+            ln.strip()
+            for ln in req_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert lines, f"{req_file} is empty"
+        for ln in lines:
+            pkg_part = ln.split(";", 1)[0].strip()
+            assert "==" in pkg_part and ">=" not in pkg_part and "<" not in pkg_part, (
+                f"Unpinned dependency in {req_file.name}: {ln}"
+            )
+
+    s1 = Settings(DATABASE_URL="postgresql://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
+    s2 = Settings(DATABASE_URL="postgres://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
+    assert s1.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
+    assert s2.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"

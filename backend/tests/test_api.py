@@ -1522,3 +1522,37 @@ def test_r6_non_ascii_filename_downloads():
         r_dash = requests.get(f"{BASE}/api/dashboard/jobs/{jid}/files/{jf_id}/pdf", headers=dash_h)
         assert r_dash.status_code == 200, f"dashboard download failed for {fname!r}: {r_dash.status_code}"
         assert r_dash.content.startswith(b"%PDF")
+
+
+def test_r8_image_exif_alpha_and_multiframe_tiff(tmp_path):
+    """R8: Transparent PNG flattens onto white, multi-frame TIFF preserves all pages, EXIF orientation 6 becomes portrait."""
+    import pypdf
+    from PIL import Image
+    from app import file_handler
+
+    # 1. Transparent RGBA PNG (transparent corner at 5,5, black line in center) -> white corner in PDF
+    png_path = tmp_path / "sig.png"
+    rgba = Image.new("RGBA", (200, 100), (0, 0, 0, 0))
+    rgba.save(png_path)
+    png_pdf = file_handler.convert_to_pdf(str(png_path), str(tmp_path))
+    p_reader = pypdf.PdfReader(png_pdf)
+    assert len(p_reader.pages) == 1
+    embedded = p_reader.pages[0].images[0].image
+    assert embedded.convert("L").getpixel((5, 5)) >= 240, "transparent corner turned black instead of white"
+
+    # 2. Multi-frame 5-page TIFF -> 5-page PDF
+    tiff_path = tmp_path / "scan.tiff"
+    frames = [Image.new("RGB", (120, 160), (255 - i * 30, 200, 200)) for i in range(5)]
+    frames[0].save(tiff_path, save_all=True, append_images=frames[1:])
+    tiff_pdf = file_handler.convert_to_pdf(str(tiff_path), str(tmp_path))
+    assert file_handler.count_pages(tiff_pdf) == 5
+
+    # 3. EXIF Orientation=6 (stored 200x100 landscape -> portrait 100x200 after transpose)
+    exif_path = tmp_path / "portrait_exif.jpg"
+    im = Image.new("RGB", (200, 100), (200, 220, 240))
+    exif = im.getexif()
+    exif[274] = 6
+    im.save(exif_path, exif=exif)
+    exif_pdf = file_handler.convert_to_pdf(str(exif_path), str(tmp_path))
+    box = pypdf.PdfReader(exif_pdf).pages[0].mediabox
+    assert float(box.height) > float(box.width), f"EXIF orientation 6 stayed landscape: {box.width}x{box.height}"

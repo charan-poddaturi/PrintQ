@@ -7,7 +7,7 @@ import textwrap
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps, ImageSequence
 
 try:
     import pypdf
@@ -189,11 +189,31 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
         return _extract_office_xml_fallback(p, pdf_path)
 
     if suffix in SUPPORTED_IMAGE:
-        img = Image.open(input_path)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
         pdf_path = p.parent / (p.stem + ".pdf")
-        img.save(str(pdf_path), "PDF", resolution=100.0)
+        frames: list[Image.Image] = []
+        with Image.open(input_path) as raw_img:
+            for raw_frame in ImageSequence.Iterator(raw_img):
+                frame = ImageOps.exif_transpose(raw_frame.copy())
+                has_alpha = frame.mode in ("RGBA", "LA") or (
+                    frame.mode == "P" and "transparency" in frame.info
+                )
+                if has_alpha:
+                    rgba = frame.convert("RGBA")
+                    white_bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    white_bg.paste(rgba, mask=rgba.split()[-1])
+                    frame = white_bg
+                elif frame.mode != "RGB":
+                    frame = frame.convert("RGB")
+                frames.append(frame)
+        if not frames:
+            raise ValueError("Image file contained 0 readable frames")
+        frames[0].save(
+            str(pdf_path),
+            "PDF",
+            resolution=150.0,
+            save_all=True,
+            append_images=frames[1:],
+        )
         return str(pdf_path.resolve())
 
     if suffix in SUPPORTED_ZIP:

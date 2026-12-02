@@ -4,66 +4,64 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PrintQ — Platform Admin</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%234F46E5'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
 <style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:system-ui,-apple-system,sans-serif;background:#f1f5f9;min-height:100vh;color:#1e293b}
-  .login-wrap{display:flex;align-items:center;justify-content:center;min-height:100vh}
-  .login-card{background:#fff;border-radius:12px;padding:2rem;width:100%;max-width:380px;box-shadow:0 4px 24px rgba(0,0,0,.08)}
-  .login-card h1{font-size:1.4rem;font-weight:700;color:#4f46e5;margin-bottom:.25rem}
-  .login-card p{font-size:.85rem;color:#64748b;margin-bottom:1.5rem}
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#FAFAFA;min-height:100vh;color:#18181B;-webkit-font-smoothing:antialiased}
+  .login-wrap{display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px}
+  .login-card{background:#fff;border:1px solid #E4E4E7;border-radius:16px;padding:32px 28px;width:100%;max-width:380px}
+  .login-card h1{font-size:1.35rem;font-weight:700;letter-spacing:-0.02em;color:#18181B;margin-bottom:.25rem}
+  .login-card p{font-size:.875rem;color:#71717A;margin-bottom:1.5rem}
   .form-group{margin-bottom:1rem}
-  label{display:block;font-size:.8rem;font-weight:600;color:#374151;margin-bottom:.35rem}
-  input,select,textarea{width:100%;padding:.6rem .85rem;border:1.5px solid #e2e8f0;border-radius:8px;font-size:.9rem;outline:none;transition:border .15s}
-  input:focus,select:focus{border-color:#4f46e5}
-  .btn{padding:.6rem 1.2rem;border:none;border-radius:8px;font-size:.9rem;font-weight:600;cursor:pointer;transition:all .15s}
-  .btn-primary{background:#4f46e5;color:#fff;width:100%}
-  .btn-primary:hover{background:#4338ca}
-  .btn-sm{padding:.35rem .8rem;font-size:.8rem;border-radius:6px}
-  .btn-danger{background:#ef4444;color:#fff}
-  .btn-danger:hover{background:#dc2626}
-  .btn-success{background:#10b981;color:#fff}
-  .btn-success:hover{background:#059669}
-  .btn-secondary{background:#e2e8f0;color:#374151}
-  .btn-secondary:hover{background:#cbd5e1}
-  .error{background:#fef2f2;border:1px solid #fecaca;color:#dc2626;padding:.75rem;border-radius:8px;font-size:.85rem;margin-bottom:1rem}
-  .success-box{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:1rem;border-radius:8px;font-size:.85rem;margin-top:1rem;word-break:break-all}
+  label{display:block;font-size:.8rem;font-weight:500;color:#52525B;margin-bottom:.35rem}
+  input,select,textarea{width:100%;padding:.6rem .85rem;border:1px solid #D4D4D8;border-radius:10px;font-size:.9rem;font-family:inherit;background:#fff;color:#18181B;outline:none;transition:border-color .15s}
+  input:focus,select:focus{border-color:#18181B}
+  .btn{padding:.6rem 1.15rem;border:1px solid transparent;border-radius:10px;font-size:.875rem;font-weight:500;font-family:inherit;cursor:pointer;transition:all .15s}
+  .btn-primary{background:#18181B;color:#fff;width:100%}
+  .btn-primary:hover{background:#27272A}
+  .btn-sm{padding:.38rem .8rem;font-size:.8rem;border-radius:8px}
+  .btn-danger{background:#fff;color:#DC2626;border-color:#FECACA}
+  .btn-danger:hover{background:#FEF2F2}
+  .btn-success{background:#16A34A;color:#fff}
+  .btn-success:hover{background:#15803D}
+  .btn-secondary{background:#fff;color:#3F3F46;border-color:#E4E4E7}
+  .btn-secondary:hover{background:#F4F4F5}
+  .error{background:#FEF2F2;border:1px solid #FECACA;color:#DC2626;padding:.75rem;border-radius:10px;font-size:.85rem;margin-bottom:1rem}
+  .success-box{background:#F0FDF4;border:1px solid #BBF7D0;color:#166534;padding:1rem;border-radius:10px;font-size:.85rem;margin-top:1rem;word-break:break-all}
   .success-box strong{display:block;margin-bottom:.25rem}
 
   /* App layout */
   .app{display:none;min-height:100vh;flex-direction:column}
-  .topbar{background:#4f46e5;color:#fff;padding:.85rem 1.5rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-  .topbar h1{font-size:1.1rem;font-weight:700}
-  .topbar .logout{background:rgba(255,255,255,.18);color:#fff;border:none;padding:.35rem .9rem;border-radius:6px;cursor:pointer;font-size:.85rem}
-  .topbar .logout:hover{background:rgba(255,255,255,.3)}
-  .content{max-width:1100px;margin:1.5rem auto;padding:0 1rem;width:100%}
+  .topbar{background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid #E4E4E7;color:#18181B;padding:.85rem 1.5rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;position:sticky;top:0;z-index:100}
+  .topbar h1{font-size:1rem;font-weight:600;letter-spacing:-0.015em;display:flex;align-items:center;gap:10px}
+  .brand-mark{width:28px;height:28px;border-radius:8px;background:#18181B;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
+  .topbar .logout{background:#fff;color:#52525B;border:1px solid #E4E4E7;padding:.38rem .85rem;border-radius:8px;cursor:pointer;font-size:.82rem;font-weight:500}
+  .topbar .logout:hover{background:#F4F4F5;color:#18181B}
+  .content{max-width:1080px;margin:1.75rem auto;padding:0 1.25rem;width:100%}
 
   /* Sections */
-  .card{background:#fff;border-radius:12px;padding:1.5rem;box-shadow:0 1px 6px rgba(0,0,0,.06);margin-bottom:1.5rem}
-  .card h2{font-size:1rem;font-weight:700;margin-bottom:1.25rem;color:#374151;padding-bottom:.5rem;border-bottom:1.5px solid #f1f5f9}
+  .card{background:#fff;border:1px solid #E4E4E7;border-radius:14px;padding:1.5rem;margin-bottom:1.25rem}
+  .card h2{font-size:.98rem;font-weight:600;letter-spacing:-0.01em;margin-bottom:1.15rem;color:#18181B;padding-bottom:.65rem;border-bottom:1px solid #F4F4F5}
   .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
   @media(max-width:600px){.grid-2{grid-template-columns:1fr}}
 
   /* Table */
   .table-wrap{overflow-x:auto}
-  table{width:100%;border-collapse:collapse;font-size:.85rem}
-  th{background:#f8fafc;text-align:left;padding:.6rem .85rem;font-weight:600;color:#64748b;border-bottom:2px solid #e2e8f0;white-space:nowrap}
-  td{padding:.65rem .85rem;border-bottom:1px solid #f1f5f9;vertical-align:middle}
-  tr:hover td{background:#f8fafc}
-  .badge{display:inline-block;padding:.2rem .6rem;border-radius:999px;font-size:.72rem;font-weight:600}
-  .badge-green{background:#dcfce7;color:#166534}
-  .badge-red{background:#fee2e2;color:#991b1b}
-  .badge-grey{background:#f1f5f9;color:#475569}
+  table{width:100%;border-collapse:collapse;font-size:.85rem;font-variant-numeric:tabular-nums}
+  th{background:#FAFAFA;text-align:left;padding:.65rem .85rem;font-weight:600;font-size:.75rem;color:#71717A;border-bottom:1px solid #E4E4E7;white-space:nowrap}
+  td{padding:.7rem .85rem;border-bottom:1px solid #F4F4F5;vertical-align:middle}
+  tr:last-child td{border-bottom:none}
+  tr:hover td{background:#FAFAFA}
+  .badge{display:inline-block;padding:.2rem .65rem;border-radius:999px;font-size:.72rem;font-weight:600}
+  .badge-green{background:#F0FDF4;color:#15803D;border:1px solid #DCFCE7}
+  .badge-red{background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA}
+  .badge-grey{background:#F4F4F5;color:#52525B}
 
   /* Commission panel */
-  .stat-row{display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1.25rem}
-  .stat-box{flex:1;min-width:140px;background:#f8fafc;border-radius:10px;padding:1rem;text-align:center}
-  .stat-box .num{font-size:1.5rem;font-weight:700;color:#4f46e5}
-  .stat-box .lbl{font-size:.75rem;color:#64748b;margin-top:.2rem}
-
-  .inline-row{display:flex;gap:.75rem;align-items:flex-end;flex-wrap:wrap}
-  .inline-row .form-group{flex:1;min-width:140px;margin-bottom:0}
-  .inline-row .btn{flex-shrink:0;height:2.4rem}
+  .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin-bottom:1.25rem}
+  .stat-box{background:#FAFAFA;border:1px solid #E4E4E7;border-radius:12px;padding:1rem 1.15rem;text-align:left}
+  .stat-box .num{font-size:1.5rem;font-weight:700;letter-spacing:-0.02em;color:#18181B;font-variant-numeric:tabular-nums}
+  .stat-box .lbl{font-size:.78rem;color:#71717A;margin-top:.2rem}
 </style>
 </head>
 <body>
@@ -72,7 +70,7 @@
 <div class="login-wrap" id="loginWrap">
   <div class="login-card">
     <h1>PrintQ Admin</h1>
-    <p>Sign in with your admin account.</p>
+    <p>Sign in with your administrator account.</p>
     <div id="loginErr" class="error" style="display:none"></div>
     <div class="form-group"><label>Email</label><input id="loginEmail" type="email" value="admin@printq.local" autocomplete="username"></div>
     <div class="form-group"><label>Password</label><input id="loginPwd" type="password" value="admin123" autocomplete="current-password"></div>
@@ -83,17 +81,17 @@
 <!-- ───── APP ───── -->
 <div class="app" id="app">
   <div class="topbar">
-    <h1>🛡️ PrintQ Platform Admin Dashboard</h1>
+    <h1><span class="brand-mark">P</span> PrintQ Admin</h1>
     <div style="display:flex;gap:8px;align-items:center;">
       <a class="logout" href="/" style="text-decoration:none;">Portals</a>
-      <button class="logout" id="btnLogout" type="button">Logout</button>
+      <button class="logout" id="btnLogout" type="button">Sign out</button>
     </div>
   </div>
   <div class="content">
 
     <!-- Create Shop -->
     <div class="card">
-      <h2>➕ Create New Shop</h2>
+      <h2>Create Shop</h2>
       <div id="createErr" class="error" style="display:none"></div>
       <div class="grid-2">
         <div class="form-group">
@@ -101,7 +99,7 @@
           <input id="shopName" type="text" placeholder="e.g. Ravi Xerox Center">
         </div>
         <div class="form-group">
-          <label>URL Slug <span style="color:#94a3b8;font-weight:400">(auto-filled)</span></label>
+          <label>URL Slug <span style="color:#A1A1AA;font-weight:400">(auto-filled)</span></label>
           <input id="shopSlug" type="text" placeholder="ravi-xerox-center">
         </div>
         <div class="form-group">
@@ -109,7 +107,7 @@
           <input id="ownerEmail" type="email" placeholder="owner@example.com">
         </div>
         <div class="form-group">
-          <label>Commission % <span style="color:#94a3b8;font-weight:400">(default 5%)</span></label>
+          <label>Commission % <span style="color:#A1A1AA;font-weight:400">(default 5%)</span></label>
           <input id="shopCommPct" type="number" min="0" max="50" step="0.25" value="5">
         </div>
         <div class="form-group">
@@ -123,33 +121,33 @@
       </div>
       <button class="btn btn-primary" id="btnCreateShop" type="button" style="width:auto;margin-top:.5rem">Create Shop</button>
       <div id="createResult" style="display:none" class="success-box">
-        <strong>✅ Shop Created!</strong>
+        <strong>Shop Created</strong>
         <div id="createResultBody"></div>
       </div>
     </div>
 
     <!-- Shops List -->
     <div class="card">
-      <h2>🏪 All Shops &amp; Negotiated Commission Rates</h2>
+      <h2>Shops &amp; Commission Rates</h2>
       <div id="shopsMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>#</th><th>Name</th><th>Slug</th><th>Plan</th><th>Commission %</th><th>Active</th><th>Created</th><th>Actions</th>
+              <th>#</th><th>Name</th><th>Slug</th><th>Plan</th><th>Commission %</th><th>Status</th><th>Created</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="shopsBody">
-            <tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:2rem">Loading…</td></tr>
+            <tr><td colspan="8" style="text-align:center;color:#A1A1AA;padding:2rem">Loading…</td></tr>
           </tbody>
         </table>
       </div>
-      <button class="btn btn-secondary btn-sm" id="btnRefreshShops" type="button" style="margin-top:1rem">↻ Refresh</button>
+      <button class="btn btn-secondary btn-sm" id="btnRefreshShops" type="button" style="margin-top:1rem">Refresh</button>
     </div>
 
     <!-- Commission Overview -->
     <div class="card">
-      <h2>💰 Commission Overview</h2>
+      <h2>Commission Overview</h2>
       <div class="stat-row" id="commStats">
         <div class="stat-box"><div class="num" id="gmvTotal">—</div><div class="lbl">Total GMV (Rs.)</div></div>
         <div class="stat-box"><div class="num" id="commTotal">—</div><div class="lbl">Commission Earned (Rs.)</div></div>
@@ -161,11 +159,11 @@
             <tr><th>Shop</th><th>GMV</th><th>Commission</th><th>Settled</th><th>Pending</th><th>Action</th></tr>
           </thead>
           <tbody id="commBody">
-            <tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:2rem">Loading…</td></tr>
+            <tr><td colspan="6" style="text-align:center;color:#A1A1AA;padding:2rem">Loading…</td></tr>
           </tbody>
         </table>
       </div>
-      <button class="btn btn-secondary btn-sm" id="btnRefreshComm" type="button" style="margin-top:1rem">↻ Refresh</button>
+      <button class="btn btn-secondary btn-sm" id="btnRefreshComm" type="button" style="margin-top:1rem">Refresh</button>
     </div>
 
   </div>

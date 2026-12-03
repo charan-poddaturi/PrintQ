@@ -4,11 +4,18 @@
 
 set -euo pipefail
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/lib_env.sh
+source ./scripts/lib_env.sh
+load_dotenv ./.env
+trap 'printq_alert "Weekly restore test FAILED" "see backups/cron.log on the server"' ERR
+
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 LATEST_GZ="$(ls -1t "${BACKUP_DIR}"/printq_*.sql.gz 2>/dev/null | head -n 1 || true)"
 
 if [ -z "${LATEST_GZ}" ]; then
   echo "[restore_test] No backup .sql.gz found in ${BACKUP_DIR}" >&2
+  printq_alert "Restore test FAILED" "no backup file found in ${BACKUP_DIR} - the daily backup may not be running"
   exit 1
 fi
 

@@ -1,46 +1,26 @@
 # PrintQ Plain-Language Operations Runbook
 
-## 0. First-Deploy Checklist (Required Before Onboarding Shops)
-Complete every step once on the fresh production VPS in `/opt/printq`:
-
-1. **Generate real secrets in `.env` (`chmod 600 .env`)** — never reuse sample/dev strings (`validate_runtime_security()` aborts startup in production on weak secrets):
+## 0. First Deploy (once, about 10 minutes)
+1. Rent an Ubuntu VPS in an Indian region (2 GB RAM or more) and point your domain's **A record** at its IP.
+2. On the server:
    ```bash
-   umask 077
-   cat > .env <<EOF
-   APP_ENV=production
-   SITE_ADDRESS=print.yourdomain.in
-   BASE_URL=https://print.yourdomain.in
-   SECRET_KEY=$(openssl rand -hex 32)
-   POSTGRES_PASSWORD=$(openssl rand -hex 24)
-   ADMIN_EMAIL=owner@yourdomain.in
-   ADMIN_PASSWORD=$(openssl rand -base64 18)
-   ENABLE_SEED=false
-   TELEGRAM_BOT_TOKEN=123456:your-bot-token
-   TELEGRAM_CHAT_ID=your-chat-id
-   OFFSITE_RCLONE_TARGET=r2:printq-backups/prod
-   EOF
+   git clone https://github.com/charan-poddaturi/PrintQ.git /opt/printq && cd /opt/printq
+   sudo ./vps_setup.sh
    ```
-   *(If bootstrapping the first admin login interactively, run `docker compose exec api python seed.py` once with `ENABLE_SEED=false` — `bootstrap_production_admin` creates only `ADMIN_EMAIL` / `ADMIN_PASSWORD` and skips demo shops.)*
+   It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
+   *(Telegram: message @BotFather, send `/newbot`, copy the token. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat` `id`.)*
+3. The script creates strong secrets in `.env` (readable only by you), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in and change the password.
+4. Check these three things before onboarding a shop:
+   - The test alert arrived on your phone. If not: fix `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` in `.env`, then `docker compose up -d` and re-run the test below.
+   - `docker compose ps` shows every service healthy.
+   - `./scripts/backup.sh && ./scripts/restore_test.sh` prints `[restore_test] PASSED`.
+5. Copy backups off the server (section 5). Then: create the first shop in the admin page, print its QR sheet, install the shop agent and pair it with the code shown.
 
-2. **Confirm `ENABLE_SEED=false` (no demo shop/passwords)**:
-   - Start services: `./scripts/upgrade.sh --first-install`
-   - Verify `/health` returns `200` and demo `/s/test-shop` does **not** exist (`404`):
-     ```bash
-     curl -sf https://print.yourdomain.in/health && echo
-     test "$(curl -s -o /dev/null -w '%{http_code}' https://print.yourdomain.in/s/test-shop)" = "404"
-     ```
-
-3. **Run a live test alert to your phone/webhook**:
-   ```bash
-   docker compose exec api python -c "from app.alerts import send_admin_alert; ok = send_admin_alert('deploy_test', 'First Deploy Test', 'PrintQ alerts are wired up'); assert ok, 'Alert delivery failed'; print('ALERT OK')"
-   ```
-   Confirm the `[PrintQ ALERT] First Deploy Test` message arrives in Telegram or your `ALERT_WEBHOOK_URL`.
-
-4. **Run a backup + off-site replication + restore test**:
-   ```bash
-   ./scripts/backup.sh && ./scripts/restore_test.sh
-   ```
-   Confirm `[restore_test] PASSED` prints with table counts (`shops=`, `jobs=`, `commission_ledger=`) and the `.sql.gz` + `.sha256` landed in your off-site target (`OFFSITE_RCLONE_TARGET` or `OFFSITE_SSH_TARGET`).
+Re-test alerts any time:
+```bash
+docker compose exec api python -c "from app.alerts import send_admin_alert as s; print('ALERT OK' if s('test','Alert test','hello') else 'ALERT NOT SENT - check .env')"
+```
+Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vps_setup.sh`; re-install with `./scripts/install_cron.sh`, check with `crontab -l`, log in `backups/cron.log`. A failed backup or restore test alerts your phone. If the weekly restore test says "no backup file found", the daily backup is not running.
 
 ## 1. If the Shop Says "Orders Aren't Printing"
 1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:

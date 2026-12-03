@@ -4,6 +4,11 @@
 
 set -euo pipefail
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/lib_env.sh
+source ./scripts/lib_env.sh
+load_dotenv ./.env
+
 FIRST_INSTALL=false
 BRANCH="slow-network"
 

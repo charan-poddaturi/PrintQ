@@ -2614,11 +2614,13 @@ def test_2_one_time_pairing_code_security():
 
     # Clean up rate limit & lockout state for downstream tests
     ratelimit._BUCKETS.clear()
+    from app.models import PairingLockout
     db = _Session()
     try:
         shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
         shop.pairing_failed_attempts = 0
         shop.pairing_locked_until = None
+        db.query(PairingLockout).delete()
         db.commit()
     finally:
         db.close()
@@ -2745,3 +2747,69 @@ def test_7_settled_reprint_and_reject_unverified_file_orders():
     # Rate-limit per-worker documentation check
     rl_src = (pathlib.Path(__file__).resolve().parent.parent / "app" / "ratelimit.py").read_text(encoding="utf-8")
     assert "per-worker" in rl_src.lower() or "per uvicorn worker" in rl_src.lower()
+
+
+def test_2_pairing_normalization_and_per_ip_lockout():
+    """Pairing accepts lowercase, spaces, no dashes; formatting mistakes don't count toward lockout; lockout is per-IP (not per-shop)."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app import ratelimit
+
+    ratelimit._BUCKETS.clear()
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    def _client_with_ip(ip: str):
+        async def _asgi(scope, receive, send):
+            s = dict(scope)
+            if s.get("type") == "http":
+                s["client"] = (ip, 50000)
+            await fastapi_app(s, receive, send)
+        return TestClient(_asgi)
+
+    owner_client = _client_with_ip("203.0.113.10")
+    stranger_client = _client_with_ip("198.51.100.44")
+
+    # 1. Accept codes in lowercase, spaces, and without dashes
+    for transform in (
+        lambda c: c.lower(),
+        lambda c: c.replace("-", " ").lower(),
+        lambda c: c.replace("-", ""),
+        lambda c: c.replace("-", "").lower(),
+        lambda c: f"  {c[:4].lower()}  {c[5:].replace('-', '   ')}  ",
+    ):
+        code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+        variant = transform(code)
+        r = owner_client.post("/api/jobs/pair", json={"pairing_code": variant})
+        assert r.status_code == 200, f"Variant {variant!r} of {code!r} failed: {r.status_code} {r.text}"
+        assert r.json()["api_key"] == TEST_API_KEY
+
+    # 2. Formatting mistakes (wrong length, missing prefix, invalid chars, non-ASCII) do NOT count toward lockout
+    fresh_code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    for bad_fmt in ("short", "pq-1-abc", "1-abcdefgh", "pq-1-ab!defgh", "pq-1-abcdefghi", "PQ-1-ТЕСТ1234"):
+        r_fmt = owner_client.post("/api/jobs/pair", json={"pairing_code": bad_fmt})
+        assert r_fmt.status_code == 401, f"Format error {bad_fmt!r} got {r_fmt.status_code}"
+    # Plus 4 genuine wrong guesses (still < 5) followed by valid code must succeed!
+    for i in range(4):
+        assert owner_client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-ZZZZ000{i}"}).status_code == 401
+    r_still_ok = owner_client.post("/api/jobs/pair", json={"pairing_code": fresh_code.lower()})
+    assert r_still_ok.status_code == 200, f"Valid attempt blocked by formatting mistakes: {r_still_ok.status_code} {r_still_ok.text}"
+
+    # 3. Stranger IP hammering 15 bad guesses locks out ONLY the stranger IP; real shop IP still pairs shop 1!
+    shop_code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    stranger_statuses = [
+        stranger_client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-XXXX{i:04d}"}).status_code
+        for i in range(15)
+    ]
+    assert stranger_statuses[4] == 429 and stranger_statuses[-1] == 429, f"Stranger not locked out: {stranger_statuses}"
+
+    r_owner = owner_client.post("/api/jobs/pair", json={"pairing_code": shop_code.replace("-", " ").lower()})
+    assert r_owner.status_code == 200, f"Stranger blocked legitimate shop from pairing! got {r_owner.status_code} {r_owner.text}"
+    assert r_owner.json()["api_key"] == TEST_API_KEY
+
+    ratelimit._BUCKETS.clear()
+    from app.models import PairingLockout
+    with _Session() as db:
+        db.query(PairingLockout).delete()
+        db.commit()

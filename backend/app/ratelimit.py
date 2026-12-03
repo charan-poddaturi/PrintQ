@@ -5,7 +5,7 @@ Architecture note:
   high-frequency upload chunks or NAT bursts). Under ``--workers N`` (e.g. N=2 in Docker
   Compose), the effective cluster-wide sliding-window ceiling is ``N * limit``.
   Security-critical pairing brute-force lockouts (5 failures -> 15 min lock) are persisted
-  in the shared SQL database on ``Shop.pairing_failed_attempts`` / ``Shop.pairing_locked_until``.
+  per IP in the shared SQL database (`pairing_lockouts` table).
 """
 
 import ipaddress

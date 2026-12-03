@@ -12,8 +12,8 @@ from app.database import get_db
 from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption
 from app.schemas import HeartbeatIn
 from app.config import settings
-from app.auth import parse_pairing_shop_id, verify_and_consume_pairing_code
-from app.ratelimit import enforce_rate_limit
+from app.auth import verify_and_consume_pairing_code
+from app.ratelimit import enforce_rate_limit, get_client_ip
 
 router = APIRouter(prefix="/api/jobs", tags=["agent"])
 
@@ -61,16 +61,7 @@ async def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)
     """Exchange a random one-time shop pairing code for agent credentials."""
     code = str(body.get("pairing_code") or "").strip()
     enforce_rate_limit(request, "pair_ip", settings.RATE_LIMIT_PAIR_PER_MIN, window_seconds=60)
-    shop_id_hint = parse_pairing_shop_id(code)
-    if shop_id_hint is not None:
-        enforce_rate_limit(
-            request,
-            "pair_shop",
-            settings.RATE_LIMIT_PAIR_SHOP_PER_MIN,
-            window_seconds=60,
-            subject_key=f"shop:{shop_id_hint}",
-        )
-    shop = verify_and_consume_pairing_code(code, db)
+    shop = verify_and_consume_pairing_code(code, db, client_ip=get_client_ip(request))
     if not shop:
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
     return {

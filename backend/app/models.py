@@ -234,3 +234,12 @@ class IdempotencyKey(Base):
     status_code = Column(Integer, nullable=False, default=200)
     response_json = Column(Text, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class PairingLockout(Base):
+    __tablename__ = "pairing_lockouts"
+
+    ip = Column(String, primary_key=True)
+    failed_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)

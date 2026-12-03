@@ -1,5 +1,47 @@
 # PrintQ Plain-Language Operations Runbook
 
+## 0. First-Deploy Checklist (Required Before Onboarding Shops)
+Complete every step once on the fresh production VPS in `/opt/printq`:
+
+1. **Generate real secrets in `.env` (`chmod 600 .env`)** — never reuse sample/dev strings (`validate_runtime_security()` aborts startup in production on weak secrets):
+   ```bash
+   umask 077
+   cat > .env <<EOF
+   APP_ENV=production
+   SITE_ADDRESS=print.yourdomain.in
+   BASE_URL=https://print.yourdomain.in
+   SECRET_KEY=$(openssl rand -hex 32)
+   POSTGRES_PASSWORD=$(openssl rand -hex 24)
+   ADMIN_EMAIL=owner@yourdomain.in
+   ADMIN_PASSWORD=$(openssl rand -base64 18)
+   ENABLE_SEED=false
+   TELEGRAM_BOT_TOKEN=123456:your-bot-token
+   TELEGRAM_CHAT_ID=your-chat-id
+   OFFSITE_RCLONE_TARGET=r2:printq-backups/prod
+   EOF
+   ```
+   *(If bootstrapping the first admin login interactively, run `docker compose exec api python seed.py` once with `ENABLE_SEED=false` — `bootstrap_production_admin` creates only `ADMIN_EMAIL` / `ADMIN_PASSWORD` and skips demo shops.)*
+
+2. **Confirm `ENABLE_SEED=false` (no demo shop/passwords)**:
+   - Start services: `./scripts/upgrade.sh --first-install`
+   - Verify `/health` returns `200` and demo `/s/test-shop` does **not** exist (`404`):
+     ```bash
+     curl -sf https://print.yourdomain.in/health && echo
+     test "$(curl -s -o /dev/null -w '%{http_code}' https://print.yourdomain.in/s/test-shop)" = "404"
+     ```
+
+3. **Run a live test alert to your phone/webhook**:
+   ```bash
+   docker compose exec api python -c "from app.alerts import send_admin_alert; ok = send_admin_alert('deploy_test', 'First Deploy Test', 'PrintQ alerts are wired up'); assert ok, 'Alert delivery failed'; print('ALERT OK')"
+   ```
+   Confirm the `[PrintQ ALERT] First Deploy Test` message arrives in Telegram or your `ALERT_WEBHOOK_URL`.
+
+4. **Run a backup + off-site replication + restore test**:
+   ```bash
+   ./scripts/backup.sh && ./scripts/restore_test.sh
+   ```
+   Confirm `[restore_test] PASSED` prints with table counts (`shops=`, `jobs=`, `commission_ledger=`) and the `.sql.gz` + `.sha256` landed in your off-site target (`OFFSITE_RCLONE_TARGET` or `OFFSITE_SSH_TARGET`).
+
 ## 1. If the Shop Says "Orders Aren't Printing"
 1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:
    - **"Offline, printing continues"** -> Shop Wi-Fi is down. Tell owner to use **Quick Print** (`http://127.0.0.1:8766` button in top bar) for walk-in USB/phone prints; online orders will sync & print automatically when internet returns.

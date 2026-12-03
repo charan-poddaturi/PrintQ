@@ -2860,3 +2860,14 @@ def test_3_compose_log_rotation_health_nolog_and_gzip_close_clean(caplog):
     finally:
         sys.unraisablehook = orig_hook
     assert not unraisable_errors, f"GZip leaked unclosed gzip file: {unraisable_errors}"
+
+
+def test_4_runbook_first_deploy_checklist():
+    """docs/RUNBOOK.md includes exact first-deploy checklist: real secrets, ENABLE_SEED off, test alert, restore test."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    rb = (root / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    assert "## 0. First-Deploy Checklist" in rb or "First-Deploy Checklist" in rb
+    for needle in ("SECRET_KEY", "POSTGRES_PASSWORD", "ENABLE_SEED=false", "send_admin_alert", "restore_test.sh"):
+        assert needle in rb, f"docs/RUNBOOK.md missing {needle!r}"

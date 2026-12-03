@@ -40,7 +40,7 @@ import requests
 # ── Load config ──────────────────────────────────────────────────────────────
 
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-CONFIG_FILE = BASE_DIR / "config.ini"
+CONFIG_FILE = Path(os.environ["PRINTQ_CONFIG"]) if os.environ.get("PRINTQ_CONFIG") else (BASE_DIR / "config.ini")
 
 def load_config() -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()

@@ -8,14 +8,39 @@ Requires:
   - A seeded test shop (run seed.py first)
   - API key in config.ini
 """
+import atexit
 import configparser
+import os
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 import requests
 
-CONFIG_FILE = Path(__file__).parent / "config.ini"
+AGENT_DIR = Path(__file__).resolve().parent
+if str(AGENT_DIR) not in sys.path:
+    sys.path.insert(0, str(AGENT_DIR))
+
+CONFIG_FILE = AGENT_DIR / "config.ini"
+_TEST_TMP_DIR = None
+if "pytest" in sys.modules or not CONFIG_FILE.exists():
+    _TEST_TMP_DIR = tempfile.mkdtemp(prefix="printq_agent_test_")
+    atexit.register(lambda d=_TEST_TMP_DIR: shutil.rmtree(d, ignore_errors=True))
+    _temp_cfg = Path(_TEST_TMP_DIR) / "config.ini"
+    _temp_cfg.write_text(
+        f"[server]\nurl = http://localhost:8000\napi_key = test-api-key\n\n"
+        f"[printers]\nbw = Microsoft Print to PDF\ncolor = Microsoft Print to PDF\na3 = Microsoft Print to PDF\n\n"
+        f"[agent]\npoll_interval = 5\nmax_backoff = 60\nseparator_page = true\n"
+        f"cache_dir = {Path(_TEST_TMP_DIR) / 'cache'}\n"
+        f"db_path = {Path(_TEST_TMP_DIR) / 'agent_state.db'}\n"
+        f"log_file = {Path(_TEST_TMP_DIR) / 'agent.log'}\n",
+        encoding="utf-8",
+    )
+    CONFIG_FILE = _temp_cfg
+    os.environ["PRINTQ_CONFIG"] = str(_temp_cfg)
+
 cfg = configparser.ConfigParser()
 cfg.read(CONFIG_FILE)
 
@@ -404,3 +429,25 @@ def test_3_quick_print_host_origin_token_and_limits(tmp_path):
             assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
         finally:
             srv.shutdown()
+
+
+def test_1_agent_tests_run_without_repo_config_ini(tmp_path):
+    """Item 1: agent/test_agent.py passes in a clean copy with zero gitignored config.ini."""
+    import subprocess
+
+    shutil.copy2(AGENT_DIR / "agent.py", tmp_path / "agent.py")
+    shutil.copy2(Path(__file__).resolve(), tmp_path / "test_agent.py")
+    assert not (tmp_path / "config.ini").exists()
+
+    env = dict(os.environ)
+    env.pop("PRINTQ_CONFIG", None)
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_agent.py"), "-k", "test_r7_sumatra_copies_cli_args", "-q"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, f"pytest without config.ini failed:\n{r.stdout}\n{r.stderr}"
+

@@ -10,8 +10,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
+from fastapi.datastructures import Headers
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import GZipResponder
 from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 
 from app.config import settings
@@ -22,6 +24,46 @@ from app.routers import qr as qr_router
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
+
+
+class _HealthAccessFilter(logging.Filter):
+    """Drop repetitive /health checks from uvicorn.access container logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = getattr(record, "args", None)
+        if isinstance(args, tuple) and len(args) >= 3 and args[2] == "/health":
+            return False
+        msg = record.getMessage()
+        return '"GET /health ' not in msg and ' /health ' not in msg
+
+
+_uvicorn_access_logger = logging.getLogger("uvicorn.access")
+if not any(isinstance(f, _HealthAccessFilter) for f in _uvicorn_access_logger.filters):
+    _uvicorn_access_logger.addFilter(_HealthAccessFilter())
+
+
+class _SafeGZipResponder(GZipResponder):
+    """Always close gzip_file while gzip_buffer is open so Python GC never hits ValueError."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if not self.gzip_file.closed:
+                self.gzip_file.close()
+
+
+class _SafeGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            if "gzip" in headers.get("Accept-Encoding", ""):
+                responder = _SafeGZipResponder(
+                    self.app, self.minimum_size, compresslevel=self.compresslevel
+                )
+                await responder(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 def _start_cleanup_scheduler():
@@ -82,7 +124,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
 
 
 @app.middleware("http")
@@ -95,14 +137,15 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Request-ID"] = req_id
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
-    logger.info(json.dumps({
-        "event": "http_request",
-        "request_id": req_id,
-        "method": request.method,
-        "path": request.url.path,
-        "status": response.status_code,
-        "duration_ms": dur_ms,
-    }))
+    if request.url.path != "/health":
+        logger.info(json.dumps({
+            "event": "http_request",
+            "request_id": req_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "duration_ms": dur_ms,
+        }))
     if request.url.path == "/admin":
         response.headers.setdefault(
             "Content-Security-Policy",

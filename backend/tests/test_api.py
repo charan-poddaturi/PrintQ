@@ -2813,3 +2813,50 @@ def test_2_pairing_normalization_and_per_ip_lockout():
     with _Session() as db:
         db.query(PairingLockout).delete()
         db.commit()
+
+
+def test_3_compose_log_rotation_health_nolog_and_gzip_close_clean(caplog):
+    """Compose defines 10m/3 log rotation per service; /health is not logged; GZipMiddleware closes gzip buffers cleanly."""
+    import gc
+    import logging
+    import pathlib
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    compose_txt = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    for svc in ("db:", "migrate:", "api:", "worker:", "caddy:"):
+        assert svc in compose_txt
+    assert compose_txt.count('max-size: "10m"') >= 5 or compose_txt.count("max-size: 10m") >= 5, "Missing max-size 10m on all 5 services"
+    assert compose_txt.count('max-file: "3"') >= 5 or compose_txt.count("max-file: 3") >= 5, "Missing max-file 3 on all 5 services"
+
+    client = TestClient(fastapi_app)
+    with caplog.at_level(logging.INFO):
+        assert client.get("/health").status_code == 200
+        assert client.get("/api/network-info").status_code == 200
+    health_logs = [r.message for r in caplog.records if '"/health"' in r.message]
+    net_logs = [r.message for r in caplog.records if '"/api/network-info"' in r.message]
+    assert not health_logs, f"/health must not be logged, got: {health_logs}"
+    assert net_logs, "Normal endpoints must still be logged"
+
+    # Uvicorn access filter also suppresses /health records
+    uv_acc = logging.getLogger("uvicorn.access")
+    rec_health = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:1234", "GET", "/health", "1.1", 200), None)
+    assert any(not f.filter(rec_health) for f in uv_acc.filters), "uvicorn.access filter must suppress /health"
+
+    # GZipMiddleware on small responses must not raise ValueError("I/O operation on closed file") during GC
+    unraisable_errors = []
+    orig_hook = sys.unraisablehook
+    def _spy_hook(args):
+        if args.exc_type is ValueError and "closed file" in str(args.exc_value):
+            unraisable_errors.append(str(args.exc_value))
+        orig_hook(args)
+    sys.unraisablehook = _spy_hook
+    try:
+        for _ in range(5):
+            r = client.get("/health", headers={"Accept-Encoding": "gzip"})
+            assert r.status_code == 200
+        gc.collect()
+    finally:
+        sys.unraisablehook = orig_hook
+    assert not unraisable_errors, f"GZip leaked unclosed gzip file: {unraisable_errors}"

@@ -2,16 +2,57 @@ import secrets
 import string
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 from slugify import slugify
 
 from app.database import get_db
 from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule, Settlement
-from app.auth import get_current_user, require_admin, hash_password, create_access_token
+from app.auth import (
+    ADMIN_COOKIE_NAME,
+    get_current_user,
+    require_admin,
+    hash_password,
+    verify_password,
+    create_access_token,
+)
+from app.schemas import LoginRequest
 from app.config import settings
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+@router.post("/login")
+async def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == body.email).first()
+    if not user or not verify_password(body.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=401, detail="Account inactive")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Platform admin account required")
+
+    token = create_access_token({"sub": user.email, "role": user.role, "shop_id": None})
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=24 * 3600,
+        path="/",
+    )
+    return {"ok": True, "role": user.role, "email": user.email}
+
+
+@router.post("/logout")
+async def admin_logout(response: Response):
+    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +149,8 @@ async def create_shop(
     db.commit()
     db.refresh(shop)
 
+    from app.auth import generate_pairing_code
+    p_code, p_exp = generate_pairing_code(shop, db)
     return {
         "id": shop.id,
         "name": shop.name,
@@ -117,8 +160,30 @@ async def create_shop(
         "plan": shop.plan,
         "is_active": shop.is_active,
         "api_key": api_key,
+        "pairing_code": p_code,
+        "pairing_code_expires_at": p_exp.isoformat(),
         "temp_password": temp_password,
         "created_at": shop.created_at.isoformat() if shop.created_at else None,
+    }
+
+
+@router.post("/shops/{shop_id}/pairing-code")
+async def admin_generate_pairing_code(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Generate and show a fresh random 15-minute one-time pairing code for a shop."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    from app.auth import generate_pairing_code
+    code, exp = generate_pairing_code(shop, db)
+    return {
+        "shop_id": shop.id,
+        "pairing_code": code,
+        "expires_at": exp.isoformat(),
+        "ttl_minutes": 15,
     }
 
 
@@ -131,10 +196,13 @@ async def list_shops(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    from datetime import datetime
+    now = datetime.utcnow()
     shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
         job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
+        active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
         result.append({
             "id": shop.id,
             "name": shop.name,
@@ -144,6 +212,8 @@ async def list_shops(
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
             "commission_pct": shop.commission_pct,
+            "pairing_code_active": active,
+            "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if active else None,
             "job_count": job_count,
             "created_at": shop.created_at.isoformat() if shop.created_at else None,
         })
@@ -252,21 +322,21 @@ async def get_commission(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    all_jobs = db.query(Job).all()
-    total_gmv = round(sum(j.total_price for j in all_jobs), 2)
-    total_commission = round(sum(j.commission_amount for j in all_jobs), 2)
+    collected_jobs = db.query(Job).filter(Job.status == "collected").all()
+    total_gmv = round(sum(j.total_price for j in collected_jobs), 2)
 
     shops = db.query(Shop).all()
     per_shop = []
+    total_commission = 0.0
     for shop in shops:
-        shop_jobs = [j for j in all_jobs if j.shop_id == shop.id]
+        shop_jobs = [j for j in collected_jobs if j.shop_id == shop.id]
         gmv = round(sum(j.total_price for j in shop_jobs), 2)
-        commission = round(sum(j.commission_amount for j in shop_jobs), 2)
 
-        # Pending vs settled from CommissionLedger
+        # Ledger entries anchored to collected jobs only (settled rows stay immutable)
         ledger_entries = (
             db.query(CommissionLedger)
-            .filter(CommissionLedger.shop_id == shop.id)
+            .join(Job, CommissionLedger.job_id == Job.id)
+            .filter(CommissionLedger.shop_id == shop.id, Job.status == "collected")
             .all()
         )
         pending = round(
@@ -275,6 +345,10 @@ async def get_commission(
         settled = round(
             sum(e.commission_amount for e in ledger_entries if e.status == "settled"), 2
         )
+        commission = round(pending + settled, 2) if ledger_entries else round(
+            sum(j.commission_amount for j in shop_jobs), 2
+        )
+        total_commission += commission
 
         per_shop.append({
             "shop_id": shop.id,
@@ -287,7 +361,7 @@ async def get_commission(
 
     return {
         "total_gmv": total_gmv,
-        "total_commission": total_commission,
+        "total_commission": round(total_commission, 2),
         "per_shop": per_shop,
     }
 
@@ -298,14 +372,19 @@ async def settle_shop_commission(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Mark all pending monthly commission entries for a shop as settled."""
+    """Mark all pending collected-job commission entries for a shop as settled."""
     shop = db.query(Shop).filter(Shop.id == shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
     pending_entries = (
         db.query(CommissionLedger)
-        .filter(CommissionLedger.shop_id == shop_id, CommissionLedger.status == "pending")
+        .join(Job, CommissionLedger.job_id == Job.id)
+        .filter(
+            CommissionLedger.shop_id == shop_id,
+            CommissionLedger.status == "pending",
+            Job.status == "collected",
+        )
         .all()
     )
     if not pending_entries:

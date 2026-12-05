@@ -1,9 +1,10 @@
+import hashlib
 import json
 import os
 from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,12 @@ from app.models import (
     PricingRule, PaperOption, BindingOption,
 )
 from app.auth import verify_password, create_access_token, get_current_user
+from app.idempotency import (
+    extract_idempotency_key,
+    canonical_request_hash,
+    claim_idempotent,
+    finish_idempotent,
+)
 from app.schemas import LoginRequest, TokenResponse
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -85,6 +92,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
 
 @router.get("/queue")
 async def get_queue(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -150,17 +158,28 @@ async def get_queue(
         if j.status == "printing" and (j.updated_at or j.created_at) and (j.updated_at or j.created_at) < stalled_cutoff
     ]
 
-    return {
+    job_sig = "|".join(
+        f"{j.id}:{j.status}:{j.priority or 0}:{j.payment_status}:{j.payment_method}:{j.updated_at.isoformat() if j.updated_at else ''}"
+        for j in jobs
+    )
+    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{job_sig}"
+    etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
+
+    payload = {
         "agent_online": agent_online,
         "agent_paused": agent_paused,
         "paused_reason": paused_reason,
         "stalled_jobs": stalled_jobs,
         "auto_print": auto_print,
+        "enable_offline_queue": bool(settings.ENABLE_OFFLINE_QUEUE),
         "printer_names": printer_names,
         "shop_name": shop.name,
         "shop_slug": shop.slug,
         "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
     }
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
 
 # ---------------------------------------------------------------------------
@@ -174,25 +193,35 @@ VALID_STATUSES = {
 
 
 @router.patch("/jobs/{job_id}/status")
-async def update_job_status(
+def update_job_status(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    claim = claim_idempotent(db, f"dash_status:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     new_status = body.get("status")
     if not new_status or new_status not in VALID_STATUSES:
+        db.rollback()
         raise HTTPException(
             status_code=422,
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
 
     old_status = job.status
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
     job.status = new_status
     job.updated_at = datetime.utcnow()
 
@@ -204,9 +233,11 @@ async def update_job_status(
         detail=json.dumps({"from": old_status, "to": new_status}),
     )
     db.add(audit)
+    db.flush()
+    out = _job_summary(job, db)
+    finish_idempotent(claim, 200, out)
     db.commit()
-    db.refresh(job)
-    return _job_summary(job, db)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -217,16 +248,23 @@ PRIORITY_ALIASES = {"normal": 0, "medium": 1, "urgent": 2, "top": 2}
 
 
 @router.patch("/jobs/{job_id}/priority")
-async def update_job_priority(
+def update_job_priority(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Set order print priority: 0 = Normal, 1 = Medium, 2 = Urgent (Top)."""
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    claim = claim_idempotent(db, f"dash_prio:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     raw_prio = body.get("priority")
@@ -239,6 +277,7 @@ async def update_job_priority(
             new_prio = -1
 
     if new_prio not in (0, 1, 2):
+        db.rollback()
         raise HTTPException(status_code=422, detail="Priority must be 0 (Normal), 1 (Medium), or 2 (Urgent)")
 
     old_prio = job.priority or 0
@@ -253,9 +292,11 @@ async def update_job_priority(
         detail=json.dumps({"from": old_prio, "to": new_prio}),
     )
     db.add(audit)
+    db.flush()
+    out = _job_summary(job, db)
+    finish_idempotent(claim, 200, out)
     db.commit()
-    db.refresh(job)
-    return _job_summary(job, db)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -263,24 +304,32 @@ async def update_job_priority(
 # ---------------------------------------------------------------------------
 
 VALID_PAYMENT_STATUSES = {"unpaid", "verifying", "paid"}
-VALID_PAYMENT_METHODS = {"counter", "cash", "upi", "razorpay"}
+VALID_PAYMENT_METHODS = {"counter", "cash", "upi"}
 
 
 @router.patch("/jobs/{job_id}/payment")
-async def update_job_payment(
+def update_job_payment(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Shop owner marks an order Paid (Cash / UPI) or Unpaid manually."""
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    claim = claim_idempotent(db, f"dash_pay:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
 
     new_status = str(body.get("payment_status") or "").strip().lower()
     if new_status not in VALID_PAYMENT_STATUSES:
+        db.rollback()
         raise HTTPException(
             status_code=422,
             detail=f"Invalid payment_status. Must be one of: {sorted(VALID_PAYMENT_STATUSES)}",
@@ -291,6 +340,7 @@ async def update_job_payment(
     if "payment_method" in body and body["payment_method"]:
         method = str(body["payment_method"]).strip().lower()
         if method not in VALID_PAYMENT_METHODS:
+            db.rollback()
             raise HTTPException(status_code=422, detail="Invalid payment_method")
         job.payment_method = method
     elif new_status == "unpaid":
@@ -299,6 +349,11 @@ async def update_job_payment(
     if "upi_utr" in body and body["upi_utr"]:
         job.upi_utr = str(body["upi_utr"]).strip()[:32]
     job.updated_at = datetime.utcnow()
+
+    from app.models import CommissionLedger
+    ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == job.id).first()
+    if ledger is not None and ledger.status != "settled":
+        ledger.payment_method = job.payment_method
 
     audit = AuditLog(
         shop_id=job.shop_id,
@@ -313,9 +368,11 @@ async def update_job_payment(
         }),
     )
     db.add(audit)
+    db.flush()
+    out = _job_summary(job, db)
+    finish_idempotent(claim, 200, out)
     db.commit()
-    db.refresh(job)
-    return _job_summary(job, db)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -377,6 +434,8 @@ async def get_shop_settings(
     shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
+    now = datetime.utcnow()
+    pair_active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
     return {
         "id": shop.id,
         "name": shop.name,
@@ -389,6 +448,8 @@ async def get_shop_settings(
         "min_order": shop.min_order or 0.0,
         "upi_id": shop.upi_id,
         "api_key": shop.api_key,
+        "pairing_code_active": pair_active,
+        "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
         "commission_pct": shop.commission_pct,
@@ -473,10 +534,30 @@ async def get_qr_data(
     from app.network import get_effective_base_url
     base = get_effective_base_url(request)
     shop_url = f"{base.rstrip('/')}/s/{shop.slug}"
+    now = datetime.utcnow()
+    pair_active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
     return {
         "url": shop_url,
         "shop_url": shop_url,
         "qr_image_url": f"/api/shop/{shop.slug}/qr.png",
+        "pairing_code_active": pair_active,
+        "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
+    }
+
+
+@router.post("/shop/pairing-code")
+async def dashboard_generate_pairing_code(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mint and show a fresh random 15-minute one-time pairing code on demand."""
+    shop = _require_shop(current_user, db)
+    from app.auth import generate_pairing_code
+    code, exp = generate_pairing_code(shop, db)
+    return {
+        "pairing_code": code,
+        "expires_at": exp.isoformat(),
+        "ttl_minutes": 15,
     }
 
 
@@ -828,9 +909,9 @@ async def commission_summary(
     shop = _require_shop(current_user, db)
     entries = (
         db.query(CommissionLedger)
-        .filter(CommissionLedger.shop_id == shop.id)
-        .order_by(CommissionLedger.created_at.desc())
-        .limit(100)
+        .join(Job, CommissionLedger.job_id == Job.id)
+        .filter(CommissionLedger.shop_id == shop.id, Job.status == "collected")
+        .order_by(CommissionLedger.created_at.desc(), CommissionLedger.id.desc())
         .all()
     )
     total_gross = round(sum(e.gross_amount for e in entries), 2)
@@ -855,7 +936,7 @@ async def commission_summary(
                 "status": e.status,
                 "created_at": e.created_at.isoformat(),
             }
-            for e in entries
+            for e in entries[:100]
         ],
     }
 
@@ -865,14 +946,21 @@ async def commission_summary(
 # ---------------------------------------------------------------------------
 
 @router.post("/jobs/{job_id}/print")
-async def trigger_manual_print(
+def trigger_manual_print(
     job_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, "action": "print"})
+    claim = claim_idempotent(db, f"dash_print:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
     job.manual_print_approved = True
     job.status = "queued"
@@ -881,20 +969,31 @@ async def trigger_manual_print(
         shop_id=shop.id, user_id=current_user.id, job_id=job.id,
         action="manual_print", detail=json.dumps({"print_attempt": job.print_attempt or 1}),
     ))
+    out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    finish_idempotent(claim, 200, out)
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    return out
 
 
 @router.post("/jobs/{job_id}/reprint")
-async def trigger_reprint(
+def trigger_reprint(
     job_id: int,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, "action": "reprint"})
+    claim = claim_idempotent(db, f"dash_reprint:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, "queued", db)
     job.print_attempt = (job.print_attempt or 1) + 1
     job.manual_print_approved = True
     job.status = "queued"
@@ -903,8 +1002,10 @@ async def trigger_reprint(
         shop_id=shop.id, user_id=current_user.id, job_id=job.id,
         action="reprint", detail=json.dumps({"print_attempt": job.print_attempt}),
     ))
+    out = {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    finish_idempotent(claim, 200, out)
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status, "print_attempt": job.print_attempt}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -914,7 +1015,7 @@ async def trigger_reprint(
 @router.get("/jobs/{job_id}/files/{file_id}/pdf")
 async def dashboard_download_pdf(
     job_id: int,
-    file_id: int,
+    file_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -922,22 +1023,21 @@ async def dashboard_download_pdf(
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    q = db.query(JobFile).filter(JobFile.job_id == job.id)
+    jf = q.filter(JobFile.public_id == file_id).first()
+    if not jf and file_id.isdigit():
+        jf = q.filter(JobFile.id == int(file_id)).first()
     if not jf or not jf.pdf_path:
         raise HTTPException(status_code=404, detail="PDF not available")
     abs_pdf = os.path.join(os.path.abspath(settings.UPLOAD_DIR), jf.pdf_path)
     if not os.path.exists(abs_pdf):
         raise HTTPException(status_code=404, detail="PDF file missing on disk")
 
-    def iter_file():
-        with open(abs_pdf, "rb") as f:
-            while chunk := f.read(65536):
-                yield chunk
-
-    return StreamingResponse(
-        iter_file(),
+    from app import file_handler
+    return FileResponse(
+        abs_pdf,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{jf.original_filename}.pdf"'},
+        headers={"Content-Disposition": file_handler.content_disposition_inline(jf.original_filename)},
     )
 
 
@@ -951,23 +1051,35 @@ DASHBOARD_VALID_STATUSES = {
 
 
 @router.patch("/queue/{job_id}/status")
-async def dashboard_update_job_status(
+def dashboard_update_job_status(
     job_id: int,
     body: dict,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    claim = claim_idempotent(db, f"dash_q_status:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
     job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
     if not job:
+        db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
     new_status = body.get("status")
     if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
+        db.rollback()
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
     job.status = new_status
     job.updated_at = datetime.utcnow()
+    out = {"id": job.id, "token": job.token, "status": job.status}
+    finish_idempotent(claim, 200, out)
     db.commit()
-    return {"id": job.id, "token": job.token, "status": job.status}
+    return out
 
 
 # ---------------------------------------------------------------------------

@@ -84,6 +84,10 @@ def calculate_job_price(files, pricing_rules, min_order=0.0):
         # 1. Resolve selected pages
         selected_pages_set = parse_page_range(page_range, page_count)
         pages_selected = len(selected_pages_set)
+        if pages_selected <= 0:
+            raise ValueError(
+                f"Page range '{page_range or ''}' selected 0 valid pages (document has {page_count} pages)"
+            )
 
         # 2. Effective pages after pages-per-sheet
         effective_pages = math.ceil(pages_selected / pages_per_sheet) if pages_selected > 0 else 0

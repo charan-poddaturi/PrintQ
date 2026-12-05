@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# One-command zero-guesswork VPS upgrade.
+# Usage: ./scripts/upgrade.sh [--first-install] [branch]
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# shellcheck source=scripts/lib_env.sh
+source ./scripts/lib_env.sh
+load_dotenv ./.env
+
+FIRST_INSTALL=false
+BRANCH="slow-network"
+
+for arg in "$@"; do
+  case "${arg}" in
+    --first-install)
+      FIRST_INSTALL=true
+      ;;
+    *)
+      BRANCH="${arg}"
+      ;;
+  esac
+done
+
+if [ "${FIRST_INSTALL}" = "true" ]; then
+  echo "[1/5] First install (--first-install) — skipping pre-upgrade database backup."
+else
+  echo "[1/5] Taking pre-upgrade database backup..."
+  if ! ./scripts/backup.sh; then
+    echo "[error] Pre-upgrade backup failed; aborting upgrade. Pass --first-install only for initial setup." >&2
+    exit 1
+  fi
+fi
+
+echo "[2/5] Pulling latest code (${BRANCH})..."
+git fetch origin "${BRANCH}"
+git checkout "${BRANCH}"
+git pull --ff-only origin "${BRANCH}"
+
+echo "[3/5] Rebuilding containers..."
+docker compose build api worker
+
+echo "[4/5] Running Alembic database migrations..."
+docker compose run --rm migrate
+
+echo "[5/5] Restarting services..."
+docker compose up -d --remove-orphans
+docker compose ps
+echo "Upgrade complete!"

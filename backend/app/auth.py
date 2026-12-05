@@ -1,16 +1,20 @@
 import hashlib
 import hmac
+import re
+import secrets
 import time
 import bcrypt as _bcrypt
 from jose import JWTError, jwt
 from datetime import datetime, timedelta
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
+from app.safecmp import safe_equal
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login")
+ADMIN_COOKIE_NAME = "printq_admin_session"
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login", auto_error=False)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 
@@ -46,7 +50,8 @@ def decode_access_token(token: str) -> dict:
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
     from app.models import User
@@ -56,6 +61,18 @@ async def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    used_cookie = False
+    if not token:
+        token = request.cookies.get(ADMIN_COOKIE_NAME)
+        used_cookie = bool(token)
+    if not token:
+        raise credentials_exception
+    if used_cookie and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if request.headers.get("x-requested-with") != "PrintQ":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing CSRF protection header",
+            )
     payload = decode_access_token(token)
     email: str = payload.get("sub")
     if email is None:
@@ -96,4 +113,159 @@ def verify_file_token(file_id: int, sig: str, exp: int) -> bool:
     expected = hmac.new(
         settings.SECRET_KEY.encode(), f"{file_id}:{exp}".encode(), hashlib.sha256
     ).hexdigest()
-    return hmac.compare_digest(expected, sig)
+    return safe_equal(expected, sig)
+
+
+PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # excludes 0, O, 1, I, L
+PAIRING_SECRET_LEN = 8
+PAIRING_TTL_MINUTES = 15
+PAIRING_MAX_FAILURES = 5
+PAIRING_LOCKOUT_MINUTES = 15
+
+
+def _hash_pairing_secret(shop_id: int, secret_norm: str) -> str:
+    msg = f"pair:{shop_id}:{secret_norm}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def parse_pairing_code(code: str) -> tuple[int, str] | None:
+    """Parse PQ-<shop_id>-<secret> in any form (lowercase, spaces, or no dashes) strictly as ASCII."""
+    raw = str(code or "").strip()
+    if not raw or not raw.isascii():
+        return None
+    up = raw.upper()
+    m = re.match(r"^PQ[-\s]*(\d+)[-\s]+([A-Z0-9\s-]+)$", up)
+    if m:
+        secret_norm = re.sub(r"[\s-]+", "", m.group(2))
+        if len(secret_norm) != PAIRING_SECRET_LEN or not secret_norm.isalnum():
+            return None
+        return int(m.group(1)), secret_norm
+
+    compact = re.sub(r"[\s-]+", "", up)
+    if not compact.startswith("PQ") or len(compact) < 2 + 1 + PAIRING_SECRET_LEN:
+        return None
+    rest = compact[2:]
+    if not rest.isalnum():
+        return None
+    shop_part = rest[:-PAIRING_SECRET_LEN]
+    secret_norm = rest[-PAIRING_SECRET_LEN:]
+    if not shop_part.isdigit():
+        return None
+    return int(shop_part), secret_norm
+
+
+def parse_pairing_shop_id(code: str) -> int | None:
+    """Extract numeric shop_id prefix for diagnostics/routing, or None."""
+    parsed = parse_pairing_code(code)
+    return parsed[0] if parsed is not None else None
+
+
+def generate_pairing_code(shop, db) -> tuple[str, datetime]:
+    """Mint a random 8-char one-time pairing code (no look-alikes), store hashed with 15m expiry."""
+    secret = "".join(secrets.choice(PAIRING_ALPHABET) for _ in range(PAIRING_SECRET_LEN))
+    expires_at = datetime.utcnow() + timedelta(minutes=PAIRING_TTL_MINUTES)
+    shop.pairing_code_hash = _hash_pairing_secret(shop.id, secret)
+    shop.pairing_code_expires_at = expires_at
+    shop.pairing_failed_attempts = 0
+    shop.pairing_locked_until = None
+    db.commit()
+    return f"PQ-{shop.id}-{secret[:4]}-{secret[4:]}", expires_at
+
+
+def _record_pairing_ip_failure(db: Session, ip_key: str, now: datetime) -> None:
+    """Increment per-IP failed attempt counter and lock only that IP on >= 5 bad code guesses."""
+    from app.models import PairingLockout
+
+    lock_row = db.query(PairingLockout).filter(PairingLockout.ip == ip_key).first()
+    if lock_row is None:
+        lock_row = PairingLockout(ip=ip_key, failed_attempts=1, updated_at=now)
+        db.add(lock_row)
+    else:
+        if lock_row.locked_until and lock_row.locked_until <= now:
+            lock_row.failed_attempts = 0
+            lock_row.locked_until = None
+        lock_row.failed_attempts = (lock_row.failed_attempts or 0) + 1
+        lock_row.updated_at = now
+    if lock_row.failed_attempts >= PAIRING_MAX_FAILURES:
+        lock_row.locked_until = now + timedelta(minutes=PAIRING_LOCKOUT_MINUTES)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed pairing attempts from this IP. Try again in 15 minutes.",
+            headers={"Retry-After": str(PAIRING_LOCKOUT_MINUTES * 60)},
+        )
+    db.commit()
+
+
+def verify_and_consume_pairing_code(code: str, db: Session, client_ip: str = "unknown"):
+    """
+    Validate a one-time pairing code cleanly against stored hash & 15m TTL, burn on first use,
+    and enforce per-IP 5-failure lockout (never locking out the shop itself). Formatting mistakes
+    and non-ASCII inputs return None cleanly (401) without counting toward lockout.
+    """
+    from app.models import PairingLockout, Shop
+
+    ip_key = str(client_ip or "unknown").strip()[:64] or "unknown"
+    now = datetime.utcnow()
+
+    lock_row = db.query(PairingLockout).filter(PairingLockout.ip == ip_key).first()
+    if lock_row and lock_row.locked_until and lock_row.locked_until > now:
+        retry_sec = max(1, int((lock_row.locked_until - now).total_seconds()) + 1)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed pairing attempts from this IP. Try again in 15 minutes.",
+            headers={"Retry-After": str(retry_sec)},
+        )
+
+    parsed = parse_pairing_code(code)
+    if parsed is None:
+        # Formatting mistake: reject with 401 without counting toward lockout.
+        return None
+    shop_id, secret_norm = parsed
+    shop = db.query(Shop).filter(Shop.id == shop_id, Shop.is_active == True).first()
+    if not shop:
+        _record_pairing_ip_failure(db, ip_key, now)
+        return None
+
+    candidate_hash = _hash_pairing_secret(shop.id, secret_norm)
+    matches = bool(
+        shop.pairing_code_hash
+        and shop.pairing_code_expires_at
+        and shop.pairing_code_expires_at > now
+        and hmac.compare_digest(shop.pairing_code_hash.encode("ascii"), candidate_hash.encode("ascii"))
+    )
+
+    if not matches:
+        _record_pairing_ip_failure(db, ip_key, now)
+        return None
+
+    # Atomic single-use burn (safe under --workers 2 / concurrent Postgres)
+    updated = (
+        db.query(Shop)
+        .filter(
+            Shop.id == shop.id,
+            Shop.is_active == True,
+            Shop.pairing_code_hash == candidate_hash,
+            Shop.pairing_code_expires_at > now,
+        )
+        .update(
+            {
+                Shop.pairing_code_hash: None,
+                Shop.pairing_code_expires_at: None,
+                Shop.pairing_failed_attempts: 0,
+                Shop.pairing_locked_until: None,
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        db.commit()
+        _record_pairing_ip_failure(db, ip_key, now)
+        return None
+    if lock_row:
+        lock_row.failed_attempts = 0
+        lock_row.locked_until = None
+        lock_row.updated_at = now
+    db.commit()
+    db.refresh(shop)
+    return shop

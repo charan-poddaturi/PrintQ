@@ -1,44 +1,114 @@
+import hashlib
+import json
 import os
 import pathlib
 import logging
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
+from fastapi.datastructures import Headers
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import RedirectResponse, JSONResponse, FileResponse
+from starlette.middleware.gzip import GZipResponder
+from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 
-from app.database import engine, Base
 from app.config import settings
+from app.alerts import evaluate_health_alerts, send_admin_alert
 from app.routers import shop_public, jobs, dashboard, admin
 from app.routers import payments as payments_router
 from app.routers import qr as qr_router
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
 
+class _HealthAccessFilter(logging.Filter):
+    """Drop repetitive /health checks from uvicorn.access container logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = getattr(record, "args", None)
+        if isinstance(args, tuple) and len(args) >= 3 and args[2] == "/health":
+            return False
+        msg = record.getMessage()
+        return '"GET /health ' not in msg and ' /health ' not in msg
+
+
+_uvicorn_access_logger = logging.getLogger("uvicorn.access")
+if not any(isinstance(f, _HealthAccessFilter) for f in _uvicorn_access_logger.filters):
+    _uvicorn_access_logger.addFilter(_HealthAccessFilter())
+
+
+class _SafeGZipResponder(GZipResponder):
+    """Always close gzip_file while gzip_buffer is open so Python GC never hits ValueError."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if not self.gzip_file.closed:
+                self.gzip_file.close()
+
+
+class _SafeGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            if "gzip" in headers.get("Accept-Encoding", ""):
+                responder = _SafeGZipResponder(
+                    self.app, self.minimum_size, compresslevel=self.compresslevel
+                )
+                await responder(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def _start_cleanup_scheduler():
-    """Run file cleanup every hour in a background daemon thread."""
+    """Run hourly file cleanup and periodic health alerts in a background daemon thread."""
     def _loop():
+        tick = 0
         while True:
             try:
-                from app.cleanup import cleanup_old_files
-                cleanup_old_files()
+                if tick % 12 == 0:
+                    from app.cleanup import cleanup_old_files
+                    cleanup_old_files()
+                from app.database import SessionLocal
+                with SessionLocal() as db:
+                    evaluate_health_alerts(db)
             except Exception as e:
-                logger.error(f"Cleanup thread error: {e}")
-            time.sleep(3600)  # 1 hour
-    t = threading.Thread(target=_loop, daemon=True, name="cleanup-scheduler")
+                logger.error(json.dumps({"level": "ERROR", "event": "scheduler_error", "error": str(e)}))
+            tick += 1
+            time.sleep(300)  # check disk & offline agents every 5m; file cleanup every 60m
+    t = threading.Thread(target=_loop, daemon=True, name="cleanup-and-alerts")
     t.start()
+
+
+_WEAK_SECRET_VALUES = {
+    "",
+    "change-me-in-production",
+    "change-me-in-production-use-openssl-rand-hex-32",
+    "test-secret-key",
+}
+
+
+def validate_runtime_security():
+    """Fail fast in production if default credentials or weak secrets are configured."""
+    if (settings.APP_ENV or "").strip().lower() != "production":
+        return
+    sk = (settings.SECRET_KEY or "").strip()
+    if sk in _WEAK_SECRET_VALUES or len(sk) < 16:
+        raise RuntimeError("SECRET_KEY must be set to a strong random value (>= 16 chars) in production")
+    if "printq_strong_password" in (settings.DATABASE_URL or ""):
+        raise RuntimeError("Default POSTGRES password detected in DATABASE_URL in production")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting PrintQ API...")
-    Base.metadata.create_all(bind=engine)
+    validate_runtime_security()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info(f"Upload dir: {settings.UPLOAD_DIR}")
     if settings.CONVERSION_MODE != "worker":
@@ -54,7 +124,41 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    req_id = (request.headers.get("x-request-id") or "").strip()[:64] or uuid.uuid4().hex[:16]
+    request.state.request_id = req_id
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    response.headers["X-Request-ID"] = req_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if request.url.path != "/health":
+        logger.info(json.dumps({
+            "event": "http_request",
+            "request_id": req_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status": response.status_code,
+            "duration_ms": dur_ms,
+        }))
+    if request.url.path == "/admin":
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        )
+    elif not request.url.path.startswith("/docs") and not request.url.path.startswith("/redoc"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        )
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -67,7 +171,6 @@ app.include_router(shop_public.router)
 app.include_router(jobs.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
-app.include_router(payments_router.router)
 app.include_router(payments_router.upi_router)
 app.include_router(qr_router.router)
 
@@ -78,16 +181,41 @@ app.include_router(qr_router.router)
 FRONTEND_DIR = pathlib.Path(__file__).parent.parent.parent / "frontend"
 
 
+def _admin_js_hash() -> str:
+    p = FRONTEND_DIR / "admin.js"
+    if not p.exists():
+        return "0"
+    return hashlib.sha256(p.read_bytes()).hexdigest()[:10]
+
+
 @app.get("/dashboard", include_in_schema=False)
 async def dashboard_page():
     p = FRONTEND_DIR / "dashboard.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
 
 
 @app.get("/admin", include_in_schema=False)
 async def admin_page():
     p = FRONTEND_DIR / "admin.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    if not p.exists():
+        return RedirectResponse("/docs")
+    html = p.read_text(encoding="utf-8")
+    ver = _admin_js_hash()
+    html = html.replace('src="/static/admin.js"', f'src="/static/admin.js?v={ver}"')
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/admin.js", include_in_schema=False)
+async def admin_js(v: str | None = None):
+    p = FRONTEND_DIR / "admin.js"
+    if not p.exists():
+        return RedirectResponse("/docs")
+    cc = (
+        "public, max-age=31536000, immutable"
+        if v and v == _admin_js_hash()
+        else "public, no-cache"
+    )
+    return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": cc})
 
 
 @app.get("/health")
@@ -110,7 +238,7 @@ async def network_info(request: Request):
 @app.get("/", include_in_schema=False)
 async def root():
     p = FRONTEND_DIR / "portal.html"
-    return FileResponse(str(p)) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
 
 
 @app.exception_handler(404)
@@ -120,5 +248,12 @@ async def not_found(request: Request, exc):
 
 @app.exception_handler(500)
 async def server_error(request: Request, exc):
-    logger.error(f"Server error: {exc}")
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    req_id = getattr(request.state, "request_id", "-")
+    logger.error(json.dumps({
+        "event": "server_error",
+        "request_id": req_id,
+        "path": request.url.path,
+        "error": str(exc),
+    }))
+    send_admin_alert("server_500", f"500 on {request.url.path}", f"request_id={req_id} error={exc}")
+    return JSONResponse(status_code=500, content={"detail": "Internal server error", "request_id": req_id})

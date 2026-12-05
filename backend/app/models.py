@@ -1,6 +1,6 @@
 from datetime import datetime
 from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index
+    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
 )
 from app.database import Base
 
@@ -33,6 +33,10 @@ class Shop(Base):
     razorpay_account_id = Column(String, nullable=True)
     upi_id = Column(String, nullable=True)
     auto_print = Column(Boolean, default=True)
+    pairing_code_hash = Column(String, nullable=True)
+    pairing_code_expires_at = Column(DateTime, nullable=True)
+    pairing_failed_attempts = Column(Integer, default=0, nullable=False)
+    pairing_locked_until = Column(DateTime, nullable=True)
 
 
 class User(Base):
@@ -88,11 +92,14 @@ class Job(Base):
     __table_args__ = (
         Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
         Index("ix_jobs_shop_status_prio_created", "shop_id", "status", "priority", "created_at"),
+        Index("ix_jobs_shop_token_created", "shop_id", "token", "created_at", "id"),
+        UniqueConstraint("shop_id", "token_date", "token", name="uq_jobs_shop_token_date"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
     token = Column(String, index=True, nullable=False)
+    token_date = Column(String, nullable=True, index=True)
     customer_name = Column(String, nullable=False)
     customer_phone = Column(String, nullable=False)
     status = Column(String, default="uploaded")
@@ -108,7 +115,7 @@ class Job(Base):
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -116,7 +123,11 @@ class JobFile(Base):
     __tablename__ = "job_files"
 
     id = Column(Integer, primary_key=True, index=True)
-    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)
+    public_id = Column(String, unique=True, index=True, nullable=True)
+    upload_secret = Column(String, nullable=True)
+    attached_at = Column(DateTime, nullable=True)
     original_filename = Column(String, nullable=False)
     stored_path = Column(String, nullable=False)
     pdf_path = Column(String, nullable=True)
@@ -133,12 +144,24 @@ class JobFile(Base):
     cover = Column(Boolean, default=False)
     notes = Column(String, nullable=True)
     price = Column(Float, default=0.0)
-    upload_status = Column(String, default="pending")
+    upload_status = Column(String, default="pending", index=True)
     processing_attempts = Column(Integer, default=0)
     processing_started_at = Column(DateTime, nullable=True)
     error_message = Column(String, nullable=True)
     thumbnail_path = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ShopTokenCounter(Base):
+    __tablename__ = "shop_token_counters"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "token_date", name="uq_token_counter_shop_date"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    token_date = Column(String, nullable=False, index=True)
+    seq = Column(Integer, nullable=False, default=0)
 
 
 class AgentHeartbeat(Base):
@@ -169,6 +192,10 @@ class AuditLog(Base):
 
 class CommissionLedger(Base):
     __tablename__ = "commission_ledger"
+    __table_args__ = (
+        Index("ix_commission_shop_status", "shop_id", "status"),
+        UniqueConstraint("job_id", name="uq_commission_ledger_job_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
@@ -192,3 +219,27 @@ class Settlement(Base):
     status = Column(String, default="pending")
     paid_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("scope", "key", name="uq_idempotency_scope_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    scope = Column(String, nullable=False)
+    key = Column(String, nullable=False)
+    request_hash = Column(String, nullable=False)
+    status_code = Column(Integer, nullable=False, default=200)
+    response_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class PairingLockout(Base):
+    __tablename__ = "pairing_lockouts"
+
+    ip = Column(String, primary_key=True)
+    failed_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)

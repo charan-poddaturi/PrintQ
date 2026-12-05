@@ -1,12 +1,33 @@
+{
+    servers {
+        protocols h1 h2 h3
+        timeouts {
+            read_header 30s
+            read_body 600s
+            write 600s
+            idle 120s
+        }
+    }
+}
+
 # Set SITE_ADDRESS in .env:
 #   - Before pointing DNS: SITE_ADDRESS=:80       (serves HTTP on VPS IP directly)
-#   - With a real domain: SITE_ADDRESS=printq.in (automatic Let's Encrypt HTTPS)
+#   - With a real domain: SITE_ADDRESS=printq.in (automatic Let's Encrypt HTTPS + HTTP/3)
 {$SITE_ADDRESS::80} {
+    encode zstd gzip
+
     request_body {
         max_size 600MB
     }
+
     reverse_proxy api:8000 {
         header_up X-Forwarded-Proto {scheme}
         header_up X-Forwarded-Host {host}
+        transport http {
+            dial_timeout 15s
+            response_header_timeout 120s
+            read_timeout 300s
+            write_timeout 300s
+        }
     }
 }

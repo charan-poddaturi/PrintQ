@@ -1,4 +1,5 @@
 from datetime import datetime
+import sqlalchemy as sa
 from sqlalchemy import (
     Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
 )
@@ -149,6 +150,10 @@ class JobFile(Base):
     processing_started_at = Column(DateTime, nullable=True)
     error_message = Column(String, nullable=True)
     thumbnail_path = Column(String, nullable=True)
+    # Owner override: print this file on this specific printer (NULL = automatic routing)
+    printer_id = Column(Integer, ForeignKey("shop_printers.id"), nullable=True)
+    # Name of the printer that actually printed this file (audit / dashboard)
+    printed_on = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -175,6 +180,31 @@ class AgentHeartbeat(Base):
     paused = Column(Boolean, default=False)
     paused_reason = Column(String, nullable=True)
     printer_health = Column(Text, nullable=True)
+
+
+class ShopPrinter(Base):
+    """A printer attached to a shop's PC. Created automatically from agent heartbeats; the owner
+    edits name / enabled / capabilities in the dashboard (heartbeats never overwrite those edits)."""
+    __tablename__ = "shop_printers"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "os_name", name="uq_shop_printer_shop_os_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    os_name = Column(String, nullable=False)              # exact printer name on the shop PC
+    display_name = Column(String, nullable=True)          # friendly name chosen by the owner (<= 60 chars)
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    supports_color = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    supports_bw = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    paper_sizes = Column(String, nullable=False, default="A4", server_default="A4")  # comma list, e.g. "A4,A3"
+    supports_duplex = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    is_default = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    is_virtual = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    online = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    faults = Column(Text, nullable=True)                  # JSON list of short fault strings
+    last_seen_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class AuditLog(Base):

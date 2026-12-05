@@ -2871,3 +2871,61 @@ def test_4_runbook_first_deploy_checklist():
     assert "## 0. First-Deploy Checklist" in rb or "First-Deploy Checklist" in rb
     for needle in ("SECRET_KEY", "POSTGRES_PASSWORD", "ENABLE_SEED=false", "send_admin_alert", "restore_test.sh"):
         assert needle in rb, f"docs/RUNBOOK.md missing {needle!r}"
+
+
+def test_non_ascii_input_never_500s():
+    """Robustness: odd characters in secrets / API keys / phones must give a 4xx, never a server error."""
+    f = _up_pdf(2)
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "Unicode Check", "customer_phone": "9876543299", "files": [f]},
+    )
+    assert r.status_code == 200, r.text
+    tok = r.json()["token"]
+
+    # file secret
+    res = requests.get(f"{BASE}/s/test-shop/files/{f['job_file_id']}", params={"secret": "é\u0000ü€"})
+    assert 400 <= res.status_code < 500, res.status_code
+    # webhook API key (header values arrive as latin-1 text)
+    res = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        json={"raw_text": "nothing"},
+        headers={"X-API-Key": "é".encode("latin-1")},
+    )
+    assert res.status_code == 401, res.status_code
+    # thumbnail signature
+    res = requests.get(f"{BASE}/s/test-shop/files/{f['job_file_id']}/thumbnail", params={"secret": "é", "exp": 9999999999, "sig": "é"})
+    assert res.status_code < 500, res.status_code
+    # pay-intent / my-orders with non-ASCII phone: rejected cleanly
+    res = requests.post(f"{BASE}/s/test-shop/jobs/{tok}/pay-intent", json={"method": "upi", "utr": "1", "phone": "ఫోన్"})
+    assert 400 <= res.status_code < 500, res.status_code
+    res = requests.post(f"{BASE}/s/test-shop/my-orders", json={"orders": [{"token": tok, "phone": "ఫోన్"}]})
+    assert res.status_code == 200 and res.json()["orders"] == []
+
+    # Customers typing their number with native digits still match their own order
+    res = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "٩٨٧٦٥٤٣٢٩٩"}]},
+    )
+    assert res.status_code == 200 and len(res.json()["orders"]) == 1
+
+
+def test_page_range_friendly_inputs():
+    """'all', spaces, and typographic dashes are accepted the way a customer would type them."""
+    f = _up_pdf(10)
+
+    def total(**kw):
+        r = requests.post(f"{BASE}/s/test-shop/price-preview", json={"files": [{**f, **kw}]})
+        assert r.status_code == 200, (kw, r.status_code, r.text)
+        return r.json()["total_price"]
+
+    full = total()
+    assert total(page_range="all") == full
+    assert total(page_range="ALL ") == full
+    assert total(page_range=" 1 - 10 ") == full
+    assert total(page_range="1–10") == full        # en dash
+    assert total(page_range="1—10") == full        # em dash
+    assert total(page_range="1–5") == total(page_range="1-5")
+    for bad in ("10-1", "0", "abc", "1-"):
+        r = requests.post(f"{BASE}/s/test-shop/price-preview", json={"files": [{**f, "page_range": bad}]})
+        assert r.status_code == 422, (bad, r.status_code)

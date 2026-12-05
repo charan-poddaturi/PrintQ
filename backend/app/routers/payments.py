@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.safecmp import safe_equal
 from app.models import Job, AuditLog, Shop
 
 upi_router = APIRouter(tags=["payments"])
@@ -40,7 +41,7 @@ async def upi_notification_webhook(
     Protected by X-API-Key (matching Shop.api_key) and deduplicated by UTR.
     """
     shop = db.query(Shop).filter(Shop.slug == shop_slug, Shop.is_active == True).first()
-    if not shop or not hmac.compare_digest(shop.api_key or "", x_api_key):
+    if not shop or not safe_equal(shop.api_key or "", x_api_key):
         raise HTTPException(status_code=401, detail="Invalid shop or API key")
 
     raw_text = str(body.get("raw_text") or body.get("message") or "")

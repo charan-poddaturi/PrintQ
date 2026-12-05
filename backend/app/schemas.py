@@ -47,6 +47,8 @@ class ShopConfigOut(ShopPublicOut):
 
 
 _PAGE_RANGE_PART_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
+# en dash, em dash, minus sign, etc. -> plain hyphen (phone keyboards autocorrect "-")
+_DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"}
 
 
 class FileOptionsIn(BaseModel):
@@ -95,7 +97,10 @@ class FileOptionsIn(BaseModel):
     def validate_page_range(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
-        cleaned = ",".join("".join(p.split()) for p in str(v).split(",") if p.strip())
+        text = str(v).strip().translate(_DASHES)
+        if text.lower() in ("all", "*", "full", "everything"):
+            return None
+        cleaned = ",".join("".join(p.split()) for p in text.split(",") if p.strip())
         if not cleaned:
             return None
         for part in cleaned.split(","):

@@ -1,6 +1,6 @@
 # PrintQ Plain-Language Operations Runbook
 
-## 0. First Deploy (once, about 10 minutes)
+## 0. First-Deploy Checklist (once, about 10 minutes)
 1. Rent an Ubuntu VPS in an Indian region (2 GB RAM or more) and point your domain's **A record** at its IP.
 2. On the server:
    ```bash
@@ -9,7 +9,7 @@
    ```
    It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
    *(Telegram: message @BotFather, send `/newbot`, copy the token. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat` `id`.)*
-3. The script creates strong secrets in `.env` (readable only by you), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in and change the password.
+3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in and change the password.
 4. Check these three things before onboarding a shop:
    - The test alert arrived on your phone. If not: fix `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` in `.env`, then `docker compose up -d` and re-run the test below.
    - `docker compose ps` shows every service healthy.

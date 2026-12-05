@@ -48,8 +48,8 @@ pip install -r requirements.txt
 | :--- | :--- | :--- |
 | `http://localhost:8000/` | Portal Directory | — |
 | `http://localhost:8000/s/test-shop` | Customer Order & My Orders | Public |
-| `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` |
-| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` |
+| `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` *(dev only)* |
+| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` *(dev only)* |
 | `http://localhost:8000/docs` | OpenAPI / Swagger Docs | — |
 
 ---
@@ -124,7 +124,7 @@ printq/
 │   │       ├── jobs.py          # /api/jobs/* agent polling (ETag/304) & status
 │   │       ├── dashboard.py     # /api/dashboard/* staff queue, priority, payment, settings
 │   │       ├── admin.py         # /api/admin/* shops, commission %, monthly settlement
-│   │       ├── payments.py      # /api/upi-webhook/{slug} & Razorpay webhook
+│   │       ├── payments.py      # /api/upi-webhook/{slug} (UPI SMS forwarder)
 │   │       └── qr.py            # /api/shop/{slug}/qr.png downloadable poster
 │   ├── tests/                   # test_pricing.py + test_api.py (49 tests)
 │   ├── seed.py                  # Dev seeder (guarded by ENABLE_SEED in prod)

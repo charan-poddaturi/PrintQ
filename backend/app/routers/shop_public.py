@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import unicodedata
 import secrets
 import json
 import math
@@ -26,6 +27,7 @@ from app.schemas import (
     JobCreate, PriceCalcRequest, PriceCalcResponse, PriceLineItem, JobStatusOut
 )
 from app.auth import sign_file_token, verify_file_token
+from app.safecmp import safe_equal
 from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
@@ -231,7 +233,7 @@ def _resolve_uploaded_file(
     )
     if not jf:
         raise HTTPException(status_code=404, detail="Uploaded file not found")
-    if not upload_secret or not jf.upload_secret or not hmac.compare_digest(jf.upload_secret, str(upload_secret)):
+    if not upload_secret or not jf.upload_secret or not safe_equal(jf.upload_secret, upload_secret):
         raise HTTPException(status_code=403, detail="Invalid or missing upload secret")
     return jf
 
@@ -395,7 +397,7 @@ async def chunk_upload_part(
     expected_chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
     if expected_chunk_sha:
         actual_chunk_sha = hashlib.sha256(data).hexdigest()
-        if not hmac.compare_digest(actual_chunk_sha, expected_chunk_sha):
+        if not safe_equal(actual_chunk_sha, expected_chunk_sha):
             raise HTTPException(status_code=400, detail="Chunk checksum mismatch")
 
     tmp_part = f"{part_path}.tmp"
@@ -483,7 +485,7 @@ def chunk_upload_complete(
                             )
                         file_hasher.update(buf)
                         out.write(buf)
-        if expected_file_sha and not hmac.compare_digest(file_hasher.hexdigest(), expected_file_sha):
+        if expected_file_sha and not safe_equal(file_hasher.hexdigest(), expected_file_sha):
             raise HTTPException(status_code=400, detail="Assembled file checksum mismatch. Please retry.")
     except OSError:
         cleanup_chunks = False
@@ -1024,7 +1026,8 @@ async def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_d
 
 
 def _norm_phone10(raw) -> str:
-    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    # Native-script digits (Telugu, Hindi, Arabic-Indic ...) are read as the same digits.
+    digits = "".join(str(unicodedata.digit(ch, 0)) if not ch.isascii() else ch for ch in str(raw or "") if ch.isdigit())
     if len(digits) == 12 and digits.startswith("91"):
         digits = digits[2:]
     elif len(digits) == 11 and digits.startswith("0"):
@@ -1064,7 +1067,7 @@ def customer_pay_intent(
 
     phone = _norm_phone10(body.get("phone"))
     job_phone = _norm_phone10(job.customer_phone)
-    if not phone or not job_phone or not hmac.compare_digest(phone, job_phone):
+    if not phone or not job_phone or not safe_equal(phone, job_phone):
         db.rollback()
         raise HTTPException(status_code=403, detail="Phone does not match this order")
 
@@ -1145,7 +1148,7 @@ async def get_consumer_orders(
         if not job:
             continue
         job_phone = _norm_phone10(job.customer_phone)
-        if not job_phone or not hmac.compare_digest(phone, job_phone):
+        if not job_phone or not safe_equal(phone, job_phone):
             continue
         seen.add(token)
 

@@ -11,6 +11,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
+from app.safecmp import safe_equal
 
 ADMIN_COOKIE_NAME = "printq_admin_session"
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login", auto_error=False)
@@ -112,7 +113,7 @@ def verify_file_token(file_id: int, sig: str, exp: int) -> bool:
     expected = hmac.new(
         settings.SECRET_KEY.encode(), f"{file_id}:{exp}".encode(), hashlib.sha256
     ).hexdigest()
-    return hmac.compare_digest(expected, sig)
+    return safe_equal(expected, sig)
 
 
 PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # excludes 0, O, 1, I, L

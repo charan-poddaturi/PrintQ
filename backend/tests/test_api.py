@@ -1257,7 +1257,7 @@ def test_s7_rate_limits_and_page_caps(monkeypatch):
     sec = up.json()["upload_secret"]
     for _ in range(25):
         st = client.get(f"/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
-        if st["upload_status"] != "processing":
+        if st["upload_status"] not in ("pending", "processing"):
             break
         time.sleep(0.1)
     assert st["upload_status"] == "error"
@@ -1362,7 +1362,7 @@ def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
     bad_id, bad_sec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
     for _ in range(60):
         st_bad = requests.get(f"{BASE}/s/test-shop/files/{bad_id}", params={"secret": bad_sec}).json()
-        if st_bad["upload_status"] != "processing":
+        if st_bad["upload_status"] not in ("pending", "processing"):
             break
         time.sleep(0.15)
     assert st_bad["upload_status"] == "error", f"corrupt PDF must end in error, got {st_bad}"
@@ -1384,7 +1384,7 @@ def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
     ).json()
     for _ in range(60):
         st_enc = requests.get(f"{BASE}/s/test-shop/files/{up_enc['job_file_id']}", params={"secret": up_enc["upload_secret"]}).json()
-        if st_enc["upload_status"] != "processing":
+        if st_enc["upload_status"] not in ("pending", "processing"):
             break
         time.sleep(0.15)
     assert st_enc["upload_status"] == "error", f"encrypted PDF must end in error, got {st_enc}"

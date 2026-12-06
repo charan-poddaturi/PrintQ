@@ -3130,3 +3130,259 @@ def test_mp_queue_shows_override_and_status_records_printed_on():
     # a status update with a non-list files_printed is harmless
     r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": "ready", "files_printed": "oops"}, headers=h)
     assert r.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Multi-printer (dashboard side): list / edit printers, per-file "print on"
+# ---------------------------------------------------------------------------
+
+def _login(shop: dict) -> dict:
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def _dash_printers(shop: dict, auth: dict) -> dict:
+    """{os_name: printer dict} as the owner sees it."""
+    r = requests.get(f"{BASE}/api/dashboard/printers", headers=auth)
+    assert r.status_code == 200, r.text
+    return {p["os_name"]: p for p in r.json()["printers"]}
+
+
+def _mp_shop_with_printers(tag: str):
+    shop = _new_shop(tag)
+    assert _hb(shop, MP_THREE).status_code == 200
+    return shop, _login(shop)
+
+
+def _mp_job(shop: dict) -> tuple[int, int]:
+    f = _up_pdf(1, slug=shop["slug"])
+    r = requests.post(f"{BASE}/s/{shop['slug']}/jobs", json={"customer_name": "Dash Printer", "customer_phone": "9876500002", "files": [f]})
+    assert r.status_code == 200, r.text
+    job_id = r.json()["job_id"]
+    file_id = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["files"][0]["id"]
+    return job_id, file_id
+
+
+def test_mp_dash_list_shows_status_and_is_tenant_isolated():
+    from app.models import ShopPrinter
+    shop, auth = _mp_shop_with_printers("dlist")
+    other, other_auth = _mp_shop_with_printers("dlist-other")
+    assert requests.get(f"{BASE}/api/dashboard/printers").status_code in (401, 403)
+
+    mine = _dash_printers(shop, auth)
+    assert set(mine) == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    assert mine["HP LaserJet"]["status"] == "ready" and mine["HP LaserJet"]["name"] == "HP LaserJet"
+    assert mine["Canon Colour"]["status"] == "problem" and mine["Canon Colour"]["faults"] == ["Out of Paper"]
+    assert mine["Microsoft Print to PDF"]["is_enabled"] is False
+    body = requests.get(f"{BASE}/api/dashboard/printers", headers=auth).json()
+    assert body["printers_enabled"] == 2
+    assert body["printers_summary"] == "Canon Colour: Out of Paper"
+    # nothing of the other shop leaks (ids differ, and each shop sees only its own rows)
+    mine_ids = {p["id"] for p in mine.values()}
+    assert mine_ids.isdisjoint({p["id"] for p in _dash_printers(other, other_auth).values()})
+
+    # a printer not heard from for > 10 minutes shows as not connected
+    from datetime import datetime, timedelta
+    db = _Session()
+    try:
+        db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="HP LaserJet").update({"last_seen_at": datetime.utcnow() - timedelta(minutes=11)})
+        db.commit()
+    finally:
+        db.close()
+    body = requests.get(f"{BASE}/api/dashboard/printers", headers=auth).json()
+    assert {p["os_name"]: p["status"] for p in body["printers"]}["HP LaserJet"] == "not_connected"
+    assert body["printers_summary"] == "HP LaserJet not connected; Canon Colour: Out of Paper"
+
+
+def test_mp_dash_edit_printer_and_audit_log():
+    from app.models import AuditLog
+    shop, auth = _mp_shop_with_printers("dedit")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    url = f"{BASE}/api/dashboard/printers/{ids['HP LaserJet']}"
+
+    r = requests.patch(url, json={"display_name": "  Front \x00 desk\n printer  ", "supports_color": True, "paper_sizes": "a4, A3 ,junk!!, a4"}, headers=auth)
+    assert r.status_code == 200, r.text
+    hp = {p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]
+    assert hp["display_name"] == "Front desk printer" and hp["name"] == "Front desk printer"
+    assert hp["supports_color"] is True and hp["paper_sizes"] == ["A4", "A3"]
+    # name longer than 60 chars is capped; an empty name or the OS name itself goes back to the OS name
+    r = requests.patch(url, json={"display_name": "N" * 100}, headers=auth)
+    assert len({p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]["display_name"]) == 60
+    for blank in ("", "   ", None, "HP LaserJet"):
+        r = requests.patch(url, json={"display_name": blank}, headers=auth)
+        hp = {p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]
+        assert hp["display_name"] is None and hp["name"] == "HP LaserJet"
+
+    # the edit survives the next heartbeat (agent reports different capabilities)
+    requests.patch(url, json={"display_name": "Front desk", "supports_color": True}, headers=auth)
+    assert _hb(shop, [{"name": "HP LaserJet", "ok": True, "color": False, "a3": False}, MP_THREE[1], MP_THREE[2]]).status_code == 200
+    hp = _dash_printers(shop, auth)["HP LaserJet"]
+    assert hp["display_name"] == "Front desk" and hp["supports_color"] is True
+
+    db = _Session()
+    try:
+        logs = db.query(AuditLog).filter(AuditLog.shop_id == shop["id"], AuditLog.action == "printer_update").all()
+        assert logs and "Front desk" in "".join(l.detail for l in logs)
+    finally:
+        db.close()
+
+
+def test_mp_dash_edit_guards_keep_the_shop_printable():
+    shop, auth = _mp_shop_with_printers("dguard")
+    printers = _dash_printers(shop, auth)
+    hp, canon, pdf = (printers[n]["id"] for n in ("HP LaserJet", "Canon Colour", "Microsoft Print to PDF"))
+    patch = lambda pid, body: requests.patch(f"{BASE}/api/dashboard/printers/{pid}", json=body, headers=auth)
+
+    # never switch off the last enabled printer
+    assert patch(canon, {"is_enabled": False}).status_code == 200
+    r = patch(hp, {"is_enabled": False})
+    assert r.status_code == 422 and "at least one" in r.json()["detail"].lower()
+    assert _dash_printers(shop, auth)["HP LaserJet"]["is_enabled"] is True
+    # the main printer cannot be un-set directly, nor be switched off in the same breath
+    assert patch(hp, {"is_default": False}).status_code == 422
+    assert patch(canon, {"is_default": True, "is_enabled": False}).status_code == 422
+    # a printer that does neither b&w nor colour is useless
+    assert patch(hp, {"supports_color": False, "supports_bw": False}).status_code == 422
+    assert patch(hp, {"supports_bw": False}).status_code == 422          # HP has no colour, so this would leave nothing
+    now = _dash_printers(shop, auth)["HP LaserJet"]
+    assert now["supports_bw"] is True, "a rejected edit must change nothing"
+    # junk types are rejected, not coerced
+    for bad in ({"is_enabled": "yes"}, {"supports_color": 1}, {"display_name": 5}, {"is_default": "true"}):
+        assert patch(hp, bad).status_code == 422, bad
+    assert patch(99999999, {"is_enabled": True}).status_code == 404
+
+    # making a switched-off printer the main one switches it on and moves the star
+    r = patch(canon, {"is_default": True})
+    assert r.status_code == 200
+    after = {p["os_name"]: p for p in r.json()["printers"]}
+    assert after["Canon Colour"]["is_enabled"] and after["Canon Colour"]["is_default"]
+    assert [n for n, p in after.items() if p["is_default"]] == ["Canon Colour"]
+    # switching the main printer off hands the star to another enabled printer
+    assert patch(canon, {"is_enabled": False}).status_code == 200
+    after = _dash_printers(shop, auth)
+    assert [n for n, p in after.items() if p["is_default"]] == ["HP LaserJet"]
+
+
+def test_mp_dash_cannot_touch_another_shops_printers_or_files():
+    from app.models import ShopPrinter
+    a, a_auth = _mp_shop_with_printers("iso-a")
+    b, b_auth = _mp_shop_with_printers("iso-b")
+    a_ids = {n: p["id"] for n, p in _dash_printers(a, a_auth).items()}
+    b_ids = {n: p["id"] for n, p in _dash_printers(b, b_auth).items()}
+    # B edits A's printer -> 404, and nothing changed
+    r = requests.patch(f"{BASE}/api/dashboard/printers/{a_ids['HP LaserJet']}", json={"display_name": "HACKED", "is_enabled": False}, headers=b_auth)
+    assert r.status_code == 404
+    assert _dash_printers(a, a_auth)["HP LaserJet"]["display_name"] is None
+    # B points its own file at A's printer -> 404; A's job through B's login -> 404
+    b_job, b_file = _mp_job(b)
+    a_job, a_file = _mp_job(a)
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{b_job}/files/{b_file}/printer", json={"printer_id": a_ids["HP LaserJet"]}, headers=b_auth)
+    assert r.status_code == 404
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{a_job}/files/{a_file}/printer", json={"printer_id": b_ids["HP LaserJet"]}, headers=b_auth)
+    assert r.status_code == 404
+    detail = requests.get(f"{BASE}/api/dashboard/queue/{a_job}", headers=a_auth).json()
+    assert detail["files"][0]["printer_id"] is None
+
+
+def test_mp_dash_file_printer_override_flow():
+    from app.models import Job, JobFile
+    shop, auth = _mp_shop_with_printers("dover")
+    other, other_auth = _mp_shop_with_printers("dover-other")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    job_id, file_id = _mp_job(shop)
+    _, other_file = _mp_job(other)
+    url = f"{BASE}/api/dashboard/jobs/{job_id}/files/{file_id}/printer"
+
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth)
+    etag = q.headers["ETag"]
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 304
+
+    r = requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["printer_name"] == "Canon Colour" and r.json()["warning"] is None
+    # the dashboard queue notices (ETag changed -> open dashboards refresh)
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag})
+    assert q2.status_code == 200 and q2.headers["ETag"] != etag
+    detail = requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]
+    assert detail["printer_id"] == ids["Canon Colour"] and detail["printer_name"] == "Canon Colour" and detail["printed_on"] is None
+    # the agent sees the override by exact printer name
+    agent_file = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["files"][0]
+    assert agent_file["printer_override"] == {"id": ids["Canon Colour"], "os_name": "Canon Colour"}
+
+    # same value again is a harmless no-op; null puts it back on automatic
+    assert requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth).status_code == 200
+    r = requests.patch(url, json={"printer_id": None}, headers=auth)
+    assert r.status_code == 200 and r.json()["printer_id"] is None
+    assert requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]["printer_id"] is None
+
+    # rejected requests
+    assert requests.patch(url, json={}, headers=auth).status_code == 422
+    for junk in ("1", True, 1.5, [1], {"id": 1}):
+        assert requests.patch(url, json={"printer_id": junk}, headers=auth).status_code == 422, junk
+    assert requests.patch(url, json={"printer_id": ids["Microsoft Print to PDF"]}, headers=auth).status_code == 422   # switched off
+    assert requests.patch(url, json={"printer_id": 99999999}, headers=auth).status_code == 404
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/files/{other_file}/printer", json={"printer_id": ids["HP LaserJet"]}, headers=auth).status_code == 404
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/99999999/files/{file_id}/printer", json={"printer_id": None}, headers=auth).status_code == 404
+    assert requests.patch(url, json={"printer_id": ids["HP LaserJet"]}).status_code in (401, 403)
+
+    # a colour file sent to a black & white printer still goes through, with a plain warning
+    db = _Session()
+    try:
+        db.query(JobFile).filter(JobFile.id == file_id).update({"color_mode": "color", "paper_size": "A3"})
+        db.commit()
+    finally:
+        db.close()
+    r = requests.patch(url, json={"printer_id": ids["HP LaserJet"]}, headers=auth)
+    assert r.status_code == 200 and "black & white" in r.json()["warning"]
+
+    # not while the order is printing
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update({"status": "printing"})
+        db.commit()
+    finally:
+        db.close()
+    r = requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth)
+    assert r.status_code == 409
+    assert requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]["printer_id"] == ids["HP LaserJet"]
+
+
+def test_mp_dash_queue_carries_printer_summary_and_etag_follows_printers():
+    shop, auth = _mp_shop_with_printers("dqueue")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth)
+    body = q.json()
+    assert body["printers_enabled"] == 2 and body["printers_summary"] == "Canon Colour: Out of Paper"
+    assert {p["os_name"] for p in body["printers"]} == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    etag = q.headers["ETag"]
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 304
+    # a fault clears on the next heartbeat -> the dashboard's next poll is not a 304
+    assert _hb(shop, [MP_THREE[0], {**MP_THREE[1], "ok": True, "faults": []}, MP_THREE[2]]).status_code == 200
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag})
+    assert q2.status_code == 200 and q2.json()["printers_summary"] == "All 2 printers ready"
+    # owner switches one off -> summary talks about one printer
+    assert requests.patch(f"{BASE}/api/dashboard/printers/{ids['Canon Colour']}", json={"is_enabled": False}, headers=auth).status_code == 200
+    q3 = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
+    assert q3["printers_enabled"] == 1 and q3["printers_summary"] == "Printer ready"
+
+
+def test_mp_summary_text_variants():
+    from datetime import datetime, timedelta
+    from app import printers as pl
+    from app.models import ShopPrinter
+    now = datetime.utcnow()
+
+    def mk(name, enabled=True, faults=None, online=True, age=0):
+        return ShopPrinter(os_name=name, is_enabled=enabled, faults=json.dumps(faults) if faults else None,
+                           online=online, last_seen_at=now - timedelta(minutes=age))
+    assert pl.summary_text([], now) == ""
+    assert pl.summary_text([mk("A", enabled=False)], now) == ""
+    assert pl.summary_text([mk("A")], now) == "Printer ready"
+    assert pl.summary_text([mk("A"), mk("B"), mk("C", enabled=False, faults=["x"])], now) == "All 2 printers ready"
+    assert pl.summary_text([mk("A", faults=["Out of Paper", "Jam"])], now) == "A: Out of Paper"
+    assert pl.summary_text([mk("A", online=False)], now) == "A not connected"
+    assert pl.summary_text([mk("A", age=30), mk("B", faults=["Toner low"])], now) == "A not connected; B: Toner low"
+    p = mk("Q")
+    p.display_name = "Counter"
+    assert pl.summary_text([p], now) == "Printer ready" and pl.summary_text([mk("Z", age=11)], now).startswith("Z not")

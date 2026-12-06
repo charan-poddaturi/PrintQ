@@ -13,8 +13,9 @@ from app.config import settings
 from app.database import get_db
 from app.models import (
     Shop, Job, JobFile, User, AgentHeartbeat, AuditLog,
-    PricingRule, PaperOption, BindingOption,
+    PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
+from app import printers as printer_logic
 from app.auth import verify_password, create_access_token, get_current_user
 from app.idempotency import (
     extract_idempotency_key,
@@ -162,7 +163,16 @@ async def get_queue(
         f"{j.id}:{j.status}:{j.priority or 0}:{j.payment_status}:{j.payment_method}:{j.updated_at.isoformat() if j.updated_at else ''}"
         for j in jobs
     )
-    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{job_sig}"
+    now_utc = datetime.utcnow()
+    printer_rows = printer_logic.shop_printers(db, shop.id)
+    printers_out = [printer_logic.printer_dict(p, now_utc) for p in printer_rows]
+    printers_enabled = sum(1 for p in printers_out if p["is_enabled"])
+    printers_summary = printer_logic.summary_text(printer_rows, now_utc)
+    printer_sig = ";".join(
+        f"{p['id']}:{p['name']}:{int(p['is_enabled'])}:{int(p['is_default'])}:{p['status']}:{'/'.join(p['faults'])}"
+        for p in printers_out
+    )
+    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{job_sig}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
@@ -175,6 +185,9 @@ async def get_queue(
         "auto_print": auto_print,
         "enable_offline_queue": bool(settings.ENABLE_OFFLINE_QUEUE),
         "printer_names": printer_names,
+        "printers": printers_out,
+        "printers_enabled": printers_enabled,
+        "printers_summary": printers_summary,
         "shop_name": shop.name,
         "shop_slug": shop.slug,
         "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
@@ -1097,6 +1110,7 @@ async def dashboard_job_detail(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     files = db.query(JobFile).filter(JobFile.job_id == job.id).all()
+    printers_by_id = {p.id: p for p in printer_logic.shop_printers(db, shop.id)}
     file_items = []
     for jf in files:
         binding_name = None
@@ -1125,6 +1139,9 @@ async def dashboard_job_detail(
             "price": jf.price,
             "has_pdf": bool(jf.pdf_path),
             "upload_status": jf.upload_status,
+            "printer_id": jf.printer_id,
+            "printer_name": printer_logic.display_name(printers_by_id[jf.printer_id]) if jf.printer_id in printers_by_id else None,
+            "printed_on": jf.printed_on,
         })
     return {
         "id": job.id,
@@ -1143,4 +1160,102 @@ async def dashboard_job_detail(
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files": file_items,
+    }
+
+
+# ===========================================================================
+# PRINTERS  —  the owner sees every printer on the shop PC and can rename / switch off / retarget
+# ===========================================================================
+
+def _printers_payload(db: Session, shop_id: int) -> dict:
+    rows = printer_logic.shop_printers(db, shop_id)
+    now = datetime.utcnow()
+    return {
+        "printers": [printer_logic.printer_dict(p, now) for p in rows],
+        "printers_enabled": sum(1 for p in rows if p.is_enabled),
+        "printers_summary": printer_logic.summary_text(rows, now),
+    }
+
+
+@router.get("/printers")
+async def list_printers(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    return JSONResponse(content=_printers_payload(db, shop.id), headers={"Cache-Control": "private, no-store"})
+
+
+@router.patch("/printers/{printer_id}")
+def update_printer(
+    printer_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = _require_shop(current_user, db)
+    p = db.query(ShopPrinter).filter(ShopPrinter.id == printer_id, ShopPrinter.shop_id == shop.id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    try:
+        changes = printer_logic.apply_owner_edit(db, shop.id, p, body)
+    except printer_logic.PrinterEditError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
+    if changes:
+        db.add(AuditLog(
+            shop_id=shop.id, user_id=current_user.id, job_id=None,
+            action="printer_update", detail=json.dumps({"printer": p.os_name, **changes}),
+        ))
+    db.commit()
+    return _printers_payload(db, shop.id)
+
+
+@router.patch("/jobs/{job_id}/files/{file_id}/printer")
+def set_file_printer(
+    job_id: int,
+    file_id: int,
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Send one file of an order to a specific printer (or back to automatic with printer_id = null)."""
+    shop = _require_shop(current_user, db)
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    if not jf:
+        raise HTTPException(status_code=404, detail="File not found")
+    if "printer_id" not in body:
+        raise HTTPException(status_code=422, detail="Choose a printer.")
+    raw = body["printer_id"]
+    printer = None
+    if raw is not None:
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise HTTPException(status_code=422, detail="Choose a printer.")
+        printer = db.query(ShopPrinter).filter(ShopPrinter.id == raw, ShopPrinter.shop_id == shop.id).first()
+        if not printer:
+            raise HTTPException(status_code=404, detail="Printer not found")
+        if not printer.is_enabled:
+            raise HTTPException(status_code=422, detail="That printer is switched off.")
+    if job.status == "printing":
+        raise HTTPException(status_code=409, detail="This order is printing right now. Try again when it finishes.")
+
+    new_id = printer.id if printer else None
+    if jf.printer_id != new_id:
+        old_id = jf.printer_id
+        jf.printer_id = new_id
+        job.updated_at = datetime.utcnow()      # changes the queue ETag so every open dashboard refreshes
+        db.add(AuditLog(
+            shop_id=shop.id, user_id=current_user.id, job_id=job.id,
+            action="file_printer_change",
+            detail=json.dumps({"file_id": jf.id, "from": old_id, "to": new_id}),
+        ))
+        db.commit()
+    return {
+        "file_id": jf.id,
+        "printer_id": new_id,
+        "printer_name": printer_logic.display_name(printer) if printer else None,
+        "warning": printer_logic.override_warning(jf.color_mode, jf.paper_size, printer) if printer else None,
     }

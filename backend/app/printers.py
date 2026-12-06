@@ -234,3 +234,143 @@ def printers_config(db: Session, shop_id: int) -> list[dict]:
         }
         for p in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Dashboard: what the owner sees and edits
+# ---------------------------------------------------------------------------
+
+class PrinterEditError(ValueError):
+    """Owner sent something that cannot be applied. The message is shown to the owner as is."""
+
+
+def printer_dict(p: ShopPrinter, now: Optional[datetime] = None) -> dict:
+    now = now or datetime.utcnow()
+    return {
+        "id": p.id,
+        "os_name": p.os_name,
+        "display_name": p.display_name,
+        "name": display_name(p),
+        "is_enabled": bool(p.is_enabled),
+        "is_default": bool(p.is_default),
+        "is_virtual": bool(p.is_virtual),
+        "supports_color": bool(p.supports_color),
+        "supports_bw": bool(p.supports_bw),
+        "supports_duplex": bool(p.supports_duplex),
+        "paper_sizes": paper_size_list(p.paper_sizes),
+        "status": printer_status(p, now),
+        "faults": load_faults(p),
+        "last_seen_at": p.last_seen_at.isoformat() if p.last_seen_at else None,
+    }
+
+
+def shop_printers(db: Session, shop_id: int) -> list[ShopPrinter]:
+    return db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).order_by(ShopPrinter.id).all()
+
+
+def summary_text(rows: Iterable[ShopPrinter], now: Optional[datetime] = None) -> str:
+    """One short line for the top of the dashboard. '' when the owner has no enabled printer
+    (the dashboard then keeps its old single-printer behaviour)."""
+    now = now or datetime.utcnow()
+    enabled = [p for p in rows if p.is_enabled]
+    if not enabled:
+        return ""
+    bad: list[str] = []
+    for p in enabled:
+        st = printer_status(p, now)
+        if st == "not_connected":
+            bad.append(f"{display_name(p)} not connected")
+        elif st == "problem":
+            bad.append(f"{display_name(p)}: {load_faults(p)[0]}")
+    if bad:
+        return "; ".join(bad)
+    return "Printer ready" if len(enabled) == 1 else f"All {len(enabled)} printers ready"
+
+
+def _need_bool(body: dict, key: str) -> Optional[bool]:
+    if key not in body:
+        return None
+    v = body[key]
+    if not isinstance(v, bool):
+        raise PrinterEditError("Please try again.")
+    return v
+
+
+def apply_owner_edit(db: Session, shop_id: int, p: ShopPrinter, body: Any) -> dict:
+    """Apply the owner's edit to one printer. Returns {field: new_value} for the audit log.
+    Raises PrinterEditError (nothing is changed) when the edit would leave the shop without a
+    usable printer. The caller commits."""
+    if not isinstance(body, dict):
+        raise PrinterEditError("Please try again.")
+    changes: dict[str, Any] = {}
+
+    if "display_name" in body:
+        raw = body["display_name"]
+        if raw is not None and not isinstance(raw, str):
+            raise PrinterEditError("Printer name must be text.")
+        new = clean_text(raw, MAX_DISPLAY_LEN) or None
+        if new == p.os_name:
+            new = None
+        if new != p.display_name:
+            changes["display_name"] = new
+
+    enabled = _need_bool(body, "is_enabled")
+    color = _need_bool(body, "supports_color")
+    bw = _need_bool(body, "supports_bw")
+    duplex = _need_bool(body, "supports_duplex")
+    make_default = _need_bool(body, "is_default")
+
+    if "paper_sizes" in body:
+        sizes = clean_paper_sizes(body["paper_sizes"])
+        if sizes != p.paper_sizes:
+            changes["paper_sizes"] = sizes
+
+    for key, val in (("supports_color", color), ("supports_bw", bw), ("supports_duplex", duplex)):
+        if val is not None and val != bool(getattr(p, key)):
+            changes[key] = val
+
+    if make_default is False:
+        raise PrinterEditError("Choose another printer as the main printer instead.")
+    if make_default is True and enabled is False:
+        raise PrinterEditError("The main printer must be switched on.")
+    if make_default is True:
+        if not p.is_enabled:
+            changes["is_enabled"] = True
+        if not p.is_default:
+            changes["is_default"] = True
+    if enabled is not None and enabled != bool(p.is_enabled) and make_default is not True:
+        changes["is_enabled"] = enabled
+
+    new_color = changes.get("supports_color", bool(p.supports_color))
+    new_bw = changes.get("supports_bw", bool(p.supports_bw))
+    if not new_color and not new_bw:
+        raise PrinterEditError("A printer must do black & white or colour (or both).")
+
+    if changes.get("is_enabled") is False:
+        others = db.query(ShopPrinter).filter(
+            ShopPrinter.shop_id == shop_id, ShopPrinter.id != p.id, ShopPrinter.is_enabled.is_(True)
+        ).count()
+        if others == 0:
+            raise PrinterEditError("Keep at least one printer switched on.")
+
+    for key, val in changes.items():
+        if key == "is_default":
+            db.query(ShopPrinter).filter(
+                ShopPrinter.shop_id == shop_id, ShopPrinter.id != p.id, ShopPrinter.is_default.is_(True)
+            ).update({"is_default": False}, synchronize_session="fetch")
+        setattr(p, key, val)
+    if changes:
+        db.flush()
+        normalize_defaults(db, shop_id)
+    return changes
+
+
+def override_warning(color_mode: Optional[str], paper_size: Optional[str], p: ShopPrinter) -> Optional[str]:
+    """Soft warning when the owner picks a printer that does not list what the file needs.
+    The owner's choice is still honoured."""
+    if (color_mode or "").lower() in ("color", "colour") and not p.supports_color:
+        return f"{display_name(p)} is set up for black & white only."
+    size = (paper_size or "").strip().lower()
+    if size and size not in (s.lower() for s in paper_size_list(p.paper_sizes)):
+        return f"{display_name(p)} is not set up for {paper_size} paper."
+    return None

@@ -1,0 +1,236 @@
+"""Multi-printer support: everything about a shop's printers that is not an HTTP endpoint.
+
+The shop PC agent reports the printers it can see in every heartbeat. We store them in
+``shop_printers``. The owner then edits name / on-off / capabilities in the dashboard; heartbeats
+only ever refresh ``online`` / ``faults`` / ``last_seen_at`` so those edits are never overwritten.
+
+Everything coming from the agent is treated as untrusted text: control characters are removed,
+lengths are capped and malformed entries are skipped instead of failing the whole heartbeat.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timedelta
+from typing import Any, Iterable, Optional
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models import ShopPrinter
+
+logger = logging.getLogger("printq.printers")
+
+MAX_PRINTERS = 20            # printers accepted per heartbeat
+MAX_NAME_LEN = 200           # os_name
+MAX_DISPLAY_LEN = 60         # friendly name chosen by the owner
+MAX_FAULTS = 5
+MAX_FAULT_LEN = 100
+MAX_PAPER_SIZES = 8
+NOT_CONNECTED_AFTER = timedelta(minutes=10)
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f  ]")
+_PAPER_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,11}$")
+_KNOWN_PAPER = {"a3": "A3", "a4": "A4", "a5": "A5", "legal": "Legal", "letter": "Letter"}
+
+# Printers that only create files (testing / office tools). Inserted disabled so a real order
+# never "prints" into a PDF by accident. The owner can still switch one on for testing.
+_VIRTUAL_HINTS = (
+    "microsoft print to pdf", "print to pdf", "onenote", "xps document writer", "fax",
+    "adobe pdf", "cutepdf", "dopdf", "pdf24", "pdfcreator", "bullzip", "send to ",
+)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers (pure)
+# ---------------------------------------------------------------------------
+
+def clean_text(value: Any, max_len: int) -> str:
+    """Strip control characters, collapse whitespace, cap length. Non-strings become ''."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(_CONTROL_CHARS.sub(" ", value).split())[:max_len]
+
+
+def looks_virtual(name: str) -> bool:
+    low = (name or "").lower()
+    return any(h in low for h in _VIRTUAL_HINTS)
+
+
+def clean_paper_sizes(value: Any) -> str:
+    """Return a canonical comma list such as "A4,A3". Accepts a list or a comma-separated string.
+    Unknown/odd tokens are dropped; an empty result falls back to "A4"."""
+    if isinstance(value, str):
+        parts: Iterable[Any] = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        parts = value
+    else:
+        parts = []
+    out: list[str] = []
+    for raw in parts:
+        if not isinstance(raw, str):
+            continue
+        token = " ".join(raw.split())
+        if not _PAPER_TOKEN.match(token):
+            continue
+        token = _KNOWN_PAPER.get(token.lower(), token)
+        if token.lower() not in (t.lower() for t in out):
+            out.append(token)
+        if len(out) >= MAX_PAPER_SIZES:
+            break
+    return ",".join(out) if out else "A4"
+
+
+def paper_size_list(csv: Optional[str]) -> list[str]:
+    return [p for p in (csv or "").split(",") if p] or ["A4"]
+
+
+def clean_faults(faults: Any, ok: Any = True) -> list[str]:
+    out: list[str] = []
+    if isinstance(faults, (list, tuple)):
+        for f in faults:
+            t = clean_text(f, MAX_FAULT_LEN)
+            if t and t not in out:
+                out.append(t)
+            if len(out) >= MAX_FAULTS:
+                break
+    if not out and ok is False:
+        out.append("Printer problem")
+    return out
+
+
+def load_faults(p: ShopPrinter) -> list[str]:
+    try:
+        v = json.loads(p.faults) if p.faults else []
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def printer_status(p: ShopPrinter, now: Optional[datetime] = None) -> str:
+    """'not_connected' | 'problem' | 'ready' (what the owner sees as the coloured dot)."""
+    now = now or datetime.utcnow()
+    if not p.online or not p.last_seen_at or now - p.last_seen_at > NOT_CONNECTED_AFTER:
+        return "not_connected"
+    return "problem" if load_faults(p) else "ready"
+
+
+def display_name(p: ShopPrinter) -> str:
+    return p.display_name or p.os_name
+
+
+# ---------------------------------------------------------------------------
+# Defaults: a shop with enabled printers always has exactly one "main" printer
+# ---------------------------------------------------------------------------
+
+def normalize_defaults(db: Session, shop_id: int) -> None:
+    rows = db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).order_by(ShopPrinter.id).all()
+    good = [p for p in rows if p.is_default and p.is_enabled]
+    keep = good[0] if good else None
+    for p in rows:
+        if p.is_default and p is not keep:
+            p.is_default = False
+    if keep is None:
+        candidates = [p for p in rows if p.is_enabled and not p.is_virtual] or [p for p in rows if p.is_enabled]
+        if candidates:
+            candidates[0].is_default = True
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat -> database
+# ---------------------------------------------------------------------------
+
+def _upsert_once(db: Session, shop_id: int, reports: list[Any], now: datetime) -> None:
+    existing = {
+        p.os_name: p for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).all()
+    }
+    seen: set[str] = set()
+    for raw in reports[:MAX_PRINTERS]:
+        if not isinstance(raw, dict):
+            continue
+        name = clean_text(raw.get("name"), MAX_NAME_LEN)
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        faults = clean_faults(raw.get("faults"), raw.get("ok", True))
+        p = existing.get(name)
+        if p is None:
+            virtual = raw.get("virtual") is True or looks_virtual(name)
+            p = ShopPrinter(
+                shop_id=shop_id,
+                os_name=name,
+                is_enabled=not virtual,
+                supports_color=raw.get("color") is True,
+                supports_bw=True,
+                paper_sizes="A4,A3" if raw.get("a3") is True else "A4",
+                supports_duplex=raw.get("duplex") is True,
+                is_default=False,
+                is_virtual=virtual,
+                online=True,
+                faults=json.dumps(faults) if faults else None,
+                last_seen_at=now,
+                created_at=now,
+            )
+            db.add(p)
+            existing[name] = p
+        else:
+            # Owner edits (name, on/off, capabilities, main printer) are never touched here.
+            p.online = True
+            p.faults = json.dumps(faults) if faults else None
+            p.last_seen_at = now
+    for name, p in existing.items():
+        if name not in seen and p.online:
+            p.online = False          # no longer installed on the shop PC
+    db.flush()
+    normalize_defaults(db, shop_id)
+
+
+def upsert_from_heartbeat(db: Session, shop_id: int, reports: Optional[list[Any]], now: Optional[datetime] = None) -> None:
+    """Apply the agent's printer list. ``None`` (old agent) changes nothing.
+
+    Never raises: a printer problem must not break the heartbeat that proves the agent is alive.
+    Two heartbeats racing to create the same printer are handled by retrying (the second attempt
+    simply finds the row the first one created)."""
+    if not isinstance(reports, list):
+        return
+    now = now or datetime.utcnow()
+    for attempt in range(3):
+        try:
+            _upsert_once(db, shop_id, reports, now)
+            db.commit()
+            return
+        except IntegrityError:
+            db.rollback()
+        except Exception:  # noqa: BLE001 - heartbeat must survive anything printer related
+            db.rollback()
+            logger.exception("printer upsert failed for shop %s", shop_id)
+            return
+    logger.warning("printer upsert gave up after retries for shop %s", shop_id)
+
+
+# ---------------------------------------------------------------------------
+# What the agent / dashboard get back
+# ---------------------------------------------------------------------------
+
+def printers_config(db: Session, shop_id: int) -> list[dict]:
+    """Enabled printers with capabilities - the agent routes every file with this list."""
+    rows = (
+        db.query(ShopPrinter)
+        .filter(ShopPrinter.shop_id == shop_id, ShopPrinter.is_enabled.is_(True))
+        .order_by(ShopPrinter.id)
+        .all()
+    )
+    return [
+        {
+            "id": p.id,
+            "os_name": p.os_name,
+            "display_name": display_name(p),
+            "color": bool(p.supports_color),
+            "bw": bool(p.supports_bw),
+            "paper_sizes": paper_size_list(p.paper_sizes),
+            "duplex": bool(p.supports_duplex),
+            "default": bool(p.is_default),
+        }
+        for p in rows
+    ]

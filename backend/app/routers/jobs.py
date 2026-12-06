@@ -9,7 +9,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption
+from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption, ShopPrinter
+from app import printers as printer_logic
 from app.schemas import HeartbeatIn
 from app.config import settings
 from app.auth import verify_and_consume_pairing_code
@@ -112,6 +113,11 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
         p.id: p.name
         for p in db.query(PaperOption).filter(PaperOption.shop_id == shop_id).all()
     }
+    override_ids = {jf.printer_id for jf in all_files if jf.printer_id}
+    override_map = {
+        p.id: p
+        for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id, ShopPrinter.id.in_(override_ids)).all()
+    } if override_ids else {}
 
     result = []
     for job in jobs:
@@ -146,6 +152,12 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
                 "thumbnail_path": jf.thumbnail_path,
                 "price": jf.price,
                 "notes": jf.notes,
+                # Owner chose a specific printer for this file (None = automatic routing)
+                "printer_override": (
+                    {"id": override_map[jf.printer_id].id, "os_name": override_map[jf.printer_id].os_name}
+                    if jf.printer_id in override_map else None
+                ),
+                "printed_on": jf.printed_on,
                 "options": {
                     "color_mode": jf.color_mode,
                     "sides": jf.sides,
@@ -286,6 +298,20 @@ async def update_job_status(
     error_message = body.get("error_message")
     agent_note    = body.get("agent_note")
 
+    # Newer agents say which printer printed each file: [{file_id, printer}]. Only files that belong
+    # to THIS job (and therefore this shop) are updated; anything else is ignored, never an error.
+    printed = body.get("files_printed")
+    if isinstance(printed, list) and printed:
+        job_files = {jf.id: jf for jf in db.query(JobFile).filter(JobFile.job_id == job.id).all()}
+        for entry in printed[:50]:
+            if not isinstance(entry, dict):
+                continue
+            fid = entry.get("file_id")
+            jf = job_files.get(fid) if isinstance(fid, int) and not isinstance(fid, bool) else None
+            name = printer_logic.clean_text(entry.get("printer"), printer_logic.MAX_NAME_LEN)
+            if jf is not None and name:
+                jf.printed_on = name
+
     audit = AuditLog(
         shop_id=shop.id,
         job_id=job.id,
@@ -339,6 +365,9 @@ async def heartbeat(
 
     db.commit()
 
+    # Printer list (new agents). Safe by design: never raises, so the heartbeat itself always succeeds.
+    printer_logic.upsert_from_heartbeat(db, shop.id, body.printers)
+
     pending_count = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.status == "queued")
@@ -347,6 +376,7 @@ async def heartbeat(
     return {
         "ok": True,
         "pending_jobs": pending_count,
+        "printers_config": printer_logic.printers_config(db, shop.id),
         "enable_agent_predownload": bool(settings.ENABLE_AGENT_PREDOWNLOAD),
     }
 

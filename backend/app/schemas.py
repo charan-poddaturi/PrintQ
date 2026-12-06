@@ -1,6 +1,6 @@
 import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from typing import Optional, List, Union
+from typing import Any, Optional, List, Union
 from datetime import datetime
 
 
@@ -189,6 +189,9 @@ class HeartbeatIn(BaseModel):
     paused: bool = False
     paused_reason: Optional[str] = None
     printer_health: Optional[dict] = None
+    # Detailed printer list from newer agents: [{name, ok, faults, color, a3, duplex, virtual}].
+    # Deliberately loose: bad entries are skipped in app/printers.py instead of failing the heartbeat.
+    printers: Optional[Any] = None
 
 
 class LoginRequest(BaseModel):

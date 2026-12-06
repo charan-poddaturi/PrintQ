@@ -4,6 +4,7 @@ Uses a live uvicorn server started in a background thread.
 Run: pytest tests/test_api.py -v
 """
 import asyncio
+import json
 import os
 import secrets
 import shutil
@@ -2929,3 +2930,203 @@ def test_page_range_friendly_inputs():
     for bad in ("10-1", "0", "abc", "1-"):
         r = requests.post(f"{BASE}/s/test-shop/price-preview", json={"files": [{**f, "page_range": bad}]})
         assert r.status_code == 422, (bad, r.status_code)
+
+
+# ===========================================================================
+# Multi-printer (backend): heartbeat upsert, routing config, queue override, printed_on
+# ===========================================================================
+
+def _new_shop(tag: str) -> dict:
+    """An isolated shop (own API key, owner login, A4 B&W price) so printer tests never disturb other tests."""
+    import secrets
+    from app.models import Shop, User, PricingRule
+    from app.auth import hash_password
+
+    slug = f"mp-{tag}-{secrets.token_hex(3)}"
+    key = secrets.token_hex(32)
+    email = f"{slug}@printq.local"
+    db = _Session()
+    try:
+        shop = Shop(name=f"MP {tag}", slug=slug, owner_email=email, api_key=key, is_active=True, commission_pct=5.0)
+        db.add(shop)
+        db.flush()
+        db.add(User(email=email, hashed_password=hash_password("pw12345678"), role="shop_owner", shop_id=shop.id, is_active=True))
+        db.add(PricingRule(shop_id=shop.id, color_mode="bw", sides="single", paper_size="A4", price_per_page=1.5, is_active=True))
+        db.commit()
+        sid = shop.id
+    finally:
+        db.close()
+    return {"slug": slug, "key": key, "id": sid, "email": email, "password": "pw12345678"}
+
+
+def _hb(shop: dict, printers=..., **extra):
+    body = {"version": "test", "printer_names": [], **extra}
+    if printers is not ...:
+        body["printers"] = printers
+    return requests.post(f"{BASE}/api/jobs/heartbeat", json=body, headers={"X-API-Key": shop["key"]})
+
+
+def _printer_rows(shop_id: int) -> dict:
+    from app.models import ShopPrinter
+    db = _Session()
+    try:
+        return {p.os_name: p for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).order_by(ShopPrinter.id).all()}
+    finally:
+        db.close()
+
+
+MP_THREE = [
+    {"name": "HP LaserJet", "ok": True, "faults": [], "color": False, "a3": False, "duplex": True},
+    {"name": "Canon Colour", "ok": False, "faults": ["Out of Paper"], "color": True, "a3": True, "duplex": False},
+    {"name": "Microsoft Print to PDF", "ok": True, "faults": [], "virtual": True},
+]
+
+
+def test_mp_heartbeat_creates_printers_and_returns_routing_config():
+    shop = _new_shop("create")
+    r = _hb(shop, MP_THREE)
+    assert r.status_code == 200, r.text
+    cfg = r.json()["printers_config"]
+    # the virtual PDF printer is stored but switched off, so it is not offered for real orders
+    assert [c["os_name"] for c in cfg] == ["HP LaserJet", "Canon Colour"]
+    hp, canon = cfg
+    assert hp["default"] is True and canon["default"] is False          # first real printer is the main one
+    assert hp["color"] is False and hp["bw"] is True and hp["paper_sizes"] == ["A4"] and hp["duplex"] is True
+    assert canon["color"] is True and canon["paper_sizes"] == ["A4", "A3"]
+    rows = _printer_rows(shop["id"])
+    assert set(rows) == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    assert rows["Microsoft Print to PDF"].is_enabled is False and rows["Microsoft Print to PDF"].is_virtual is True
+    assert json.loads(rows["Canon Colour"].faults) == ["Out of Paper"]
+    assert rows["HP LaserJet"].faults is None and rows["HP LaserJet"].online is True
+    assert sum(1 for p in rows.values() if p.is_default) == 1
+
+
+def test_mp_owner_edits_are_never_overwritten_by_heartbeats():
+    from app.models import ShopPrinter
+    shop = _new_shop("edits")
+    assert _hb(shop, MP_THREE).status_code == 200
+    db = _Session()
+    try:  # owner customises everything in the dashboard
+        hp = db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="HP LaserJet").one()
+        canon = db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="Canon Colour").one()
+        hp.display_name, hp.supports_color, hp.paper_sizes, hp.is_default = "Front desk", True, "A4,A5", False
+        canon.is_enabled, canon.is_default, canon.supports_duplex = False, True, True
+        db.commit()
+    finally:
+        db.close()
+    # the agent now reports different capabilities and a new fault
+    changed = [
+        {"name": "HP LaserJet", "ok": False, "faults": ["Paper Jam"], "color": False, "a3": True, "duplex": False},
+        {"name": "Canon Colour", "ok": True, "faults": [], "color": False, "a3": False, "duplex": False},
+    ]
+    assert _hb(shop, changed).status_code == 200
+    rows = _printer_rows(shop["id"])
+    hp, canon = rows["HP LaserJet"], rows["Canon Colour"]
+    assert (hp.display_name, hp.supports_color, hp.paper_sizes) == ("Front desk", True, "A4,A5")
+    assert canon.is_enabled is False and canon.supports_duplex is True
+    assert json.loads(hp.faults) == ["Paper Jam"] and canon.faults is None   # only live status is refreshed
+    # canon was the default but is switched off -> a still-enabled printer takes over (exactly one main printer)
+    assert [p.os_name for p in rows.values() if p.is_default] == ["HP LaserJet"]
+
+
+def test_mp_unplugged_printer_goes_offline_and_old_agents_change_nothing():
+    shop = _new_shop("offline")
+    assert _hb(shop, MP_THREE).status_code == 200
+    # an old agent sends no `printers` key at all: nothing may change
+    assert _hb(shop).status_code == 200
+    assert all(p.online for p in _printer_rows(shop["id"]).values())
+    # a new agent that no longer sees Canon marks it offline (row and settings are kept)
+    assert _hb(shop, [MP_THREE[0], MP_THREE[2]]).status_code == 200
+    rows = _printer_rows(shop["id"])
+    assert rows["Canon Colour"].online is False and rows["HP LaserJet"].online is True
+    # plugged back in
+    assert _hb(shop, MP_THREE).status_code == 200
+    assert _printer_rows(shop["id"])["Canon Colour"].online is True
+
+
+def test_mp_heartbeat_input_is_sanitised_and_can_never_fail():
+    shop = _new_shop("junk")
+    many = [{"name": f"Printer {i}"} for i in range(25)]
+    assert _hb(shop, many).status_code == 200
+    assert len(_printer_rows(shop["id"])) == 20                          # capped
+
+    shop = _new_shop("junk2")
+    nasty = [
+        None, 5, "text", [], {"nope": 1}, {"name": ""}, {"name": "   "}, {"name": 123},
+        {"name": "HP\x00\n\tLaser Jet"},                              # control characters
+        {"name": "HP Laser Jet"},                                          # same name after cleaning -> one row
+        {"name": "X" * 500},                                               # too long
+        {"name": "Faulty", "ok": False, "faults": "not a list"},
+        {"name": "Many faults", "faults": [("F" * 300)] * 3 + [f"fault {i}" for i in range(10)]},
+        {"name": "Odd flags", "color": "yes", "a3": 1, "duplex": "true", "virtual": "no"},
+    ]
+    r = _hb(shop, nasty)
+    assert r.status_code == 200, r.text
+    rows = _printer_rows(shop["id"])
+    assert "HP Laser Jet" in rows and len([n for n in rows if "Laser" in n]) == 1
+    assert any(len(n) == 200 for n in rows)
+    assert json.loads(rows["Faulty"].faults) == ["Printer problem"]       # ok=False without a usable reason
+    faults = json.loads(rows["Many faults"].faults)
+    assert len(faults) == 5 and all(len(f) <= 100 for f in faults)
+    odd = rows["Odd flags"]
+    assert (odd.supports_color, odd.supports_duplex, odd.is_virtual, odd.paper_sizes) == (False, False, False, "A4")
+    # a `printers` value of the wrong type is ignored, not an error
+    for weird in ("not-a-list", {"a": 1}, 7, True):
+        assert _hb(shop, weird).status_code == 200
+    assert len(_printer_rows(shop["id"])) == len(rows)
+
+
+def test_mp_concurrent_first_heartbeats_create_each_printer_once():
+    from concurrent.futures import ThreadPoolExecutor
+    shop = _new_shop("race")
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(lambda _: _hb(shop, MP_THREE), range(16)))
+    assert [r.status_code for r in results] == [200] * 16
+    rows = _printer_rows(shop["id"])
+    assert sorted(rows) == sorted(p["name"] for p in MP_THREE)            # no duplicates, no missing
+    assert sum(1 for p in rows.values() if p.is_default) == 1
+
+
+def test_mp_queue_shows_override_and_status_records_printed_on():
+    from app.models import ShopPrinter, JobFile
+    shop = _new_shop("queue")
+    other = _new_shop("queue-other")
+    assert _hb(shop, MP_THREE).status_code == 200
+
+    def make_job(s, pages=1):
+        f = _up_pdf(pages, slug=s["slug"])
+        r = requests.post(f"{BASE}/s/{s['slug']}/jobs", json={"customer_name": "Printed On", "customer_phone": "9876500001", "files": [f]})
+        assert r.status_code == 200, r.text
+        return r.json()["job_id"]
+
+    job_id, other_job = make_job(shop), make_job(other)
+    h, oh = {"X-API-Key": shop["key"]}, {"X-API-Key": other["key"]}
+    job = requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()
+    file_id = job["files"][0]["id"]
+    assert job["files"][0]["printer_override"] is None and job["files"][0]["printed_on"] is None
+    other_file = requests.get(f"{BASE}/api/jobs/{other_job}", headers=oh).json()["files"][0]["id"]
+
+    canon_id = _printer_rows(shop["id"])["Canon Colour"].id
+    db = _Session()
+    try:
+        db.query(JobFile).filter(JobFile.id == file_id).update({"printer_id": canon_id})
+        db.commit()
+    finally:
+        db.close()
+    shown = requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()["files"][0]["printer_override"]
+    assert shown == {"id": canon_id, "os_name": "Canon Colour"}
+
+    junk = [
+        {"file_id": file_id, "printer": "Canon\x00 Colour"},       # valid (control char cleaned)
+        {"file_id": other_file, "printer": "HACK"},                  # another shop's file: ignored
+        {"file_id": 999999, "printer": "Nobody"},                    # unknown file: ignored
+        {"file_id": "abc", "printer": "x"}, {"file_id": True, "printer": "x"}, {"printer": "x"},
+        "junk", None, 42,
+    ]
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": "ready", "files_printed": junk}, headers=h)
+    assert r.status_code == 200, r.text
+    assert requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()["files"][0]["printed_on"] == "Canon Colour"
+    assert requests.get(f"{BASE}/api/jobs/{other_job}", headers=oh).json()["files"][0]["printed_on"] is None
+    # a status update with a non-list files_printed is harmless
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": "ready", "files_printed": "oops"}, headers=h)
+    assert r.status_code == 200

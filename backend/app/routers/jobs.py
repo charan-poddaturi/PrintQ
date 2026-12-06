@@ -6,6 +6,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -339,44 +340,52 @@ async def heartbeat(
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
 ):
-    hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+    shop_id = shop.id
     printer_names_str = json.dumps(body.printer_names) if body.printer_names else "[]"
     health_str = json.dumps(body.printer_health) if body.printer_health is not None else None
 
-    if hb:
-        hb.last_seen = datetime.utcnow()
-        hb.version = body.version
-        hb.printer_names = printer_names_str
-        hb.paused = bool(body.paused)
-        hb.paused_reason = body.paused_reason if body.paused else None
-        if health_str is not None:
-            hb.printer_health = health_str
-    else:
-        hb = AgentHeartbeat(
-            shop_id=shop.id,
-            last_seen=datetime.utcnow(),
-            version=body.version,
-            printer_names=printer_names_str,
-            paused=bool(body.paused),
-            paused_reason=body.paused_reason if body.paused else None,
-            printer_health=health_str,
-        )
-        db.add(hb)
-
-    db.commit()
+    # Two heartbeats of a brand-new shop can arrive together (agent started twice). The second insert
+    # hits the unique(shop_id) constraint: roll back and update the row the first one created.
+    for attempt in range(3):
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop_id).first()
+        if hb:
+            hb.last_seen = datetime.utcnow()
+            hb.version = body.version
+            hb.printer_names = printer_names_str
+            hb.paused = bool(body.paused)
+            hb.paused_reason = body.paused_reason if body.paused else None
+            if health_str is not None:
+                hb.printer_health = health_str
+        else:
+            db.add(AgentHeartbeat(
+                shop_id=shop_id,
+                last_seen=datetime.utcnow(),
+                version=body.version,
+                printer_names=printer_names_str,
+                paused=bool(body.paused),
+                paused_reason=body.paused_reason if body.paused else None,
+                printer_health=health_str,
+            ))
+        try:
+            db.commit()
+            break
+        except IntegrityError:
+            db.rollback()
+            if attempt == 2:
+                raise
 
     # Printer list (new agents). Safe by design: never raises, so the heartbeat itself always succeeds.
-    printer_logic.upsert_from_heartbeat(db, shop.id, body.printers)
+    printer_logic.upsert_from_heartbeat(db, shop_id, body.printers)
 
     pending_count = (
         db.query(Job)
-        .filter(Job.shop_id == shop.id, Job.status == "queued")
+        .filter(Job.shop_id == shop_id, Job.status == "queued")
         .count()
     )
     return {
         "ok": True,
         "pending_jobs": pending_count,
-        "printers_config": printer_logic.printers_config(db, shop.id),
+        "printers_config": printer_logic.printers_config(db, shop_id),
         "enable_agent_predownload": bool(settings.ENABLE_AGENT_PREDOWNLOAD),
     }
 

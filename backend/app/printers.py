@@ -141,10 +141,24 @@ def normalize_defaults(db: Session, shop_id: int) -> None:
 # Heartbeat -> database
 # ---------------------------------------------------------------------------
 
+def lock_shop_printers(db: Session, shop_id: int) -> list[ShopPrinter]:
+    """Load (and on Postgres row-lock) all printers of a shop in a fixed order.
+
+    Heartbeats and owner edits both start with this, so two of them can never wait on each other in
+    opposite order (that is a deadlock). The second one simply waits a few milliseconds and then sees
+    the first one's result. SQLite ignores FOR UPDATE; it already serialises writers."""
+    return (
+        db.query(ShopPrinter)
+        .filter(ShopPrinter.shop_id == shop_id)
+        .order_by(ShopPrinter.id)
+        .populate_existing()
+        .with_for_update()
+        .all()
+    )
+
+
 def _upsert_once(db: Session, shop_id: int, reports: list[Any], now: datetime) -> None:
-    existing = {
-        p.os_name: p for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).all()
-    }
+    existing = {p.os_name: p for p in lock_shop_printers(db, shop_id)}
     seen: set[str] = set()
     for raw in reports[:MAX_PRINTERS]:
         if not isinstance(raw, dict):
@@ -302,6 +316,9 @@ def apply_owner_edit(db: Session, shop_id: int, p: ShopPrinter, body: Any) -> di
     usable printer. The caller commits."""
     if not isinstance(body, dict):
         raise PrinterEditError("Please try again.")
+    rows = lock_shop_printers(db, shop_id)      # same lock order as heartbeats -> no deadlocks
+    if p not in rows:
+        raise PrinterEditError("Printer not found.")
     changes: dict[str, Any] = {}
 
     if "display_name" in body:
@@ -347,17 +364,14 @@ def apply_owner_edit(db: Session, shop_id: int, p: ShopPrinter, body: Any) -> di
         raise PrinterEditError("A printer must do black & white or colour (or both).")
 
     if changes.get("is_enabled") is False:
-        others = db.query(ShopPrinter).filter(
-            ShopPrinter.shop_id == shop_id, ShopPrinter.id != p.id, ShopPrinter.is_enabled.is_(True)
-        ).count()
-        if others == 0:
+        if not any(o.is_enabled for o in rows if o is not p):
             raise PrinterEditError("Keep at least one printer switched on.")
 
     for key, val in changes.items():
         if key == "is_default":
-            db.query(ShopPrinter).filter(
-                ShopPrinter.shop_id == shop_id, ShopPrinter.id != p.id, ShopPrinter.is_default.is_(True)
-            ).update({"is_default": False}, synchronize_session="fetch")
+            for o in rows:
+                if o is not p and o.is_default:
+                    o.is_default = False
         setattr(p, key, val)
     if changes:
         db.flush()

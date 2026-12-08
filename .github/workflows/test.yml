@@ -59,4 +59,4 @@ jobs:
         run: pytest tests/ -v --tb=short
 
       - name: Run agent tests
-        run: pytest agent/test_agent.py -v --tb=short
+        run: pytest agent -v --tb=short

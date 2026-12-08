@@ -5,6 +5,10 @@ from fastapi import Request
 from app.config import settings
 
 
+def is_production() -> bool:
+    return (settings.APP_ENV or "").strip().lower() == "production"
+
+
 def get_lan_ip() -> str | None:
     """Detect the machine's active LAN IPv4 address without requiring internet."""
     try:
@@ -52,8 +56,9 @@ def get_effective_base_url(request: Request) -> str:
         return str(request.base_url).rstrip("/")
 
     port = request.url.port or 8000
-    lan_ip = get_lan_ip()
-    if lan_ip:
-        return f"http://{lan_ip}:{port}"
+    if not is_production():          # never reveal the server's private LAN IP on a public server
+        lan_ip = get_lan_ip()
+        if lan_ip:
+            return f"http://{lan_ip}:{port}"
 
     return configured or f"http://localhost:{port}"

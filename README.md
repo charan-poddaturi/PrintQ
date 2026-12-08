@@ -13,7 +13,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
 - **Dedicated Worker + Multi-Worker API (`backend/worker.py`):** In production Docker, `api` runs with `--workers 2` (`CONVERSION_MODE=worker`) while a dedicated `worker` container executes CPU/RAM-heavy LibreOffice conversions atomically via PostgreSQL `FOR UPDATE SKIP LOCKED` — keeping uploads & queue polling fast during college exam rushes.
 - **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**
-  - Routes B&W, Colour, and A3 print jobs to configured printers.
+  - **Multi-printer shops:** the agent finds every printer on the shop PC by itself. The owner ticks which to use and what each can print in `/dashboard` → **Settings → Printers**; orders are routed per file (B&W → a B&W printer, Colour → a colour printer, A3 → an A3 printer, load-balanced when several fit), printers print in parallel, and one printer's fault (out of paper, jam) never stops the others. Owner can override any file with **Print on** in the order details. One-printer shops need no setup. Legacy `[printers]` slots in `config.ini` remain only as a safety net.
   - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
   - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
   - Manual 1-click `💬 WhatsApp` + optional Dashboard `Auto-WhatsApp` (PC agent auto-launch defaults `false` so WhatsApp never steals focus during billing).
@@ -25,7 +25,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Strict 3-Role Portals & Commission Tracking:**
   - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.
   - **Customer Storefront (`/s/{slug}`):** Isolated upload, options, live queue tracker, and token+phone-verified `My Orders`.
-  - **Shop Dashboard (`/dashboard`):** Queue management, live `Printer Online` status, inline Pricing & Min-Order editor, Reports, Commission ledger, Settings (UPI ID + webhook details), and downloadable Shop QR poster.
+  - **Shop Dashboard (`/dashboard`):** Queue management, live `Printer Online` status (names the faulty printer), per-shop **Printers** card, inline Pricing & Min-Order editor, Reports, Commission ledger, Settings (UPI ID + webhook details), and downloadable Shop QR poster.
   - **Platform Admin (`/admin`):** Multi-tenant shop creation, per-shop negotiable commission %, subscription plans, and monthly `Mark Settled` reconciliation.
 
 ---
@@ -62,7 +62,7 @@ pip install -r requirements.txt
    cd agent
    python agent.py --setup
    ```
-   Set the Cloud Server URL, the Shop `X-API-Key` (visible in `/dashboard` → **Settings**), B&W / Colour / A3 printers, separator sheet, auto-WhatsApp, and auto-collect delay.
+   Set the Cloud Server URL, the Shop pairing code (or `X-API-Key` from `/dashboard` → **Settings**), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
 3. Start the agent:
    ```powershell
    python agent.py

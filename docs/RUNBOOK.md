@@ -25,7 +25,11 @@ Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vp
 ## 1. If the Shop Says "Orders Aren't Printing"
 1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:
    - **"Offline, printing continues"** -> Shop Wi-Fi is down. Tell owner to use **Quick Print** (`http://127.0.0.1:8766` button in top bar) for walk-in USB/phone prints; online orders will sync & print automatically when internet returns.
-   - **Red banner "AUTO-PAUSED"** -> Printer is out of paper, jammed, or door open. Owner adds paper / clears jam -> resumes automatically within 10s.
+   - **Amber banner "<printer name>: Out of Paper — orders that need it wait; other orders keep printing"** -> One of several printers has a fault. The other printers keep printing; orders that can only go to the faulty printer show "Waiting: <printer>: <reason>" in the queue. Owner fixes that printer -> they print automatically within ~10s. A B&W order is never held for a colour printer's fault if a B&W printer is healthy.
+   - **Red banner "AUTO-PAUSED"** -> Every usable printer has a fault (out of paper, jammed, door open) or the shop has only one printer and it has a fault. Owner adds paper / clears jam -> resumes automatically within 10s.
+   - **A printer is missing or shows "not connected" in Settings → Printers** -> That printer is off / unplugged / renamed in Windows, or the agent is not running. Turn it on; it reappears within a minute. Printers are never deleted automatically.
+   - **Wrong printer used** -> Settings → Printers: check the ticks (B&W / Colour / A3 / Double-sided) and which one is **Main**. For one order: open it → **Print on**.
+   - **Emergency switch (agent PC):** in `agent/config.ini` set `parallel_printers = false` (one printer works at a time) and restart the agent. Routing and fault isolation stay on.
    - **"Printer PC Offline" (> 10m alert on phone)** -> Owner restarts PrintQ Agent from Desktop shortcut (`PrintQ Agent`) or reboots PC (auto-starts on login).
 
 ## 2. If Customers See "Upload Failed" or Slow Pages

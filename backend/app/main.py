@@ -225,7 +225,10 @@ async def health():
 
 @app.get("/api/network-info")
 async def network_info(request: Request):
-    from app.network import get_lan_ip, get_effective_base_url
+    from app.network import get_lan_ip, get_effective_base_url, is_production
+    if is_production():
+        # Public server: never reveal the private LAN IP.
+        return {"lan_ip": None, "lan_url": None, "effective_url": get_effective_base_url(request)}
     lan_ip = get_lan_ip()
     port = request.url.port or 8000
     return {

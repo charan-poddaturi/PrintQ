@@ -3449,3 +3449,28 @@ def test_mp_waiting_reason_flows_from_agent_to_queue():
     finally:
         db.close()
     assert _queue_job(auth, job_id)["waiting_reason"] is None
+
+
+def test_network_info_hides_lan_ip_in_production(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.main import app as fastapi_app
+    import app.network as network
+
+    monkeypatch.setattr(network, "get_lan_ip", lambda: "192.168.1.77")
+    client = TestClient(fastapi_app)
+
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "BASE_URL", "")
+    dev = client.get("/api/network-info").json()
+    assert dev["lan_ip"] == "192.168.1.77" and dev["lan_url"].startswith("http://192.168.1.77")
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    prod = client.get("/api/network-info")
+    assert prod.status_code == 200
+    body = prod.json()
+    assert body["lan_ip"] is None and body["lan_url"] is None
+    assert "192.168.1.77" not in prod.text, "private LAN IP leaked in production"
+    # behind the proxy the public host is still used
+    fwd = client.get("/api/network-info", headers={"X-Forwarded-Host": "printq.in", "X-Forwarded-Proto": "https"}).json()
+    assert fwd["effective_url"] == "https://printq.in" and fwd["lan_url"] is None

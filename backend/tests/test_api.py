@@ -3386,3 +3386,66 @@ def test_mp_summary_text_variants():
     p = mk("Q")
     p.display_name = "Counter"
     assert pl.summary_text([p], now) == "Printer ready" and pl.summary_text([mk("Z", age=11)], now).startswith("Z not")
+
+
+# ---------------------------------------------------------------------------
+# Multi-printer: "why is this order waiting" (agent -> heartbeat -> dashboard queue)
+# ---------------------------------------------------------------------------
+
+def _queue_job(auth: dict, job_id: int) -> dict:
+    jobs = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()["jobs"]
+    return next(j for j in jobs if j["id"] == job_id)
+
+
+def test_mp_waiting_reason_flows_from_agent_to_queue():
+    from datetime import datetime, timedelta
+    from app.models import AgentHeartbeat, Job
+    shop, auth = _mp_shop_with_printers("wait")
+    other, other_auth = _mp_shop_with_printers("wait-other")
+    job_id, _ = _mp_job(shop)
+    other_job, _ = _mp_job(other)
+    assert _queue_job(auth, job_id)["waiting_reason"] is None
+    etag = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).headers["ETag"]
+
+    reasons = [{"job_id": job_id, "reason": "No printer set up for A3 colour\x00"},
+               {"job_id": other_job, "reason": "belongs to another shop"},     # harmless: only this shop's jobs are looked up
+               {"job_id": True, "reason": "bool id"}, {"job_id": "x", "reason": "str id"}, {"job_id": 5}, "junk", None]
+    assert _hb(shop, MP_THREE, waiting=reasons).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] == "No printer set up for A3 colour"
+    assert _queue_job(other_auth, other_job)["waiting_reason"] is None           # the other shop never sees it
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 200  # ETag changed
+
+    # long reasons are capped, 25 entries are capped to 20
+    many = [{"job_id": 1000 + i, "reason": "R" * 400} for i in range(25)] + [{"job_id": job_id, "reason": "R" * 400}]
+    assert _hb(shop, MP_THREE, waiting=many).status_code == 200
+    db = _Session()
+    try:
+        hb = db.query(AgentHeartbeat).filter_by(shop_id=shop["id"]).one()
+        stored = json.loads(hb.waiting_jobs)
+        assert len(stored) == 20 and all(len(w["reason"]) <= 120 for w in stored)
+    finally:
+        db.close()
+
+    # a heartbeat without the key keeps the last reasons (old agents); an empty list clears them
+    assert _hb(shop, MP_THREE, waiting=[{"job_id": job_id, "reason": "Canon Colour: Out of Paper"}]).status_code == 200
+    assert _hb(shop, MP_THREE).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] == "Canon Colour: Out of Paper"
+    for weird in ("text", {"a": 1}, 5):
+        assert _hb(shop, MP_THREE, waiting=weird).status_code == 200              # wrong type: ignored, not an error
+    assert _queue_job(auth, job_id)["waiting_reason"] == "Canon Colour: Out of Paper"
+    assert _hb(shop, MP_THREE, waiting=[]).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] is None
+
+    # only shown while the order is still queued, and not when the agent has gone quiet
+    assert _hb(shop, MP_THREE, waiting=[{"job_id": job_id, "reason": "still waiting"}]).status_code == 200
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update({"status": "printing"})
+        db.commit()
+        assert _queue_job(auth, job_id)["waiting_reason"] is None
+        db.query(Job).filter(Job.id == job_id).update({"status": "queued"})
+        db.query(AgentHeartbeat).filter_by(shop_id=shop["id"]).update({"last_seen": datetime.utcnow() - timedelta(minutes=3)})
+        db.commit()
+    finally:
+        db.close()
+    assert _queue_job(auth, job_id)["waiting_reason"] is None

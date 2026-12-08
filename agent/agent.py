@@ -796,8 +796,8 @@ def maybe_heartbeat(
         }
         if health_map is not None:
             payload["printer_health"] = health_map
-        if waiting:
-            payload["waiting"] = waiting[:20]
+        if waiting is not None:
+            payload["waiting"] = waiting[:20]        # [] tells the server nothing is waiting any more
         r = api_post_response("/api/jobs/heartbeat", payload)
         if r is not None and r.ok:
             _last_heartbeat = now

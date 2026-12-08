@@ -180,6 +180,7 @@ class AgentHeartbeat(Base):
     paused = Column(Boolean, default=False)
     paused_reason = Column(String, nullable=True)
     printer_health = Column(Text, nullable=True)
+    waiting_jobs = Column(Text, nullable=True)      # JSON [{job_id, reason}]: orders the agent cannot start yet
 
 
 class ShopPrinter(Base):

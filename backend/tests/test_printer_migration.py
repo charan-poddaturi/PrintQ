@@ -115,3 +115,32 @@ def test_unique_printer_name_per_shop_and_defaults(tmp_path):
             conn.execute("INSERT INTO shop_printers (shop_id, os_name) VALUES (99, 'Ghost')")
     finally:
         conn.close()
+
+
+def test_waiting_jobs_column_is_added_and_removed_without_touching_heartbeats(tmp_path):
+    db = tmp_path / "waiting.db"
+    _ok(db, "upgrade", "a5b6c7d8e9f0")
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO shops (id, name, slug, api_key, owner_email, commission_pct, is_active, open, created_at) "
+            "VALUES (1, 'Campus Print', 'campus-print', 'key123', 'owner@campus.in', 5.0, 1, 1, '2026-03-01 09:00:00')")
+        conn.execute("INSERT INTO agent_heartbeats (shop_id, last_seen, version, paused) VALUES (1, '2026-12-01 10:00:00', '1.2.0', 0)")
+        conn.commit()
+        assert "waiting_jobs" not in _cols(conn, "agent_heartbeats")
+    finally:
+        conn.close()
+    _ok(db, "upgrade", "head")
+    conn = sqlite3.connect(db)
+    try:
+        assert conn.execute("SELECT shop_id, version, waiting_jobs FROM agent_heartbeats").fetchall() == [(1, "1.2.0", None)]
+    finally:
+        conn.close()
+    assert _alembic(db, "check").returncode == 0
+    _ok(db, "downgrade", "a5b6c7d8e9f0")
+    conn = sqlite3.connect(db)
+    try:
+        assert "waiting_jobs" not in _cols(conn, "agent_heartbeats")
+        assert conn.execute("SELECT shop_id, version FROM agent_heartbeats").fetchall() == [(1, "1.2.0")]
+    finally:
+        conn.close()

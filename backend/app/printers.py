@@ -251,6 +251,40 @@ def printers_config(db: Session, shop_id: int) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
+# Orders the agent cannot start yet (shown on the queue as "Waiting: ...")
+# ---------------------------------------------------------------------------
+
+MAX_WAITING = 20
+MAX_REASON_LEN = 120
+WAITING_FRESH_FOR = timedelta(minutes=2)     # older than this the agent is probably gone: show nothing
+
+
+def clean_waiting(value: Any) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(value, list):
+        return out
+    for raw in value[:MAX_WAITING]:
+        if not isinstance(raw, dict):
+            continue
+        jid = raw.get("job_id")
+        reason = clean_text(raw.get("reason"), MAX_REASON_LEN)
+        if isinstance(jid, int) and not isinstance(jid, bool) and reason:
+            out.append({"job_id": jid, "reason": reason})
+    return out
+
+
+def waiting_reasons(hb: Any, now: Optional[datetime] = None) -> dict[int, str]:
+    """{job_id: reason} from the last heartbeat, empty when it is too old to trust."""
+    now = now or datetime.utcnow()
+    if hb is None or not getattr(hb, "waiting_jobs", None) or not hb.last_seen or now - hb.last_seen > WAITING_FRESH_FOR:
+        return {}
+    try:
+        return {w["job_id"]: w["reason"] for w in clean_waiting(json.loads(hb.waiting_jobs))}
+    except (ValueError, TypeError, KeyError):
+        return {}
+
+
+# ---------------------------------------------------------------------------
 # Dashboard: what the owner sees and edits
 # ---------------------------------------------------------------------------
 

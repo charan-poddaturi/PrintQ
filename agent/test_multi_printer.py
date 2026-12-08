@@ -526,6 +526,13 @@ def test_heartbeat_sends_printers_and_applies_server_config(monkeypatch):
     assert by_name["HP Laser"]["ok"] is False and by_name["HP Laser"]["faults"] == ["Paper Jam"]
     assert by_name["HP Laser"]["duplex"] is True and by_name["Microsoft Print to PDF"]["virtual"] is True
     assert sent["waiting"] == [{"job_id": 3, "reason": "x"}]
+    ag._last_heartbeat = 0.0
+    ag.maybe_heartbeat(force=True, health_map=health, conn=conn, waiting=[])
+    assert sent["waiting"] == []                         # an empty list is sent too, so the server can clear old reasons
+    ag._last_heartbeat = 0.0
+    del sent["waiting"]
+    ag.maybe_heartbeat(force=True, health_map=health, conn=conn)
+    assert "waiting" not in sent                         # callers that do not know about it send nothing
     assert [p["os_name"] for p in ag.routing_printers()] == ["HP Laser"]       # unknown name dropped
     stored = json.loads(ag.kv_get(conn, "printers_config"))
     assert [p["os_name"] for p in stored] == ["HP Laser"]

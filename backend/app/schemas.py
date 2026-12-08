@@ -192,6 +192,7 @@ class HeartbeatIn(BaseModel):
     # Detailed printer list from newer agents: [{name, ok, faults, color, a3, duplex, virtual}].
     # Deliberately loose: bad entries are skipped in app/printers.py instead of failing the heartbeat.
     printers: Optional[Any] = None
+    waiting: Optional[Any] = None
 
 
 class LoginRequest(BaseModel):

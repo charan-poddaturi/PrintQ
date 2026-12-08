@@ -164,6 +164,7 @@ async def get_queue(
         for j in jobs
     )
     now_utc = datetime.utcnow()
+    waiting_by_job = printer_logic.waiting_reasons(hb, now_utc) if agent_online else {}
     printer_rows = printer_logic.shop_printers(db, shop.id)
     printers_out = [printer_logic.printer_dict(p, now_utc) for p in printer_rows]
     printers_enabled = sum(1 for p in printers_out if p["is_enabled"])
@@ -172,7 +173,7 @@ async def get_queue(
         f"{p['id']}:{p['name']}:{int(p['is_enabled'])}:{int(p['is_default'])}:{p['status']}:{'/'.join(p['faults'])}"
         for p in printers_out
     )
-    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{job_sig}"
+    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
@@ -190,7 +191,11 @@ async def get_queue(
         "printers_summary": printers_summary,
         "shop_name": shop.name,
         "shop_slug": shop.slug,
-        "jobs": [_job_summary(j, db, file_counts.get(j.id, 0)) for j in jobs],
+        "jobs": [
+            {**_job_summary(j, db, file_counts.get(j.id, 0)),
+             "waiting_reason": waiting_by_job.get(j.id) if j.status == "queued" else None}
+            for j in jobs
+        ],
     }
     return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 

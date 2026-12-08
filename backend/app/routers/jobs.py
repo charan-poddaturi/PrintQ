@@ -343,6 +343,10 @@ async def heartbeat(
     shop_id = shop.id
     printer_names_str = json.dumps(body.printer_names) if body.printer_names else "[]"
     health_str = json.dumps(body.printer_health) if body.printer_health is not None else None
+    waiting_given = isinstance(body.waiting, list)
+    waiting_str = json.dumps(printer_logic.clean_waiting(body.waiting)) if waiting_given else None
+    if waiting_given and waiting_str == "[]":
+        waiting_str = None
 
     # Two heartbeats of a brand-new shop can arrive together (agent started twice). The second insert
     # hits the unique(shop_id) constraint: roll back and update the row the first one created.
@@ -356,6 +360,8 @@ async def heartbeat(
             hb.paused_reason = body.paused_reason if body.paused else None
             if health_str is not None:
                 hb.printer_health = health_str
+            if waiting_given:
+                hb.waiting_jobs = waiting_str
         else:
             db.add(AgentHeartbeat(
                 shop_id=shop_id,
@@ -365,6 +371,7 @@ async def heartbeat(
                 paused=bool(body.paused),
                 paused_reason=body.paused_reason if body.paused else None,
                 printer_health=health_str,
+                waiting_jobs=waiting_str,
             ))
         try:
             db.commit()

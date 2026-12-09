@@ -3496,3 +3496,26 @@ def test_admin_session_check_is_quiet_and_correct():
     assert c2.get("/api/admin/session").json() == {"logged_in": False}
     # shop staff are not admins
     assert c.get("/api/admin/shops").status_code in (401, 403)
+
+
+def test_shop_page_gets_its_own_config_before_the_page_scripts():
+    """Regression: the page used to read the built-in 'test-shop' fallback, so every other
+    shop's customers would have sent their orders to test-shop."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    import re
+
+    shop = _new_shop("cfgshop")
+    c = TestClient(fastapi_app)
+    r = c.get(f"/s/{shop['slug']}", headers={"Accept": "text/html"})
+    assert r.status_code == 200
+    html = r.text
+    pos_cfg = html.find("window.SHOP_CONFIG=")
+    pos_main = html.find("const C = window.SHOP_CONFIG")
+    pos_fallback = html.find("if (!window.SHOP_CONFIG)")
+    assert pos_cfg != -1 and pos_main != -1 and pos_fallback != -1
+    assert pos_cfg < pos_fallback < pos_main, "shop config must come before the fallback and the main script"
+    m = re.search(r"window\.SHOP_CONFIG=(\{.*?\});</script>", html, re.S)
+    import json as _json
+    assert _json.loads(m.group(1))["shop_slug"] == shop["slug"]
+    assert html.count("window.SHOP_CONFIG=") == 1

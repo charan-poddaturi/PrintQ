@@ -110,6 +110,22 @@ def _shop_config_json(shop: Shop, db: Session) -> dict:
 # GET "" / "/"
 # ---------------------------------------------------------------------------
 
+def _inject_shop_config(html: str, script_tag: str) -> str:
+    """Put this shop's config BEFORE the page's own scripts.
+
+    The page reads window.SHOP_CONFIG as soon as its main script runs, so a tag added at the
+    end of <body> arrives too late: every shop would then show (and send orders to) the
+    built-in fallback shop. The fallback block only fills in when nothing was set before it.
+    """
+    marker = "<!-- ───── SHOP_CONFIG FALLBACK ───── -->"
+    if marker in html:
+        return html.replace(marker, f"{script_tag}\n{marker}", 1)
+    i = html.find("<script")
+    if i != -1:
+        return html[:i] + script_tag + "\n" + html[i:]
+    return html.replace("</body>", f"{script_tag}\n</body>", 1)
+
+
 @router.get("", include_in_schema=False)
 @router.get("/", include_in_schema=False)
 async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_db)):
@@ -123,7 +139,7 @@ async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_
             html = index_path.read_text(encoding="utf-8")
             config_json = json.dumps(_shop_config_json(shop, db)).replace("</", "<\\/")
             script_tag = f"<script>window.SHOP_CONFIG={config_json};</script>"
-            html = html.replace("</body>", f"{script_tag}\n</body>")
+            html = _inject_shop_config(html, script_tag)
             return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
     return JSONResponse(content=_shop_config_json(shop, db))

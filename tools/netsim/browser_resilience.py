@@ -240,6 +240,28 @@ def main() -> int:
                 check("3a no JavaScript errors on customer, dashboard, admin pages", not page_errors, str(page_errors[:3]))
                 check("3b no console errors on customer, dashboard, admin pages", not console_errors, str(console_errors[:3]) + " 401s=" + str(bad401_pages[:4]))
 
+                # ── 3c. a second shop's page must use ITS OWN config (not the built-in test shop) ──
+                adm = requests.Session(); adm.headers.update({"X-Requested-With": "PrintQ"})
+                lr = adm.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+                cr = adm.post(f"{BASE}/api/admin/shops", json={"name": "Second Shop", "owner_email": "owner2@example.com", "commission_pct": 5, "plan": "trial"})
+                check("3c second shop created", lr.ok and cr.ok, f"{lr.status_code} {cr.status_code} {cr.text[:100]}")
+                if cr.ok:
+                    slug2 = cr.json()["slug"]
+                    ctx = browser.new_context(); page = ctx.new_page(); watch(page, "shop2")
+                    page.goto(f"{BASE}/s/{slug2}", wait_until="networkidle")
+                    got = page.evaluate("() => window.SHOP_CONFIG.shop_slug")
+                    check("3d second shop's page uses its own slug (not test-shop)", got == slug2, f"slug in page={got}")
+                    page.set_input_files("#file-input", str(small))
+                    page.locator("#btn-proceed:not([disabled])").wait_for(state="visible", timeout=30000)
+                    page.click("#btn-proceed"); page.fill("#cust-name", "Shop Two Customer"); page.fill("#cust-phone", "9876500004")
+                    page.click("#btn-submit"); page.wait_for_selector("#confirm-token", state="visible", timeout=30000)
+                    tok2 = page.locator("#confirm-token").inner_text().strip()
+                    conn = sqlite3.connect(db)
+                    row2 = conn.execute("SELECT s.slug FROM jobs j JOIN shops s ON s.id=j.shop_id WHERE j.token=? AND j.customer_name='Shop Two Customer'", (tok2,)).fetchone()
+                    conn.close()
+                    check("3e order from shop 2's page lands in shop 2", row2 == (slug2,), f"token={tok2} row={row2}")
+                    ctx.close()
+
                 # ── 4. slow 3G customer flow ─────────────────────────────────────────
                 ctx = browser.new_context()
                 page = ctx.new_page(); watch(page, "slow3g")

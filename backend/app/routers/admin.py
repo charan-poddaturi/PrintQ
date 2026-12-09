@@ -49,6 +49,19 @@ async def admin_login(body: LoginRequest, request: Request, response: Response, 
     return {"ok": True, "role": user.role, "email": user.email}
 
 
+@router.get("/session")
+async def admin_session(request: Request, db: Session = Depends(get_db)):
+    """Quiet 'am I already signed in?' check for the admin page (always 200, so the
+    browser console stays clean when nobody is signed in)."""
+    try:
+        user = await get_current_user(request=request, token=None, db=db)
+    except HTTPException:
+        return {"logged_in": False}
+    except Exception:
+        return {"logged_in": False}
+    return {"logged_in": bool(user and user.role == "admin")}
+
+
 @router.post("/logout")
 async def admin_logout(response: Response):
     response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")

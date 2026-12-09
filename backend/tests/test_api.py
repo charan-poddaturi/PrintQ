@@ -3474,3 +3474,25 @@ def test_network_info_hides_lan_ip_in_production(monkeypatch):
     # behind the proxy the public host is still used
     fwd = client.get("/api/network-info", headers={"X-Forwarded-Host": "printq.in", "X-Forwarded-Proto": "https"}).json()
     assert fwd["effective_url"] == "https://printq.in" and fwd["lan_url"] is None
+
+
+def test_admin_session_check_is_quiet_and_correct():
+    """The admin page asks this on load; it must answer 200 (not 401) when signed out."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    c = TestClient(fastapi_app)
+    r = c.get("/api/admin/session")
+    assert r.status_code == 200 and r.json() == {"logged_in": False}
+    c.cookies.set("printq_admin_session", "garbage.token.value")
+    r = c.get("/api/admin/session")
+    assert r.status_code == 200 and r.json() == {"logged_in": False}
+    # real admin login sets the cookie -> logged in
+    c2 = TestClient(fastapi_app)
+    lr = c2.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert lr.status_code == 200, lr.text
+    assert c2.get("/api/admin/session").json() == {"logged_in": True}
+    c2.post("/api/admin/logout", headers={"X-Requested-With": "PrintQ"})
+    assert c2.get("/api/admin/session").json() == {"logged_in": False}
+    # shop staff are not admins
+    assert c.get("/api/admin/shops").status_code in (401, 403)

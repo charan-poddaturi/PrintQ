@@ -12,6 +12,18 @@
 - [ ] Print shop QR poster via `/admin` or `/dashboard` QR tab and tape it at the counter
 - [ ] Run `./scripts/backup.sh` and `./scripts/restore_test.sh` once to confirm backup restore passes
 
+## Adding a second printer (3 steps, 2 minutes)
+1. Plug in / install the new printer on the shop PC in Windows like any printer. Restart **PrintQ Agent** (or wait ~1 minute).
+2. Open the dashboard → **Settings → Printers**. The new printer is listed. Switch it **on** and tick what it can do (B&W / Colour / Double-sided / A3).
+3. Send a test order. It prints on the right printer by itself. If a printer runs out of paper the others keep printing, and the dashboard says which one needs attention.
+
+## Day 0 two-printer test (at the shop, ~20 min)
+- [ ] Both printers show in **Settings → Printers**; Print-to-PDF is off; exactly one is **Main**
+- [ ] One B&W order → B&W printer. One colour order → colour printer
+- [ ] Pull the paper tray of one printer → other printer keeps printing; dashboard names the faulty printer; put paper back → waiting order prints by itself
+- [ ] Open an order → **Print on** → pick a printer → it prints there
+- [ ] Switch the agent off mid-order and on again → no page printed twice, none missing
+
 ## Daily Log (Admin — 5 minutes each evening)
 Record in a simple daily log:
 1. Total orders created vs `collected` vs `failed`/`cancelled`

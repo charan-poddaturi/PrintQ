@@ -144,3 +144,12 @@ printq/
 ├── How.md                       # Complete user & operations guide
 └── README.md
 ```
+
+### Automated checks (no printer needed)
+```powershell
+cd backend; pytest -q            # server
+cd ..; pytest agent -q           # agent (fake printers)
+python tools\netsim\browser_resilience.py   # real browser: offline upload resume, offline dashboard clicks, slow 3G
+python tools\netsim\e2e_fake_printers.py    # real server + real agent, two fake printers
+```
+The two `tools\netsim` scripts need `pip install playwright` + `playwright install chromium`; set `BACKEND_PYTHON` to the backend venv's python.

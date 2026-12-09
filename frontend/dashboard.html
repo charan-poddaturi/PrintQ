@@ -676,8 +676,13 @@
     if (!list.length) { el.innerHTML = ''; return; }
     el.innerHTML = `<div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⏳ <strong>${list.length} offline action(s) queued</strong> (next: ${esc(list[0].label || 'update')}) — syncing automatically when back online.</span><button type="button" class="btn btn-sm btn-secondary" onclick="flushDashOutbox()">↻ Sync Now</button></div>`;
   }
+  let _flushingOutbox = false;
   async function flushDashOutbox() {
-    if (!jwt) return;
+    if (!jwt || _flushingOutbox) return;      // one replay at a time (online event + timer + button can all fire)
+    _flushingOutbox = true;
+    try { await _flushDashOutboxInner(); } finally { _flushingOutbox = false; }
+  }
+  async function _flushDashOutboxInner() {
     const list = getOutbox();
     if (!list.length) return;
     const remaining = [...list];

@@ -2100,6 +2100,8 @@ class _LoopState:
         self.health_ts: dict = {}          # printer -> when its health was last read
         self.health_sig = ""
         self.waiting: list = []
+        self.waiting_sig: tuple = ()       # what the server was last told is waiting
+        self.waiting_hb_at = 0.0
 
 
 def _health_signature(health: dict) -> str:
@@ -2167,6 +2169,11 @@ def run_cycle(conn: sqlite3.Connection, engine: PrintEngine, st: _LoopState) -> 
     else:
         ready, waiting = plan_jobs_legacy(candidates, health, engine.is_done)
     st.waiting = [{"job_id": j["id"], "reason": str(why)[:120]} for j, why in waiting]
+    wsig = tuple(sorted((w["job_id"], w["reason"]) for w in st.waiting))
+    if wsig != st.waiting_sig and now_ts - st.waiting_hb_at >= 5:
+        # tell the dashboard right away why an order is waiting (or that it no longer is)
+        st.waiting_sig, st.waiting_hb_at = wsig, now_ts
+        maybe_heartbeat(force=True, health_map=health, conn=conn, waiting=st.waiting)
     for j, why in waiting:
         log.info("Job %s waits: %s", j.get("token_number", j.get("id")), why)
 

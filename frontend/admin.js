@@ -308,7 +308,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   try {
-    const probe = await apiFetch(`${API}/api/admin/shops`);
-    if (probe.ok) showApp();
+    const probe = await apiFetch(`${API}/api/admin/session`);
+    if (probe.ok && (await probe.json()).logged_in) showApp();
   } catch (_) {}
 });

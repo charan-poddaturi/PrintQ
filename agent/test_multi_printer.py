@@ -288,6 +288,22 @@ def test_printer_2_fault_does_not_stop_printer_1_sequential(shop_factory):
     assert s.state.waiting == []
 
 
+def test_dashboard_is_told_at_once_when_an_order_starts_or_stops_waiting(shop_factory):
+    s = shop_factory([LASER, INKJET], health=BAD("Canon Colour", "Out of Paper"))
+    s.queue = [job(1, [(10, "color", "A4")])]
+    s.cycle()
+    sent = [h for h in s.heartbeats if h.get("waiting") and h["force"]]
+    assert len(sent) == 1                      # told immediately, not 30 s later
+    assert sent[0]["waiting"][0]["job_id"] == 1 and "Canon Colour" in sent[0]["waiting"][0]["reason"]
+    s.cycle()
+    assert len([h for h in s.heartbeats if h.get("waiting") and h["force"]]) == 1   # same situation: no repeat chatter
+    s.health.clear()                                                        # refilled
+    s.state.waiting_hb_at = 0.0                                             # (skip the 5 s rate limit)
+    s.cycle()
+    cleared = [h for h in s.heartbeats if h.get("waiting") == [] and h["force"]]
+    assert cleared                         # [] = nothing waits any more
+
+
 def test_whole_queue_pauses_only_when_every_printer_is_faulty(shop_factory):
     s = shop_factory([LASER, INKJET], health={**BAD("HP Laser"), **BAD("Canon Colour", "Paper Jam")})
     s.queue = [job(1, [(10, "bw", "A4")])]

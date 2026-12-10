@@ -16,7 +16,8 @@ from app.models import (
     PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
 from app import printers as printer_logic
-from app.auth import verify_password, create_access_token, get_current_user
+from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
+from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
@@ -35,12 +36,15 @@ AGENT_ONLINE_SECONDS = 30
 # ---------------------------------------------------------------------------
 
 @router.post("/auth/login", response_model=TokenResponse)
-async def login(body: LoginRequest, db: Session = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    check_login_allowed(request, body.email)
     user = db.query(User).filter(User.email == body.email).first()
     if not user or not verify_password(body.password, user.hashed_password):
+        record_login_failure(request, body.email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="Account inactive")
+    clear_login_failures(request, body.email)
 
     shop_name = None
     shop_slug = None
@@ -51,7 +55,8 @@ async def login(body: LoginRequest, db: Session = Depends(get_db)):
             shop_slug = shop.slug
 
     token = create_access_token(
-        {"sub": user.email, "role": user.role, "shop_id": user.shop_id}
+        {"sub": user.email, "role": user.role, "shop_id": user.shop_id,
+         "pwv": password_fingerprint(user.hashed_password)}
     )
     return TokenResponse(
         access_token=token,

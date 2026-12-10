@@ -30,6 +30,48 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_BYTES = 72  # bcrypt only uses the first 72 bytes
+
+
+def password_fingerprint(hashed_password: str) -> str:
+    """Short, non-reversible tag of the current password. It is stored in every sign-in token,
+    so changing or resetting a password signs out every other device that still holds the old one."""
+    return hashlib.sha256((hashed_password or "").encode()).hexdigest()[:16]
+
+
+def validate_new_password(new_password: str, current_password: str | None = None, email: str | None = None) -> str | None:
+    """Return a plain-language problem with the new password, or None when it is fine."""
+    pw = new_password or ""
+    if len(pw) < MIN_PASSWORD_LEN:
+        return f"The new password must be at least {MIN_PASSWORD_LEN} characters."
+    if len(pw.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        return f"The new password is too long (at most {MAX_PASSWORD_BYTES} characters)."
+    if not pw.strip():
+        return "The new password cannot be only spaces."
+    if current_password is not None and pw == current_password:
+        return "The new password must be different from the current one."
+    if email and pw.strip().lower() == email.strip().lower():
+        return "The password cannot be your email address."
+    return None
+
+
+def set_admin_cookie(response, request: Request, token: str) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        max_age=24 * 3600,
+        path="/",
+    )
+
+
 def create_access_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.utcnow() + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
@@ -85,6 +127,14 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Inactive user",
+        )
+    claim = payload.get("pwv")
+    # Tokens made before this check existed carry no claim and stay valid until they expire (24 h).
+    if claim is not None and not safe_equal(str(claim), password_fingerprint(user.hashed_password)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your password was changed. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
     return user
 

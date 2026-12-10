@@ -123,3 +123,49 @@ def enforce_rate_limit(
         dq.append(now)
         if dq_s is not None:
             dq_s.append(now)
+
+
+# ---------------------------------------------------------------------------
+# Failed sign-in limiter (only FAILURES are counted; a good password never trips it)
+# ---------------------------------------------------------------------------
+LOGIN_FAIL_LIMIT = 8            # wrong passwords per (IP, account) ...
+LOGIN_FAIL_IP_LIMIT = 40        # ... and per IP across all accounts ...
+LOGIN_FAIL_WINDOW = 15 * 60     # ... within 15 minutes
+
+
+def _login_keys(request: Request | None, account: str):
+    ip = get_client_ip(request)
+    return ("login_fail", f"{ip}|{(account or '').strip().lower()}"), ("login_fail_ip", ip)
+
+
+def check_login_allowed(request: Request | None, account: str) -> None:
+    """Raise 429 when this IP has had too many recent wrong passwords (for this account or overall)."""
+    now = time.monotonic()
+    cutoff = now - LOGIN_FAIL_WINDOW
+    k_acc, k_ip = _login_keys(request, account)
+    with _LOCK:
+        for key, limit in ((k_acc, LOGIN_FAIL_LIMIT), (k_ip, LOGIN_FAIL_IP_LIMIT)):
+            dq = _BUCKETS[key]
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry = max(1, int(LOGIN_FAIL_WINDOW - (now - dq[0])) + 1)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many wrong passwords. Please wait 15 minutes and try again.",
+                    headers={"Retry-After": str(retry)},
+                )
+
+
+def record_login_failure(request: Request | None, account: str) -> None:
+    now = time.monotonic()
+    k_acc, k_ip = _login_keys(request, account)
+    with _LOCK:
+        _BUCKETS[k_acc].append(now)
+        _BUCKETS[k_ip].append(now)
+
+
+def clear_login_failures(request: Request | None, account: str) -> None:
+    k_acc, _ = _login_keys(request, account)
+    with _LOCK:
+        _BUCKETS.pop(k_acc, None)

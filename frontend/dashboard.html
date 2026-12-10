@@ -447,6 +447,25 @@
       </div>
       <div id="printers-list"><div class="empty"><span class="spinner"></span></div></div>
     </div>
+
+    <div class="card" style="max-width:480px;margin-top:16px;" id="password-card">
+      <div class="card-title">Change password</div>
+      <div id="password-alert"></div>
+      <div class="form-group">
+        <label class="label" for="pw-current">Current password</label>
+        <input class="input" type="password" id="pw-current" autocomplete="current-password" />
+      </div>
+      <div class="form-group">
+        <label class="label" for="pw-new">New password (at least 8 characters)</label>
+        <input class="input" type="password" id="pw-new" autocomplete="new-password" />
+      </div>
+      <div class="form-group">
+        <label class="label" for="pw-new2">New password again</label>
+        <input class="input" type="password" id="pw-new2" autocomplete="new-password" />
+      </div>
+      <button class="btn btn-primary" id="btn-change-password" type="button">Change password</button>
+      <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">Forgot it? Ask PrintQ support to reset it for you.</div>
+    </div>
   </div>
 
   <!-- ── Commission Tab ── -->
@@ -929,6 +948,7 @@
 
     // Settings save
     document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+    document.getElementById('btn-change-password').addEventListener('click', changePassword);
 
     // Pricing add buttons
     document.getElementById('btn-add-rule').addEventListener('click', addRule);
@@ -1511,6 +1531,38 @@
       if (keyEl && data.api_key) keyEl.textContent = data.api_key;
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
+    }
+  }
+
+  async function changePassword() {
+    showAlert('password-alert','','');
+    const cur = document.getElementById('pw-current').value;
+    const nw  = document.getElementById('pw-new').value;
+    const nw2 = document.getElementById('pw-new2').value;
+    const btn = document.getElementById('btn-change-password');
+    if (!cur || !nw) { showAlert('password-alert', 'Type your current password and a new one.', 'error'); return; }
+    if (nw !== nw2) { showAlert('password-alert', 'The two new passwords are not the same.', 'error'); return; }
+    btn.disabled = true; btn.textContent = 'Changing…';
+    try {
+      const res = await fetch('/api/account/change-password', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ current_password: cur, new_password: nw })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not change the password');
+      }
+      if (data.access_token) {          // this screen stays signed in with the new password
+        jwt = data.access_token;
+        localStorage.setItem('printq_jwt', jwt);
+      }
+      ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
+      showAlert('password-alert', '✅ Password changed. Other devices must sign in again with the new password.', 'success');
+    } catch(e) {
+      showAlert('password-alert', navigator.onLine === false ? 'You are offline. Try again when the internet is back.' : e.message, 'error');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Change password';
     }
   }
 

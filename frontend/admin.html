@@ -166,6 +166,19 @@
       <button class="btn btn-secondary btn-sm" id="btnRefreshComm" type="button" style="margin-top:1rem">Refresh</button>
     </div>
 
+    <!-- Change my password -->
+    <div class="card">
+      <h2>Change my password</h2>
+      <div id="pwMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div id="pwErr" class="error" style="display:none"></div>
+      <div style="max-width:360px">
+        <div class="form-group" style="margin-bottom:.8rem"><label for="pwCurrent">Current password</label><input id="pwCurrent" type="password" autocomplete="current-password"></div>
+        <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew">New password (at least 8 characters)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
+        <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password"></div>
+        <button class="btn btn-primary btn-sm" id="btnChangePw" type="button">Change password</button>
+      </div>
+    </div>
+
   </div>
 </div>
 

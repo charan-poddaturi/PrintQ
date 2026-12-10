@@ -18,7 +18,7 @@ from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTML
 
 from app.config import settings
 from app.alerts import evaluate_health_alerts, send_admin_alert
-from app.routers import shop_public, jobs, dashboard, admin
+from app.routers import shop_public, jobs, dashboard, admin, account
 from app.routers import payments as payments_router
 from app.routers import qr as qr_router
 
@@ -171,6 +171,7 @@ app.include_router(shop_public.router)
 app.include_router(jobs.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
+app.include_router(account.router)
 app.include_router(payments_router.upi_router)
 app.include_router(qr_router.router)
 

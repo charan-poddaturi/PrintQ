@@ -163,6 +163,7 @@ async function loadShops() {
         <td>${esc(fmtDate(s.created_at))}</td>
         <td style="white-space:nowrap">
           <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="reset-pw" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔒 Reset password</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="save-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💾 Save</button>
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
@@ -277,7 +278,44 @@ async function newPairingCode(shopId, shopName) {
   }
 }
 
+async function resetOwnerPassword(shopId, shopName) {
+  if (!confirm(`Reset the owner's password for ${shopName}?\n\nThe old password stops working and the owner is signed out everywhere.`)) return;
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/reset-owner-password`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || 'Could not reset the password');
+    alert(`New temporary password for ${shopName}:\n\nLogin: ${d.owner_email}\nPassword: ${d.temp_password}\n\nSave it now. It will not be shown again. Tell the owner to change it under Settings.`);
+  } catch (e) {
+    alert('Error: ' + e.message);
+  }
+}
+
+async function changeMyPassword() {
+  const cur = document.getElementById('pwCurrent').value;
+  const nw = document.getElementById('pwNew').value;
+  const nw2 = document.getElementById('pwNew2').value;
+  const ok = document.getElementById('pwMsg');
+  const bad = document.getElementById('pwErr');
+  ok.style.display = 'none'; bad.style.display = 'none';
+  try {
+    if (nw !== nw2) throw new Error('The two new passwords are not the same.');
+    const r = await apiFetch(`${API}/api/account/change-password`, {
+      method: 'POST',
+      body: JSON.stringify({ current_password: cur, new_password: nw }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not change the password');
+    ['pwCurrent', 'pwNew', 'pwNew2'].forEach(id => { document.getElementById(id).value = ''; });
+    ok.textContent = 'Password changed. Other devices signed in with the old password are signed out.';
+    ok.style.display = 'block';
+  } catch (e) {
+    bad.textContent = e.message;
+    bad.style.display = 'block';
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
+  document.getElementById('btnChangePw').addEventListener('click', changeMyPassword);
   document.getElementById('btnSignIn').addEventListener('click', doLogin);
   document.getElementById('btnLogout').addEventListener('click', logout);
   document.getElementById('shopName').addEventListener('input', autoSlug);
@@ -293,6 +331,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!btn) return;
     const id = Number(btn.dataset.shopId);
     if (btn.dataset.action === 'pair-code') newPairingCode(id, btn.dataset.shopName || '');
+    if (btn.dataset.action === 'reset-pw') resetOwnerPassword(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'save-shop') saveShopTerms(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'toggle-shop') toggleShop(id, btn.dataset.active === '1');
   });

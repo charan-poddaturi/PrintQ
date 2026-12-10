@@ -15,7 +15,10 @@ from app.auth import (
     hash_password,
     verify_password,
     create_access_token,
+    password_fingerprint,
+    set_admin_cookie,
 )
+from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.schemas import LoginRequest
 from app.config import settings
 
@@ -24,28 +27,22 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 @router.post("/login")
 async def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    check_login_allowed(request, body.email)
     user = db.query(User).filter(User.email == body.email).first()
     if not user or not verify_password(body.password, user.hashed_password):
+        record_login_failure(request, body.email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="Account inactive")
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Platform admin account required")
+    clear_login_failures(request, body.email)
 
-    token = create_access_token({"sub": user.email, "role": user.role, "shop_id": None})
-    is_https = (
-        request.url.scheme == "https"
-        or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
-    )
-    response.set_cookie(
-        key=ADMIN_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=is_https,
-        max_age=24 * 3600,
-        path="/",
-    )
+    token = create_access_token({
+        "sub": user.email, "role": user.role, "shop_id": None,
+        "pwv": password_fingerprint(user.hashed_password),
+    })
+    set_admin_cookie(response, request, token)
     return {"ok": True, "role": user.role, "email": user.email}
 
 
@@ -60,6 +57,11 @@ async def admin_session(request: Request, db: Session = Depends(get_db)):
     except Exception:
         return {"logged_in": False}
     return {"logged_in": bool(user and user.role == "admin")}
+
+
+def _new_temp_password() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(12))
 
 
 @router.post("/logout")
@@ -105,8 +107,7 @@ async def create_shop(
     api_key = secrets.token_hex(32)
 
     # Generate a temporary password for the owner
-    alphabet = string.ascii_letters + string.digits
-    temp_password = "".join(secrets.choice(alphabet) for _ in range(12))
+    temp_password = _new_temp_password()
 
     shop = Shop(
         name=name,
@@ -178,6 +179,27 @@ async def create_shop(
         "temp_password": temp_password,
         "created_at": shop.created_at.isoformat() if shop.created_at else None,
     }
+
+
+@router.post("/shops/{shop_id}/reset-owner-password")
+async def admin_reset_owner_password(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Forgot-password for a shop owner: set a new temporary password and show it once.
+    Anyone still signed in with the old password is signed out."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    shop_users = db.query(User).filter(User.shop_id == shop_id, User.role != "admin").order_by(User.id)
+    owner = shop_users.filter(User.role.in_(("owner", "shop_owner"))).first() or shop_users.first()
+    if not owner:
+        raise HTTPException(status_code=404, detail="This shop has no owner account")
+    temp_password = _new_temp_password()
+    owner.hashed_password = hash_password(temp_password)
+    db.commit()
+    return {"shop_id": shop.id, "owner_email": owner.email, "temp_password": temp_password}
 
 
 @router.post("/shops/{shop_id}/pairing-code")

@@ -3519,3 +3519,147 @@ def test_shop_page_gets_its_own_config_before_the_page_scripts():
     import json as _json
     assert _json.loads(m.group(1))["shop_slug"] == shop["slug"]
     assert html.count("window.SHOP_CONFIG=") == 1
+
+
+# ---------------------------------------------------------------------------
+# Change password, forgot password (admin reset), failed-login limit
+# ---------------------------------------------------------------------------
+def _new_admin(tag: str) -> dict:
+    """A separate platform admin, so password tests never touch the shared admin@printq.local login."""
+    from app.models import User
+    from app.auth import hash_password
+
+    email = f"admin-{tag}-{secrets.token_hex(3)}@printq.local"
+    db = _Session()
+    try:
+        db.add(User(email=email, hashed_password=hash_password("adminpw-1234"), role="admin", shop_id=None, is_active=True))
+        db.commit()
+    finally:
+        db.close()
+    return {"email": email, "password": "adminpw-1234"}
+
+
+def _admin_session(admin: dict) -> "requests.Session":
+    s = requests.Session()
+    s.headers["X-Requested-With"] = "PrintQ"
+    r = s.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]})
+    assert r.status_code == 200, r.text
+    return s
+
+
+def test_owner_can_change_password_and_old_sessions_end():
+    shop = _new_shop("pwchange")
+    old_auth = _login(shop)
+    url = f"{BASE}/api/account/change-password"
+    # wrong current password -> 400 (never 401: the dashboard would treat that as "session expired")
+    r = requests.post(url, json={"current_password": "nope", "new_password": "brand-new-pw"}, headers=old_auth)
+    assert r.status_code == 400 and "current password" in r.json()["detail"].lower()
+    # bad new passwords are explained in plain words
+    for bad, word in (("short", "8 characters"), (shop["password"], "different"), ("x" * 73, "too long"), (shop["email"], "email")):
+        r = requests.post(url, json={"current_password": shop["password"], "new_password": bad}, headers=old_auth)
+        assert r.status_code == 400 and word in r.json()["detail"], (bad, r.text)
+    # nothing changed so far
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=old_auth).status_code == 200
+
+    r = requests.post(url, json={"current_password": shop["password"], "new_password": "brand-new-pw"}, headers=old_auth)
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    new_auth = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=new_auth).status_code == 200, "this screen stays signed in"
+    r_old = requests.get(f"{BASE}/api/dashboard/printers", headers=old_auth)
+    assert r_old.status_code == 401 and "password was changed" in r_old.json()["detail"], "other devices must be signed out"
+    bad_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]})
+    assert bad_login.status_code == 401
+    good_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": "brand-new-pw"})
+    assert good_login.status_code == 200
+    # signed-out callers cannot use it
+    assert requests.post(url, json={"current_password": "a", "new_password": "b" * 9}).status_code == 401
+
+
+def test_admin_changes_own_password_with_cookie_and_csrf_header():
+    admin = _new_admin("chg")
+    s = _admin_session(admin)
+    url = f"{BASE}/api/account/change-password"
+    # a cookie session must send the CSRF header like every other admin action
+    no_hdr = requests.Session()
+    no_hdr.cookies.update(s.cookies)
+    assert no_hdr.post(url, json={"current_password": admin["password"], "new_password": "another-pw-9"}).status_code == 403
+
+    r = s.post(url, json={"current_password": admin["password"], "new_password": "another-pw-9"})
+    assert r.status_code == 200, r.text
+    assert s.get(f"{BASE}/api/admin/session").json() == {"logged_in": True}, "this browser keeps its session"
+    bad = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]})
+    assert bad.status_code == 401
+    ok = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": "another-pw-9"})
+    assert ok.status_code == 200
+
+
+def test_admin_can_reset_an_owner_password_and_owner_is_signed_out():
+    shop = _new_shop("pwreset")
+    owner_auth = _login(shop)
+    admin = _admin_session(_new_admin("rst"))
+    r = admin.post(f"{BASE}/api/admin/shops/{shop['id']}/reset-owner-password")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["owner_email"] == shop["email"] and len(body["temp_password"]) >= 12
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=owner_auth).status_code == 401
+    assert requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]}).status_code == 401
+    ok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": body["temp_password"]})
+    assert ok.status_code == 200
+    # a shop owner cannot reset passwords; unknown shops are a clean 404
+    new_owner_auth = {"Authorization": f"Bearer {ok.json()['access_token']}"}
+    assert requests.post(f"{BASE}/api/admin/shops/{shop['id']}/reset-owner-password", headers=new_owner_auth).status_code in (401, 403)
+    assert admin.post(f"{BASE}/api/admin/shops/999999/reset-owner-password").status_code == 404
+
+
+def test_wrong_passwords_are_limited_but_good_ones_never_are():
+    email = f"nobody-{secrets.token_hex(3)}@printq.local"
+    statuses = [requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "wrong"}).status_code
+                for _ in range(9)]
+    assert statuses[:8] == [401] * 8 and statuses[8] == 429, statuses
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "wrong"})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+    # someone else on the same network is not locked out by that
+    shop = _new_shop("limit-ok")
+    for _ in range(3):
+        assert requests.post(f"{BASE}/api/dashboard/auth/login",
+                             json={"email": shop["email"], "password": shop["password"]}).status_code == 200
+
+
+def test_login_limiter_counts_only_failures_and_clears_on_success():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app import ratelimit as rl
+
+    rl._BUCKETS.clear()
+    req = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"), headers={})
+    for _ in range(rl.LOGIN_FAIL_LIMIT - 1):
+        rl.check_login_allowed(req, "A@x.in")
+        rl.record_login_failure(req, "A@x.in")
+    rl.check_login_allowed(req, "a@X.in")            # still allowed (and the e-mail is case-insensitive)
+    rl.record_login_failure(req, "a@x.in")
+    with pytest.raises(HTTPException) as ei:
+        rl.check_login_allowed(req, "a@x.in")
+    assert ei.value.status_code == 429
+    rl.check_login_allowed(req, "someone-else@x.in")  # other accounts are fine
+    rl.clear_login_failures(req, "a@x.in")
+    rl.check_login_allowed(req, "a@x.in")
+    # one IP spraying many accounts is stopped too
+    rl._BUCKETS.clear()
+    for i in range(rl.LOGIN_FAIL_IP_LIMIT):
+        rl.record_login_failure(req, f"user{i}@x.in")
+    with pytest.raises(HTTPException):
+        rl.check_login_allowed(req, "brand-new@x.in")
+    rl._BUCKETS.clear()
+
+
+def test_admin_command_line_reset_works():
+    import reset_admin_password
+
+    admin = _new_admin("cli")
+    who, new_pw = reset_admin_password.reset(admin["email"])
+    assert who == admin["email"] and len(new_pw) >= 16
+    assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]}).status_code == 401
+    assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": new_pw}).status_code == 200
+    with pytest.raises(SystemExit):
+        reset_admin_password.reset("no-such-admin@printq.local")

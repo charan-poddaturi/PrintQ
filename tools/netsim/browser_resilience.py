@@ -262,6 +262,59 @@ def main() -> int:
                     check("3e order from shop 2's page lands in shop 2", row2 == (slug2,), f"token={tok2} row={row2}")
                     ctx.close()
 
+                # ── 3f. passwords through the real screens ─────────────────────────────
+                if cr.ok:
+                    shop2_id, owner2_email, temp2 = cr.json()["id"], "owner2@example.com", cr.json()["temp_password"]
+                    ctx = browser.new_context(); page = ctx.new_page(); watch(page, "admin-pw")
+                    dialogs: list[str] = []
+                    page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
+                    page.goto(f"{BASE}/admin", wait_until="networkidle")
+                    page.fill("#loginEmail", "admin@printq.local"); page.fill("#loginPwd", "admin123"); page.click("#btnSignIn")
+                    page.wait_for_selector("#app", state="visible", timeout=15000)
+                    page.locator(f'button[data-action="reset-pw"][data-shop-id="{shop2_id}"]').click()
+                    page.wait_for_timeout(1500)
+                    msg = next((m for m in dialogs if "Password:" in m), "")
+                    reset_pw = msg.split("Password:")[1].split()[0] if msg else ""
+                    check("3f admin 'Reset password' button gives the owner a new temporary password", len(reset_pw) >= 12 and reset_pw != temp2, msg[:80])
+                    old_try = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": owner2_email, "password": temp2})
+                    check("3g the old temporary password stopped working", old_try.status_code == 401, str(old_try.status_code))
+
+                    # admin changes own password through the page, then changes it back
+                    def admin_change(cur, new, new2=None):
+                        page.fill("#pwCurrent", cur); page.fill("#pwNew", new); page.fill("#pwNew2", new2 or new)
+                        page.click("#btnChangePw"); page.wait_for_timeout(1200)
+                    admin_change("admin123", "Admin-temp-77")
+                    check("3h admin page: change password shows success", page.locator("#pwMsg").is_visible(), page.locator("#pwErr").inner_text() if page.locator("#pwErr").is_visible() else "")
+                    now_ok = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "Admin-temp-77"}).status_code == 200
+                    check("3i new admin password works and the page stays signed in", now_ok and page.evaluate("() => fetch('/api/admin/session').then(r => r.json()).then(j => j.logged_in)"))
+                    admin_change("wrong-one", "Another-pw-88")
+                    check("3j wrong current password is explained, nothing changes", "current password" in page.locator("#pwErr").inner_text().lower())
+                    admin_change("Admin-temp-77", "admin123")
+                    back = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"}).status_code == 200
+                    check("3k admin password restored through the page", back)
+                    ctx.close()
+
+                    # owner: signs in with the reset password, changes it on the Settings tab
+                    ctx = browser.new_context(); page = ctx.new_page(); watch(page, "owner-pw")
+                    login_dashboard(page, owner2_email, reset_pw)
+                    page.click('button.tab-btn[data-tab="settings"]')
+                    page.fill("#pw-current", reset_pw); page.fill("#pw-new", "short1"); page.fill("#pw-new2", "short1")
+                    page.click("#btn-change-password"); page.wait_for_timeout(1000)
+                    check("3l too-short new password is explained", "8 characters" in page.locator("#password-alert").inner_text())
+                    page.fill("#pw-current", "not-my-password"); page.fill("#pw-new", "Owner-new-pw-9"); page.fill("#pw-new2", "Owner-new-pw-9")
+                    page.click("#btn-change-password"); page.wait_for_timeout(1000)
+                    check("3m wrong current password is explained and the owner stays signed in",
+                          "current password" in page.locator("#password-alert").inner_text().lower() and page.locator("#login-screen").is_hidden())
+                    page.fill("#pw-current", reset_pw); page.fill("#pw-new", "Owner-new-pw-9"); page.fill("#pw-new2", "Owner-new-pw-9")
+                    page.click("#btn-change-password"); page.wait_for_timeout(1500)
+                    check("3n owner changes password on the Settings tab", page.locator("#password-alert .alert-success").count() == 1, page.locator("#password-alert").inner_text())
+                    page.reload(wait_until="networkidle"); page.wait_for_timeout(1500)
+                    check("3o this screen stays signed in after the change (new token kept)", page.locator("#login-screen").is_hidden())
+                    new_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": owner2_email, "password": "Owner-new-pw-9"})
+                    old_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": owner2_email, "password": reset_pw})
+                    check("3p new password signs in, the reset one no longer does", new_login.status_code == 200 and old_login.status_code == 401)
+                    ctx.close()
+
                 # ── 4. slow 3G customer flow ─────────────────────────────────────────
                 ctx = browser.new_context()
                 page = ctx.new_page(); watch(page, "slow3g")

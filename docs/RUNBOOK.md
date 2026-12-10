@@ -9,7 +9,7 @@
    ```
    It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
    *(Telegram: message @BotFather, send `/newbot`, copy the token. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat` `id`.)*
-3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin` and log in. Save the password somewhere safe (there is no change-password screen yet; it also stays in `.env` on the server as `ADMIN_PASSWORD`).
+3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in, and change the password under **Change my password** (at the bottom of the page).
 4. Check these three things before onboarding a shop:
    - The test alert arrived on your phone. If not: fix `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` in `.env`, then `docker compose up -d` and re-run the test below.
    - `docker compose ps` shows every service healthy.
@@ -21,6 +21,11 @@ Re-test alerts any time:
 docker compose exec api python -c "from app.alerts import send_admin_alert as s; print('ALERT OK' if s('test','Alert test','hello') else 'ALERT NOT SENT - check .env')"
 ```
 Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vps_setup.sh`; re-install with `./scripts/install_cron.sh`, check with `crontab -l`, log in `backups/cron.log`. A failed backup or restore test alerts your phone. If the weekly restore test says "no backup file found", the daily backup is not running.
+
+## 0b. Forgot a Password
+- **Shop owner:** open `/admin`, find the shop, press **Reset password**. A new temporary password is shown once; give it to the owner, who changes it under **Settings, Change password**. Anyone signed in with the old password is signed out.
+- **You (admin):** on the server run `cd ~/PrintQ && docker compose exec api python reset_admin_password.py` (add your email at the end if you have several admins). It prints a new password once. After you change your password, the `ADMIN_PASSWORD` line in `.env` is no longer the real one; do not rely on it.
+- Wrong passwords are limited: 8 wrong tries from one place for one account, or 40 for all accounts, block sign-in from that place for 15 minutes.
 
 ## 1. If the Shop Says "Orders Aren't Printing"
 1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:

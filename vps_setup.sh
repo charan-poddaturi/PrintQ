@@ -122,7 +122,7 @@ say "  PrintQ is running"
 say "  Admin page : ${BASE_URL}/admin"
 say "  Admin email: ${ADMIN_EMAIL:-see .env}"
 if [ "${NEW_ENV}" = "1" ]; then
-  say "  Password   : ${ADMIN_PASSWORD_VAL}   <- shown only now. Save it (it also stays in .env on this server)."
+  say "  Password   : ${ADMIN_PASSWORD_VAL}   <- shown only now. Save it, then change it at /admin (Change my password)."
 else
   say "  Password   : (unchanged - see ADMIN_PASSWORD in .env if you never changed it)"
 fi

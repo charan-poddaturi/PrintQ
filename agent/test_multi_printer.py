@@ -642,8 +642,7 @@ def test_shellexecute_fallback_names_the_printer(monkeypatch):
     monkeypatch.setattr(ag, "IS_WINDOWS", True)
     monkeypatch.setattr(ag, "HAS_WIN32PRINT", True)
     monkeypatch.setattr(ag, "win32print", FakeWin32(), raising=False)
-    monkeypatch.setattr(ag, "SUMATRA_PATH", "definitely-missing-sumatra.exe")
-    monkeypatch.setattr(ag.shutil, "which", lambda n: None)
+    monkeypatch.setattr(ag, "find_sumatra", lambda: None)   # a real SumatraPDF on this PC must not be used
     monkeypatch.setattr(ag, "get_printer_health", lambda n: {"ok": True, "faults": []})
     monkeypatch.setattr(ag, "snapshot_spooler_job_ids", lambda n: set())
     monkeypatch.setattr(ag, "wait_for_spooler_drain", lambda n, ids: (True, "ok"))
@@ -770,3 +769,31 @@ def test_run_loop_starts_prints_and_stops_cleanly(shop_factory, monkeypatch, tmp
         ag.run()
     assert sorted(s.printed) == [(1, 10, "HP Laser"), (2, 20, "Canon Colour")]
     assert s.heartbeats, "the loop must keep sending heartbeats"
+
+
+def test_find_sumatra_looks_in_the_usual_install_folders(tmp_path, monkeypatch):
+    """SumatraPDF's installer does not add itself to PATH; the agent must still find it (a missed
+    SumatraPDF silently drops copies / page ranges / colour settings)."""
+    monkeypatch.setattr(ag, "SUMATRA_PATH", "definitely-missing-sumatra.exe")
+    monkeypatch.setattr(ag, "BASE_DIR", tmp_path / "agent_folder")
+    monkeypatch.setattr(ag.shutil, "which", lambda n: None)
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        monkeypatch.delenv(var, raising=False)
+    assert ag.find_sumatra() is None
+
+    local = tmp_path / "Local"
+    (local / "SumatraPDF").mkdir(parents=True)
+    exe = local / "SumatraPDF" / "SumatraPDF.exe"
+    exe.write_bytes(b"x")
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert ag.find_sumatra() == str(exe)                 # per-user install
+
+    pf = tmp_path / "PF"
+    (pf / "SumatraPDF").mkdir(parents=True)
+    exe2 = pf / "SumatraPDF" / "SumatraPDF.exe"
+    exe2.write_bytes(b"x")
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    assert ag.find_sumatra() == str(exe2)                # all-users install wins
+
+    monkeypatch.setattr(ag, "SUMATRA_PATH", str(exe))
+    assert ag.find_sumatra() == str(exe)                 # an explicit config path wins over both

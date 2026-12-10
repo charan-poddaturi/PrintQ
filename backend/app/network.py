@@ -62,3 +62,8 @@ def get_effective_base_url(request: Request) -> str:
             return f"http://{lan_ip}:{port}"
 
     return configured or f"http://localhost:{port}"
+
+
+if __name__ == "__main__":
+    # `python -m app.network` prints this PC's address on the local network (used by start_lan_demo.bat)
+    print(get_lan_ip() or "localhost")

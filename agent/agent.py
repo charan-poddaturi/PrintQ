@@ -967,6 +967,23 @@ def cleanup_pdf_cache(cache_dir: Path = CACHE_DIR, max_age_hours: int = 24) -> i
 
 # ── Build print settings string ───────────────────────────────────────────────
 
+def find_sumatra() -> Optional[str]:
+    """Find SumatraPDF.exe: configured path, next to the agent, then the usual install folders, then PATH.
+    Its installer does not add itself to PATH, and a per-user install goes to %LOCALAPPDATA%."""
+    candidates = [SUMATRA_PATH, str(BASE_DIR / "SumatraPDF.exe")]
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        root = os.environ.get(var)
+        if root:
+            candidates.append(str(Path(root) / "SumatraPDF" / "SumatraPDF.exe"))
+    for c in candidates:
+        try:
+            if c and Path(c).is_file():
+                return str(c)
+        except OSError:
+            pass
+    return shutil.which("SumatraPDF") or shutil.which("SumatraPDF.exe")
+
+
 def build_sumatra_settings(file_opts: dict) -> str:
     """
     Build -print-settings string for SumatraPDF.
@@ -1259,7 +1276,7 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int, printer: Optional[s
         settings_str = f"{settings_str},{page_range}"
 
     if IS_WINDOWS:
-        sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
+        sumatra = find_sumatra()
         if sumatra:
             effective_settings = settings_str + (f",{copies}x" if copies > 1 else "")
             cmd = [
@@ -1390,7 +1407,7 @@ def print_job_ticket(job: dict):
 
     bw_printer = ticket_printer()
     if IS_WINDOWS:
-        sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
+        sumatra = find_sumatra()
         if sumatra and bw_printer:
             subprocess.run(
                 [sumatra, "-print-to", bw_printer, "-silent", tmp_path],
@@ -1447,7 +1464,7 @@ def print_separator_page(printer: str) -> bool:
     sep_pdf = ensure_blank_separator_pdf()
     log.info("Printing blank separator page on printer: %s", printer)
     if IS_WINDOWS:
-        sumatra = SUMATRA_PATH if Path(SUMATRA_PATH).exists() else shutil.which("SumatraPDF")
+        sumatra = find_sumatra()
         if sumatra:
             res = subprocess.run(
                 [sumatra, "-print-to", printer, "-print-settings", "simplex,monochrome,paper=A4", "-silent", str(sep_pdf)],
@@ -2217,6 +2234,13 @@ def run():
     if API_KEY == "PASTE_YOUR_API_KEY_HERE":
         log.critical("API key not configured in config.ini. Exiting.")
         sys.exit(1)
+    if IS_WINDOWS:
+        _sumatra = find_sumatra()
+        if _sumatra:
+            log.info("SumatraPDF found: %s", _sumatra)
+        else:
+            log.error("SumatraPDF NOT FOUND - install it from https://www.sumatrapdfreader.org/ "
+                      "(copies, page ranges and B&W/colour settings need it)")
 
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     init_db(conn)
@@ -2342,6 +2366,14 @@ def run_setup_wizard():
     col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [120]: ").strip()
     col_val = col_raw if col_raw.lstrip("-").isdigit() else "120"
 
+    sumatra_found = find_sumatra() if IS_WINDOWS else None
+    if IS_WINDOWS:
+        if sumatra_found:
+            print(f"\nSumatraPDF found: {sumatra_found}")
+        else:
+            print("\n*** SumatraPDF NOT FOUND. Install it from https://www.sumatrapdfreader.org/ , "
+                  "otherwise copies, page ranges and B&W/colour settings are ignored. ***")
+
     cfg = configparser.ConfigParser()
     cfg["server"] = {"url": url.rstrip("/"), "api_key": key}
     cfg["printers"] = {"bw": bw_p, "color": color_p, "a3": a3_p}
@@ -2355,7 +2387,7 @@ def run_setup_wizard():
         "separator_page": sep_val,
         "auto_whatsapp": wa_val,
         "auto_collect_seconds": col_val,
-        "sumatra_path": SUMATRA_PATH,
+        "sumatra_path": sumatra_found or SUMATRA_PATH,
         "cache_dir": "./cache",
         "db_path": "./agent_state.db",
         "log_file": "./agent.log",
@@ -2380,6 +2412,8 @@ if __name__ == "__main__":
     if "--list-printers" in sys.argv:
         for p in discover_printers(force=True):
             print(p)
+        if IS_WINDOWS:
+            print("SumatraPDF:", find_sumatra() or "NOT FOUND (install it from https://www.sumatrapdfreader.org/)")
         sys.exit(0)
     if "--install-autostart" in sys.argv:
         install_autostart()

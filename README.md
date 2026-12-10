@@ -32,6 +32,12 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 
 ## Quick Start (Local Development)
 
+**Windows, one click:** double-click `start_lan_demo.bat`. It prepares the database, prints the addresses and starts the server.
+Use `start_public_demo.bat` instead to get a public `https` address that works on mobile data (needs `cloudflared`).
+Step by step for a live shop demo: `docs/DEMO_DAY.md`.
+
+Or by hand:
+
 ```powershell
 cd backend
 python -m venv .venv

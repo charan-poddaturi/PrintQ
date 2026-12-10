@@ -1,18 +1,27 @@
 @echo off
-title PrintQ - Public Internet Demo (Cloudflare Tunnel)
+title PrintQ - Public internet demo (Cloudflare tunnel)
 cd /d "%~dp0"
 
-echo ============================================================
-echo   PrintQ - Public HTTPS Shop Demo (Works on any 4G/5G phone)
-echo ============================================================
-echo.
-echo  Starting PrintQ server in background window...
-start "PrintQ API Server" cmd /k "cd /d "%~dp0\backend" && .venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000"
+set "CF="
+where cloudflared >nul 2>&1 && set "CF=cloudflared"
+if not defined CF if exist "C:\Program Files (x86)\cloudflared\cloudflared.exe" set "CF=C:\Program Files (x86)\cloudflared\cloudflared.exe"
+if not defined CF if exist "C:\Program Files\cloudflared\cloudflared.exe" set "CF=C:\Program Files\cloudflared\cloudflared.exe"
+if not defined CF (
+  echo cloudflared is not installed. Install it with this line in PowerShell:
+  echo   winget install --id Cloudflare.cloudflared
+  echo Or double-click start_lan_demo.bat instead and join the phone to the same Wi-Fi.
+  pause
+  exit /b 1
+)
 
-timeout /t 3 /nobreak >nul
+echo Starting the PrintQ server in a new window ...
+start "PrintQ server" "%~dp0start_lan_demo.bat"
+timeout /t 10 /nobreak >nul
 
-echo  Starting Cloudflare Quick Tunnel (copy the https://*.trycloudflare.com URL below)...
-echo  Then open: https://YOUR-TUNNEL-URL/dashboard  (QR poster automatically uses your HTTPS URL!)
 echo.
-"C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --url http://localhost:8000
+echo Copy the https://xxxx.trycloudflare.com address shown below.
+echo   Customer page:  that address + /s/test-shop
+echo   Dashboard:      that address + /dashboard   (open it from this address so the QR poster uses it)
+echo.
+"%CF%" tunnel --url http://localhost:8000
 pause

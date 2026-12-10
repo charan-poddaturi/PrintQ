@@ -12,8 +12,8 @@ MARK="# printq-managed"
 LOG="${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}"
 MODE="${1:-install}"
 
-LINES="15 3 * * * cd \"${ROOT}\" && ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
-30 3 * * 0 cd \"${ROOT}\" && ./scripts/restore_test.sh >> \"${LOG}\" 2>&1 ${MARK}"
+LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
+30 3 * * 0 cd \"${ROOT}\" && bash ./scripts/restore_test.sh >> \"${LOG}\" 2>&1 ${MARK}"
 
 case "${MODE}" in
   --print) echo "${LINES}"; exit 0 ;;

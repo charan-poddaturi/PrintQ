@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-command zero-guesswork VPS upgrade.
 # Usage: ./scripts/upgrade.sh [--first-install] [branch]
+#   With no branch it upgrades the branch this server is already on (never jumps to another one).
 
 set -euo pipefail
 
@@ -10,7 +11,8 @@ source ./scripts/lib_env.sh
 load_dotenv ./.env
 
 FIRST_INSTALL=false
-BRANCH="slow-network"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+if [ -z "${BRANCH}" ] || [ "${BRANCH}" = "HEAD" ]; then BRANCH="main"; fi
 
 for arg in "$@"; do
   case "${arg}" in

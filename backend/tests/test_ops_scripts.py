@@ -151,3 +151,37 @@ def test_vps_setup_requires_an_admin_email_when_unattended(sandbox):
     r = _run(["bash", str(root / "vps_setup.sh")], root, {**env, "DOMAIN": "print.test.in"}, stdin=subprocess.DEVNULL)
     assert r.returncode != 0 and "ADMIN_EMAIL" in r.stdout
     assert not (root / ".env").exists() or "ADMIN_EMAIL=owner" not in (root / ".env").read_text()
+
+
+def test_upgrade_stays_on_the_branch_the_server_is_on(sandbox):
+    """With no argument, upgrade.sh must update the current branch, never jump to an old default."""
+    root, env, log, _ = sandbox
+    (root / ".env").write_text("POSTGRES_PASSWORD=x\n")
+    _stub(Path(env["PATH"].split(":")[0]), "git", f"""
+        echo "git $*" >> "{log}"
+        if [ "$1" = "rev-parse" ]; then echo multi-printer; fi
+        exit 0
+    """)
+    r = _run(["bash", str(root / "scripts" / "upgrade.sh"), "--first-install"], root, env)
+    assert r.returncode == 0, r.stderr + r.stdout
+    calls = log.read_text()
+    assert "git fetch origin multi-printer" in calls, calls
+    assert "git checkout multi-printer" in calls, calls
+    assert "slow-network" not in calls, calls
+    # an explicit branch still wins
+    log.write_text("")
+    r = _run(["bash", str(root / "scripts" / "upgrade.sh"), "--first-install", "main"], root, env)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "git checkout main" in log.read_text()
+
+
+def test_server_scripts_are_executable_in_git():
+    """A fresh Linux clone only gets the executable bit if git stores it; cron and docs run these directly."""
+    if shutil.which("git") is None or not (REPO / ".git").exists():
+        pytest.skip("needs a git checkout")
+    out = subprocess.run(["git", "ls-files", "-s", "vps_setup.sh", "scripts"], cwd=REPO,
+                         capture_output=True, text=True, timeout=30).stdout
+    modes = {line.split("\t")[1]: line.split()[0] for line in out.splitlines() if line.endswith(".sh")}
+    assert modes, "no scripts found"
+    bad = sorted(p for p, m in modes.items() if m != "100755")
+    assert not bad, f"not executable in git (a fresh server clone cannot run them): {bad}"

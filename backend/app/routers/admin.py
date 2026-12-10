@@ -26,7 +26,7 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 @router.post("/login")
-async def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     check_login_allowed(request, body.email)
     user = db.query(User).filter(User.email == body.email).first()
     if not user or not verify_password(body.password, user.hashed_password):
@@ -47,11 +47,11 @@ async def admin_login(body: LoginRequest, request: Request, response: Response, 
 
 
 @router.get("/session")
-async def admin_session(request: Request, db: Session = Depends(get_db)):
+def admin_session(request: Request, db: Session = Depends(get_db)):
     """Quiet 'am I already signed in?' check for the admin page (always 200, so the
     browser console stays clean when nobody is signed in)."""
     try:
-        user = await get_current_user(request=request, token=None, db=db)
+        user = get_current_user(request=request, token=None, db=db)
     except HTTPException:
         return {"logged_in": False}
     except Exception:
@@ -65,7 +65,7 @@ def _new_temp_password() -> str:
 
 
 @router.post("/logout")
-async def admin_logout(response: Response):
+def admin_logout(response: Response):
     response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
     return {"ok": True}
 
@@ -75,7 +75,7 @@ async def admin_logout(response: Response):
 # ---------------------------------------------------------------------------
 
 @router.post("/shops")
-async def create_shop(
+def create_shop(
     body: dict,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -182,7 +182,7 @@ async def create_shop(
 
 
 @router.post("/shops/{shop_id}/reset-owner-password")
-async def admin_reset_owner_password(
+def admin_reset_owner_password(
     shop_id: int,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -203,7 +203,7 @@ async def admin_reset_owner_password(
 
 
 @router.post("/shops/{shop_id}/pairing-code")
-async def admin_generate_pairing_code(
+def admin_generate_pairing_code(
     shop_id: int,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -227,7 +227,7 @@ async def admin_generate_pairing_code(
 # ---------------------------------------------------------------------------
 
 @router.get("/shops")
-async def list_shops(
+def list_shops(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -260,7 +260,7 @@ async def list_shops(
 # ---------------------------------------------------------------------------
 
 @router.patch("/shops/{shop_id}")
-async def update_shop(
+def update_shop(
     shop_id: int,
     body: dict,
     _: User = Depends(require_admin),
@@ -307,7 +307,7 @@ async def update_shop(
 # ---------------------------------------------------------------------------
 
 @router.post("/shops/{shop_id}/users")
-async def add_user_to_shop(
+def add_user_to_shop(
     shop_id: int,
     body: dict,
     _: User = Depends(require_admin),
@@ -353,7 +353,7 @@ async def add_user_to_shop(
 # ---------------------------------------------------------------------------
 
 @router.get("/commission")
-async def get_commission(
+def get_commission(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -402,7 +402,7 @@ async def get_commission(
 
 
 @router.post("/shops/{shop_id}/settle-commission")
-async def settle_shop_commission(
+def settle_shop_commission(
     shop_id: int,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),

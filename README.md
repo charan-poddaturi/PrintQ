@@ -152,4 +152,6 @@ cd ..; pytest agent -q           # agent (fake printers)
 python tools\netsim\browser_resilience.py   # real browser: offline upload resume, offline dashboard clicks, slow 3G
 python tools\netsim\e2e_fake_printers.py    # real server + real agent, two fake printers
 ```
+Capacity: see `docs/CAPACITY.md` (how many shops one server handles) and `tools/netsim/load_test.py` (needs a throwaway Postgres: `LOADTEST_DATABASE_URL=postgresql+psycopg2://... python ../tools/netsim/load_test.py`, run from `backend`).
+
 The two `tools\netsim` scripts need `pip install playwright` + `playwright install chromium`; set `BACKEND_PYTHON` to the backend venv's python.

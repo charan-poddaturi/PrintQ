@@ -91,7 +91,7 @@ def decode_access_token(token: str) -> dict:
         )
 
 
-async def get_current_user(
+def get_current_user(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),

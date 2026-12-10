@@ -25,7 +25,7 @@ class ChangePasswordRequest(BaseModel):
 
 
 @router.post("/change-password")
-async def change_password(
+def change_password(
     body: ChangePasswordRequest,
     request: Request,
     response: Response,

@@ -108,6 +108,11 @@ def validate_runtime_security():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting PrintQ API...")
+    # Every request that is allowed in (uvicorn --limit-concurrency, 300) must be able to get a worker
+    # thread. If threads ran out while requests holding database connections waited for one, the
+    # server would freeze until the pool timeout. Keep tokens > the concurrency limit.
+    import anyio.to_thread
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 400
     validate_runtime_security()
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info(f"Upload dir: {settings.UPLOAD_DIR}")

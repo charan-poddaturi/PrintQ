@@ -36,7 +36,7 @@ AGENT_ONLINE_SECONDS = 30
 # ---------------------------------------------------------------------------
 
 @router.post("/auth/login", response_model=TokenResponse)
-async def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     check_login_allowed(request, body.email)
     user = db.query(User).filter(User.email == body.email).first()
     if not user or not verify_password(body.password, user.hashed_password):
@@ -97,7 +97,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("/queue")
-async def get_queue(
+def get_queue(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -403,7 +403,7 @@ def update_job_payment(
 # ---------------------------------------------------------------------------
 
 @router.get("/reports/daily")
-async def daily_report(
+def daily_report(
     days: int = 30,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -448,7 +448,7 @@ async def daily_report(
 # ---------------------------------------------------------------------------
 
 @router.get("/shop/settings")
-async def get_shop_settings(
+def get_shop_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -489,7 +489,7 @@ async def get_shop_settings(
 # ---------------------------------------------------------------------------
 
 @router.patch("/shop/settings")
-async def update_shop_settings(
+def update_shop_settings(
     body: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -543,7 +543,7 @@ async def update_shop_settings(
 # ---------------------------------------------------------------------------
 
 @router.get("/shop/qr-data")
-async def get_qr_data(
+def get_qr_data(
     request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -569,7 +569,7 @@ async def get_qr_data(
 
 
 @router.post("/shop/pairing-code")
-async def dashboard_generate_pairing_code(
+def dashboard_generate_pairing_code(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -602,7 +602,7 @@ def _require_shop(user: User, db: Session) -> Shop:
 # ===========================================================================
 
 @router.get("/pricing/rules")
-async def list_pricing_rules(
+def list_pricing_rules(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -628,7 +628,7 @@ async def list_pricing_rules(
 
 
 @router.post("/pricing/rules")
-async def create_pricing_rule(
+def create_pricing_rule(
     body: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -673,7 +673,7 @@ async def create_pricing_rule(
 
 
 @router.put("/pricing/rules/{rule_id}")
-async def update_pricing_rule(
+def update_pricing_rule(
     rule_id: int,
     body: dict,
     current_user: User = Depends(get_current_user),
@@ -704,7 +704,7 @@ async def update_pricing_rule(
 
 
 @router.delete("/pricing/rules/{rule_id}")
-async def delete_pricing_rule(
+def delete_pricing_rule(
     rule_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -727,7 +727,7 @@ async def delete_pricing_rule(
 # ===========================================================================
 
 @router.get("/pricing/binding")
-async def list_binding_options(
+def list_binding_options(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -742,7 +742,7 @@ async def list_binding_options(
 
 
 @router.post("/pricing/binding")
-async def create_binding_option(
+def create_binding_option(
     body: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -764,7 +764,7 @@ async def create_binding_option(
 
 
 @router.put("/pricing/binding/{opt_id}")
-async def update_binding_option(
+def update_binding_option(
     opt_id: int,
     body: dict,
     current_user: User = Depends(get_current_user),
@@ -788,7 +788,7 @@ async def update_binding_option(
 
 
 @router.delete("/pricing/binding/{opt_id}")
-async def delete_binding_option(
+def delete_binding_option(
     opt_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -809,7 +809,7 @@ async def delete_binding_option(
 # ===========================================================================
 
 @router.get("/pricing/paper")
-async def list_paper_options(
+def list_paper_options(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -825,7 +825,7 @@ async def list_paper_options(
 
 
 @router.post("/pricing/paper")
-async def create_paper_option(
+def create_paper_option(
     body: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -849,7 +849,7 @@ async def create_paper_option(
 
 
 @router.put("/pricing/paper/{opt_id}")
-async def update_paper_option(
+def update_paper_option(
     opt_id: int,
     body: dict,
     current_user: User = Depends(get_current_user),
@@ -876,7 +876,7 @@ async def update_paper_option(
 
 
 @router.delete("/pricing/paper/{opt_id}")
-async def delete_paper_option(
+def delete_paper_option(
     opt_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -897,7 +897,7 @@ async def delete_paper_option(
 # ---------------------------------------------------------------------------
 
 @router.get("/agent/status")
-async def agent_status(
+def agent_status(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -925,7 +925,7 @@ from app.models import CommissionLedger  # noqa: E402
 
 
 @router.get("/commission")
-async def commission_summary(
+def commission_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1036,7 +1036,7 @@ def trigger_reprint(
 # ---------------------------------------------------------------------------
 
 @router.get("/jobs/{job_id}/files/{file_id}/pdf")
-async def dashboard_download_pdf(
+def dashboard_download_pdf(
     job_id: int,
     file_id: str,
     current_user: User = Depends(get_current_user),
@@ -1110,7 +1110,7 @@ def dashboard_update_job_status(
 # ---------------------------------------------------------------------------
 
 @router.get("/queue/{job_id}")
-async def dashboard_job_detail(
+def dashboard_job_detail(
     job_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1188,7 +1188,7 @@ def _printers_payload(db: Session, shop_id: int) -> dict:
 
 
 @router.get("/printers")
-async def list_printers(
+def list_printers(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

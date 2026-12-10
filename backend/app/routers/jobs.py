@@ -59,7 +59,7 @@ def _get_print_ready_pdf(abs_pdf: str, jf: JobFile) -> tuple[str, str, int]:
 
 
 @router.post("/pair")
-async def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
+def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
     """Exchange a random one-time shop pairing code for agent credentials."""
     code = str(body.get("pairing_code") or "").strip()
     enforce_rate_limit(request, "pair_ip", settings.RATE_LIMIT_PAIR_PER_MIN, window_seconds=60)
@@ -204,7 +204,7 @@ def _job_to_dict(job: Job, db: Session) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("")
-async def list_jobs(
+def list_jobs(
     request: Request,
     status: str = None,
     agent_poll: bool = False,
@@ -249,7 +249,7 @@ async def list_jobs(
 # ---------------------------------------------------------------------------
 
 @router.get("/{job_id}")
-async def get_job(
+def get_job(
     job_id: int,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
@@ -272,7 +272,7 @@ VALID_STATUSES = {
 
 
 @router.patch("/{job_id}/status")
-async def update_job_status(
+def update_job_status(
     job_id: int,
     body: dict,
     shop: Shop = Depends(get_shop_by_api_key),
@@ -335,7 +335,7 @@ async def update_job_status(
 # ---------------------------------------------------------------------------
 
 @router.post("/heartbeat")
-async def heartbeat(
+def heartbeat(
     body: HeartbeatIn,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
@@ -436,7 +436,7 @@ def _parse_range_header(range_hdr: str, total_size: int) -> tuple[int, int] | No
 
 
 @router.get("/{job_id}/files/{file_id}/pdf")
-async def stream_pdf(
+def stream_pdf(
     job_id: int,
     file_id: str,
     request: Request,

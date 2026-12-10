@@ -29,7 +29,7 @@ _RE_CREDIT = re.compile(r"\b(credited|credit|received|deposited|cr)\b", re.I)
 
 
 @upi_router.post("/api/upi-webhook/{shop_slug}")
-async def upi_notification_webhook(
+def upi_notification_webhook(
     shop_slug: str,
     body: dict,
     x_api_key: str = Header(...),

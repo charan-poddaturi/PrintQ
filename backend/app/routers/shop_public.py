@@ -12,6 +12,7 @@ import urllib.parse
 import uuid
 from datetime import datetime, date
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Header, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from sqlalchemy import and_, func, or_, text as sa_text
@@ -128,7 +129,7 @@ def _inject_shop_config(html: str, script_tag: str) -> str:
 
 @router.get("", include_in_schema=False)
 @router.get("/", include_in_schema=False)
-async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_db)):
+def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_db)):
     shop = get_shop_or_404(shop_slug, db)
     accept = request.headers.get("accept", "")
 
@@ -150,7 +151,7 @@ async def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_
 # ---------------------------------------------------------------------------
 
 @router.get("/config")
-async def shop_config(shop_slug: str, db: Session = Depends(get_db)):
+def shop_config(shop_slug: str, db: Session = Depends(get_db)):
     shop = get_shop_or_404(shop_slug, db)
     return _shop_config_json(shop, db)
 
@@ -263,13 +264,18 @@ async def upload_file(
 ):
     from fastapi import UploadFile
     enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN, subject_key=f"upload:{shop_slug}")
-    shop = get_shop_or_404(shop_slug, db)
-    _require_open_shop(shop)
-
+    # Receive the body first: no database connection may be held while we wait for a slow phone.
     form = await request.form()
     upload: UploadFile = form.get("file")
     if not upload:
         raise HTTPException(status_code=422, detail="No file field in form data")
+    # The database and disk work runs in a worker thread so it never blocks other requests.
+    return await run_in_threadpool(_store_uploaded_file, shop_slug, upload, db, background_tasks)
+
+
+def _store_uploaded_file(shop_slug, upload, db: Session, background_tasks: BackgroundTasks):
+    shop = get_shop_or_404(shop_slug, db)
+    _require_open_shop(shop)
 
     filename = pathlib.Path(upload.filename or "upload").name
     _validate_upload_ext_and_size(shop, filename)
@@ -283,7 +289,7 @@ async def upload_file(
     max_bytes = shop.max_file_size_mb * 1024 * 1024
     total_bytes = 0
     with open(abs_path, "wb") as out:
-        while chunk := await upload.read(1024 * 1024):
+        while chunk := upload.file.read(1024 * 1024):
             total_bytes += len(chunk)
             if total_bytes > max_bytes:
                 out.close()
@@ -350,7 +356,7 @@ def chunk_upload_init(
 
 
 @router.get("/upload-chunk/{upload_id}/status")
-async def chunk_upload_status(
+def chunk_upload_status(
     shop_slug: str,
     upload_id: str,
     request: Request,
@@ -391,10 +397,24 @@ async def chunk_upload_part(
     db: Session = Depends(get_db),
 ):
     enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
-    shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum() or chunk_index < 0:
         raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index")
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > CHUNK_SIZE_BYTES * 2:
+        raise HTTPException(status_code=400, detail="Chunk too large")
+    # Receive the body first: no database connection may be held while we wait for a slow phone.
+    data = await request.body()
+    if len(data) > CHUNK_SIZE_BYTES * 2:
+        raise HTTPException(status_code=400, detail="Chunk too large")
+    chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
+    return await run_in_threadpool(_save_chunk, shop_slug, upload_id, chunk_index, data, chunk_sha, db)
 
+
+def _save_chunk(shop_slug: str, upload_id: str, chunk_index: int, data: bytes, expected_chunk_sha: str, db: Session):
+    shop = get_shop_or_404(shop_slug, db)
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
     meta_path = os.path.join(chunk_dir, "meta.json")
     if not os.path.exists(meta_path):
@@ -405,17 +425,12 @@ async def chunk_upload_part(
     if meta.get("shop_id") != shop.id:
         raise HTTPException(status_code=403, detail="Forbidden")
 
-    part_path = os.path.join(chunk_dir, f"part_{chunk_index:06d}")
-    data = await request.body()
-    if len(data) > CHUNK_SIZE_BYTES * 2:
-        raise HTTPException(status_code=400, detail="Chunk too large")
-
-    expected_chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
     if expected_chunk_sha:
         actual_chunk_sha = hashlib.sha256(data).hexdigest()
         if not safe_equal(actual_chunk_sha, expected_chunk_sha):
             raise HTTPException(status_code=400, detail="Chunk checksum mismatch")
 
+    part_path = os.path.join(chunk_dir, f"part_{chunk_index:06d}")
     tmp_part = f"{part_path}.tmp"
     with open(tmp_part, "wb") as pf:
         pf.write(data)
@@ -533,7 +548,7 @@ def chunk_upload_complete(
 # ---------------------------------------------------------------------------
 
 @router.get("/files/{job_file_id}")
-async def get_uploaded_file_status(
+def get_uploaded_file_status(
     shop_slug: str,
     job_file_id: str,
     secret: str | None = Query(default=None),
@@ -559,7 +574,7 @@ async def get_uploaded_file_status(
 
 
 @router.get("/files/{job_file_id}/thumbnail")
-async def get_signed_thumbnail(
+def get_signed_thumbnail(
     shop_slug: str,
     job_file_id: str,
     sig: str,
@@ -590,7 +605,7 @@ async def get_signed_thumbnail(
 # ---------------------------------------------------------------------------
 
 @router.post("/price-preview", response_model=PriceCalcResponse)
-async def price_preview(
+def price_preview(
     shop_slug: str,
     body: PriceCalcRequest,
     db: Session = Depends(get_db),
@@ -973,7 +988,7 @@ def create_job(
 # ---------------------------------------------------------------------------
 
 @router.get("/jobs/{token}/status", response_model=JobStatusOut)
-async def job_status(shop_slug: str, token: str, request: Request, db: Session = Depends(get_db)):
+def job_status(shop_slug: str, token: str, request: Request, db: Session = Depends(get_db)):
     shop = get_shop_or_404(shop_slug, db)
     job = (
         db.query(Job)
@@ -1006,7 +1021,7 @@ async def job_status(shop_slug: str, token: str, request: Request, db: Session =
 
 
 @router.get("/jobs/{token}/upi-qr.svg")
-async def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_db)):
+def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_db)):
     """Tiny (~1.5 KB) inline SVG UPI QR pre-filled with exact ₹ amount + Token."""
     shop = get_shop_or_404(shop_slug, db)
     if not shop.upi_id:
@@ -1128,7 +1143,7 @@ def customer_pay_intent(
 
 
 @router.post("/my-orders")
-async def get_consumer_orders(
+def get_consumer_orders(
     shop_slug: str,
     body: dict,
     request: Request,

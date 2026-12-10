@@ -3663,3 +3663,31 @@ def test_admin_command_line_reset_works():
     assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": new_pw}).status_code == 200
     with pytest.raises(SystemExit):
         reset_admin_password.reset("no-such-admin@printq.local")
+
+
+def test_burst_of_simultaneous_requests_all_succeed():
+    """Smoke test (SQLite). The real regression guard is tools/netsim/load_test.py on PostgreSQL: database work used to run on the event loop, so ~20 simultaneous requests used up the
+    connection pool and the whole server froze until the 30 s pool timeout (500 shops would hit this daily)."""
+    import concurrent.futures as cf
+
+    shop = _new_shop("burst")
+    auth = _login(shop)
+    chunk = os.urandom(300 * 1024)
+
+    def hit(i: int) -> int:
+        if i % 3 == 0:
+            return requests.get(f"{BASE}/api/dashboard/queue", headers=auth, timeout=25).status_code
+        if i % 3 == 1:
+            return requests.get(f"{BASE}/s/{shop['slug']}/config", timeout=25).status_code
+        up = requests.post(f"{BASE}/s/{shop['slug']}/upload-chunk/init",
+                           json={"filename": "b.pdf", "total_size": len(chunk), "chunk_size": 262144}, timeout=25)
+        if up.status_code != 200:
+            return up.status_code
+        return requests.put(f"{BASE}/s/{shop['slug']}/upload-chunk/{up.json()['upload_id']}/0", data=chunk, timeout=25).status_code
+
+    t0 = time.time()
+    with cf.ThreadPoolExecutor(90) as ex:
+        codes = list(ex.map(hit, range(270)))
+    took = time.time() - t0
+    assert set(codes) == {200}, {c: codes.count(c) for c in set(codes)}
+    assert took < 40, f"server stalled: {took:.0f}s for 270 requests"

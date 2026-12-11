@@ -17,7 +17,7 @@ Everything runs on ONE Windows laptop: the server, the agent and the printers. P
 
 ## Every time
 1. Double-click `start_lan_demo.bat` and leave the window open.
-2. Open `http://localhost:8000/dashboard`, log in (`staff@test-shop.local` / `staff123`), **Settings**, **Generate Pairing Code**.
+2. Open `http://localhost:8000/dashboard`, log in (`staff@test-shop.local` / `staff123`), the **QR Code** tab, **Generate Pairing Code**.
 3. PowerShell, in the PrintQ folder:
    ```powershell
    .venv\Scripts\Activate.ps1

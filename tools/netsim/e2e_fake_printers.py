@@ -18,6 +18,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import re
 import sys
 import tempfile
 import textwrap
@@ -209,6 +210,10 @@ def main() -> int:
             on = [x["printer"] for x in printed() if x["file"].startswith(f"job_{j_ov}_")]
             check("4b that file printed on the chosen printer", bool(ok) and on == ["Epson Colour"], f"{on} {status_of(j_ov)}")
             state.write_text("{}")
+
+            copies = sorted(x.name for x in (t / "cache" / "orders").glob("*.pdf")) if (t / "cache" / "orders").exists() else []
+            check("4c readable copies named after the customer were saved for every printed order",
+                  len(copies) >= 4 and all(re.match(r"^.+_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[A-Za-z0-9-]+(_\d+)?\.pdf$", c) for c in copies), str(copies))
 
             check("5a no traceback in server log", "Traceback" not in (t / "server.log").read_text(errors="ignore"), (t / "server.log").read_text(errors="ignore")[-500:])
             agent_text = (t / "agent.log").read_text(errors="ignore") if (t / "agent.log").exists() else ""

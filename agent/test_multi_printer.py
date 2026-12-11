@@ -797,3 +797,102 @@ def test_find_sumatra_looks_in_the_usual_install_folders(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ag, "SUMATRA_PATH", str(exe))
     assert ag.find_sumatra() == str(exe)                 # an explicit config path wins over both
+
+
+# ── readable copies of order files: cache/orders/Name_date_time_token.pdf ─────────────────────
+
+def _order(**kw):
+    job = {"id": 6, "token_number": "H-006", "customer_name": "Charan", "created_at": "2026-12-11T10:30:00",
+           "files": [{"id": 6}]}
+    job.update(kw)
+    return job
+
+
+def test_named_copy_uses_customer_name_and_shop_clock(tmp_path, monkeypatch):
+    import os, time
+    if not hasattr(time, "tzset"):
+        pytest.skip("needs time.tzset (Linux/macOS); the logic is the same on Windows")
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(ag, "NAMED_COPIES", True)
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        src = tmp_path / "job_6_file_6.pdf"
+        src.write_bytes(b"%PDF-1.4 test")
+        job = _order()
+        dest = ag.save_named_copy(job, job["files"][0], src)
+        # the server's 10:30 is UTC, the shop clock is UTC+5:30
+        assert dest == tmp_path / "orders" / "Charan_2026-12-11_16-00_H-006.pdf"
+        assert dest.read_bytes() == b"%PDF-1.4 test"
+        assert ag.save_named_copy(job, job["files"][0], src) == dest          # second call changes nothing
+        assert sorted(p.name for p in (tmp_path / "orders").iterdir()) == ["Charan_2026-12-11_16-00_H-006.pdf"]
+    finally:
+        monkeypatch.delenv("TZ", raising=False)
+        time.tzset()
+
+
+def test_named_copy_safe_names_and_multi_file_orders(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(ag, "NAMED_COPIES", True)
+    assert ag._safe_name('Ravi: "Kumar" / <A|B>?*') == "Ravi_Kumar_A_B"
+    assert ag._safe_name("   ") == "Customer" and ag._safe_name(None) == "Customer"
+    assert ag._safe_name("రవి కుమార్") == "రవి_కుమార్"          # other languages stay readable
+    assert len(ag._safe_name("x" * 200)) <= 40
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"x")
+    job = _order(customer_name='A/B', files=[{"id": 1}, {"id": 2}, {"id": 3}])
+    names = {ag.save_named_copy(job, f, src).name for f in job["files"]}
+    assert len(names) == 3 and all(n.startswith("A_B_2026-12-11_") and n.endswith(".pdf") for n in names)
+    assert {n.rsplit("_", 1)[1] for n in names} == {"1.pdf", "2.pdf", "3.pdf"}
+    # two orders by the same person in the same minute never overwrite each other
+    other = _order(id=7, token_number="H-007", customer_name='A/B')
+    assert ag.save_named_copy(other, other["files"][0], src).name != ag.save_named_copy(
+        _order(customer_name='A/B'), {"id": 6}, src).name
+
+
+def test_named_copy_never_breaks_printing_and_can_be_switched_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path)
+    src = tmp_path / "a.pdf"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(ag, "NAMED_COPIES", False)
+    assert ag.save_named_copy(_order(), {"id": 6}, src) is None
+    assert not (tmp_path / "orders").exists()
+    monkeypatch.setattr(ag, "NAMED_COPIES", True)
+    assert ag.save_named_copy(_order(), {"id": 6}, None) is None                         # no file yet
+    assert ag.save_named_copy(_order(created_at="garbage"), {"id": 6}, src) is not None  # bad time: still saved
+    assert ag.save_named_copy(None, {"id": 6}, src) is None                              # broken input: no exception
+    (tmp_path / "blocker").write_text("a file where the folder should be")
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path / "blocker")
+    assert ag.save_named_copy(_order(), {"id": 6}, src) is None                          # unwritable: no exception
+
+
+def test_named_copies_are_deleted_after_24_hours_with_the_cache(tmp_path):
+    import os, time
+    (tmp_path / "orders").mkdir()
+    old_pdf, old_copy = tmp_path / "job_1_file_1.pdf", tmp_path / "orders" / "Old_2026-12-10_09-00_H-001.pdf"
+    new_pdf, new_copy = tmp_path / "job_2_file_2.pdf", tmp_path / "orders" / "New_2026-12-11_09-00_H-002.pdf"
+    for p in (old_pdf, old_copy, new_pdf, new_copy):
+        p.write_bytes(b"x")
+    long_ago = time.time() - 25 * 3600
+    for p in (old_pdf, old_copy):
+        os.utime(p, (long_ago, long_ago))
+    assert ag.cleanup_pdf_cache(tmp_path, 24) == 2
+    assert not old_pdf.exists() and not old_copy.exists()
+    assert new_pdf.exists() and new_copy.exists()
+
+
+def test_predownload_saves_the_readable_copy_when_an_order_reaches_the_queue(tmp_path, monkeypatch):
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(ag, "NAMED_COPIES", True)
+    monkeypatch.setattr(ag, "ENABLE_PREDOWNLOAD", True)
+    monkeypatch.setattr(ag, "_server_predownload_enabled", True)
+
+    def fake_download(job_id, file_id, expected_sha256=""):
+        p = tmp_path / f"job_{job_id}_file_{file_id}.pdf"
+        p.write_bytes(b"%PDF")
+        return p
+    monkeypatch.setattr(ag, "download_file", fake_download)
+    job = _order()
+    job["files"] = [{"id": 6, "upload_status": "ready"}]
+    assert ag.predownload_queued_jobs([job]) == 1
+    assert [p.name.split("_H-")[0].rsplit("_", 2)[0] for p in (tmp_path / "orders").iterdir()] == ["Charan"]

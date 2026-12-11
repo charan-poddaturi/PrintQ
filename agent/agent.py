@@ -35,7 +35,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -83,6 +83,8 @@ AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "false").strip().lower()
 AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
 CACHE_DIR           = Path(CFG["agent"].get("cache_dir", "./cache"))
+# Readable copy of every order file ("Charan_2026-12-11_16-32_H-006.pdf") in cache/orders, deleted after 24 h
+NAMED_COPIES        = CFG["agent"].get("named_copies", "true").strip().lower() in ("1", "true", "yes", "on")
 DB_PATH             = Path(CFG["agent"].get("db_path", "./agent_state.db"))
 LOG_FILE            = CFG["agent"].get("log_file", "./agent.log")
 # Several printers print at the same time (one worker per printer). false = one file at a time.
@@ -943,11 +945,63 @@ def predownload_queued_jobs(jobs: list[dict], max_prefetch: int = 3) -> int:
             if target.exists() and target.stat().st_size > 0:
                 continue
             try:
-                if download_file(jid, fid, expected_sha256=jf.get("file_sha256") or "") is not None:
+                got = download_file(jid, fid, expected_sha256=jf.get("file_sha256") or "")
+                if got is not None:
                     prefetched += 1
+                    save_named_copy(j, jf, got)
             except Exception as exc:
                 log.debug("Pre-download skipped for job %s file %s: %s", jid, fid, exc)
     return prefetched
+
+
+_BAD_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+def _safe_name(text: str, limit: int = 40) -> str:
+    """Customer name made safe for a Windows file name (any language kept; no \\ / : * ? \" < > |)."""
+    t = _BAD_NAME_CHARS.sub(" ", str(text or ""))
+    t = re.sub(r"\s+", "_", t.strip()).strip("._ ")
+    return t[:limit].strip("._ ") or "Customer"
+
+def _order_local_time(created_at) -> datetime:
+    """The order time on the shop PC's clock. The server sends UTC without a time zone label."""
+    try:
+        dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone()
+    except Exception:
+        return datetime.now()
+
+def named_copy_path(job: dict, jf: dict) -> Path:
+    when = _order_local_time(job.get("created_at")).strftime("%Y-%m-%d_%H-%M")
+    base = f"{_safe_name(job.get('customer_name'))}_{when}_{_safe_name(job.get('token_number') or 'J' + str(job.get('id')), 20)}"
+    files = job.get("files") or []
+    if len(files) > 1:
+        ids = [f.get("id") for f in files]
+        base += f"_{ids.index(jf.get('id')) + 1 if jf.get('id') in ids else 1}"
+    return CACHE_DIR / "orders" / f"{base}.pdf"
+
+def save_named_copy(job: dict, jf: dict, pdf_path) -> Optional[Path]:
+    """Keep a readable copy of an order file next to the cache, e.g. cache/orders/Charan_2026-12-11_16-32_H-006.pdf.
+    A hard link where possible (no extra disk space). Never raises: printing must never depend on this."""
+    if not NAMED_COPIES or not pdf_path:
+        return None
+    try:
+        dest = named_copy_path(job, jf)
+        if dest.exists():
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(pdf_path, dest)
+        except OSError:
+            tmp = dest.with_suffix(".part")
+            shutil.copy2(pdf_path, tmp)
+            os.replace(tmp, dest)
+        log.info("Saved copy: %s", dest)
+        return dest
+    except Exception as exc:
+        log.debug("Named copy skipped: %s", exc)
+        return None
 
 
 def cleanup_pdf_cache(cache_dir: Path = CACHE_DIR, max_age_hours: int = 24) -> int:
@@ -956,13 +1010,14 @@ def cleanup_pdf_cache(cache_dir: Path = CACHE_DIR, max_age_hours: int = 24) -> i
         return 0
     cutoff = time.time() - (max_age_hours * 3600)
     removed = 0
-    for p in cache_dir.glob("job_*_file_*.pdf"):
-        try:
-            if p.stat().st_mtime < cutoff:
-                p.unlink(missing_ok=True)
-                removed += 1
-        except OSError:
-            pass
+    for pattern in ("job_*_file_*.pdf", "orders/*.pdf", "orders/*.part"):
+        for p in cache_dir.glob(pattern):
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except OSError:
+                pass
     return removed
 
 # ── Build print settings string ───────────────────────────────────────────────
@@ -1681,6 +1736,7 @@ class PrintEngine:
             log.error("Skipping file %s - download failed", file_id)
             ok = False
         else:
+            save_named_copy(job, task.jf, pdf_path)
             try:
                 ok = bool(print_file(pdf_path, task.opts, task.copies, printer=task.printer))
             except Exception as exc:

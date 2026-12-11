@@ -1138,9 +1138,20 @@ if (!window.SHOP_CONFIG) {
     }
   }
 
-  function directUpload(file, idx) {
+  async function directUpload(file, idx) {
     const fd = new FormData();
-    fd.append('file', file);
+    // Read the (small) file into memory first. Chrome on Android aborts a raw File upload with a generic
+    // "network error" when the file came from Drive / the Files app and its handle goes stale.
+    try {
+      fd.append('file', new Blob([await file.arrayBuffer()], { type: file.type || 'application/octet-stream' }), file.name);
+    } catch (e) {
+      if (!uploadedFiles[idx]) return;
+      uploadedFiles[idx].status = 'error';
+      uploadedFiles[idx].error  = 'Could not read this file. Pick it again from your phone storage.';
+      renderFileList();
+      return;
+    }
+    if (!uploadedFiles[idx]) return;
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/s/${C.shop_slug}/upload-file`);
@@ -1182,7 +1193,7 @@ if (!window.SHOP_CONFIG) {
     xhr.onerror = function () {
       if (!uploadedFiles[idx]) return;
       uploadedFiles[idx].status = 'error';
-      uploadedFiles[idx].error  = 'Network error during upload';
+      uploadedFiles[idx].error  = 'Could not reach the shop. Check the Wi-Fi, then tap Retry.';
       renderFileList();
     };
 

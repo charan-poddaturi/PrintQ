@@ -57,6 +57,12 @@ def process_job_file(job_file_id: int):
         with _CONVERSION_SEMAPHORE:
             pdf_abs_path = file_handler.convert_to_pdf(full_input_path, settings.UPLOAD_DIR)
             page_count = file_handler.count_pages(pdf_abs_path)
+            if page_count <= 0:
+                raise ValueError("Document could not be read, is encrypted, or contains 0 pages")
+            if page_count > settings.MAX_PAGES_PER_FILE:
+                raise ValueError(
+                    f"Document has {page_count} pages, exceeding max allowed ({settings.MAX_PAGES_PER_FILE} pages)"
+                )
 
             import pathlib
             pdf_rel = os.path.relpath(pdf_abs_path, os.path.abspath(settings.UPLOAD_DIR))
@@ -74,6 +80,9 @@ def process_job_file(job_file_id: int):
         job_file.upload_status = "ready"
         db.commit()
         db.refresh(job_file)
+
+        if job_file.job_id is None:
+            return
 
         # 8. Reload all JobFiles for this job and the Shop
         job = db.query(Job).filter(Job.id == job_file.job_id).first()

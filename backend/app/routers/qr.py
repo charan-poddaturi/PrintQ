@@ -17,7 +17,7 @@ _QR_CACHE: dict[tuple[str, str], bytes] = {}
 
 
 @router.get("/{shop_slug}/qr.png")
-async def shop_qr_png(shop_slug: str, request: Request, db: Session = Depends(get_db)):
+def shop_qr_png(shop_slug: str, request: Request, db: Session = Depends(get_db)):
     shop = db.query(Shop).filter(Shop.slug == shop_slug, Shop.is_active == True).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")

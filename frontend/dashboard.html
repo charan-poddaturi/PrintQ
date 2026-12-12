@@ -4,37 +4,37 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PrintQ — Shop Dashboard</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%234F46E5'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      --indigo: #4F46E5;
-      --indigo-dark: #3730A3;
-      --indigo-light: #EEF2FF;
-      --grey-50: #F9FAFB;
-      --grey-100: #F3F4F6;
-      --grey-200: #E5E7EB;
-      --grey-300: #D1D5DB;
-      --grey-400: #9CA3AF;
-      --grey-600: #4B5563;
-      --grey-700: #374151;
-      --grey-800: #1F2937;
+      --indigo: #18181B;
+      --indigo-dark: #27272A;
+      --indigo-light: #F4F4F5;
+      --grey-50: #FAFAFA;
+      --grey-100: #F4F4F5;
+      --grey-200: #E4E4E7;
+      --grey-300: #D4D4D8;
+      --grey-400: #A1A1AA;
+      --grey-600: #52525B;
+      --grey-700: #3F3F46;
+      --grey-800: #18181B;
       --green: #16A34A;
-      --green-dark: #14532D;
-      --green-light: #DCFCE7;
+      --green-dark: #15803D;
+      --green-light: #F0FDF4;
       --red: #DC2626;
-      --red-light: #FEE2E2;
+      --red-light: #FEF2F2;
       --amber: #D97706;
-      --amber-light: #FEF3C7;
+      --amber-light: #FFFBEB;
       --blue: #2563EB;
-      --blue-light: #DBEAFE;
-      --radius: 10px;
-      --shadow: 0 1px 3px rgba(0,0,0,.08);
-      --shadow-md: 0 4px 6px -1px rgba(0,0,0,.08);
+      --blue-light: #EFF6FF;
+      --radius: 14px;
+      --shadow: 0 1px 2px rgba(0,0,0,.03);
+      --shadow-md: 0 8px 24px rgba(0,0,0,.06);
     }
 
-    body { font-family: system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background: var(--grey-50); color: var(--grey-800); min-height: 100vh; }
+    body { font-family: system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background: var(--grey-50); color: var(--grey-800); min-height: 100vh; -webkit-font-smoothing: antialiased; }
 
     /* ── Login ── */
     #login-screen {
@@ -43,99 +43,99 @@
     }
     .login-card {
       background: #fff; border-radius: 16px; border: 1px solid var(--grey-200);
-      box-shadow: var(--shadow-md); padding: 36px 32px; width: 100%; max-width: 400px;
+      padding: 32px 28px; width: 100%; max-width: 390px;
     }
     .login-logo { text-align: center; margin-bottom: 24px; }
-    .login-logo .logo-mark { font-size: 36px; }
-    .login-logo h1 { font-size: 22px; font-weight: 800; color: var(--grey-800); }
-    .login-logo p  { font-size: 13px; color: var(--grey-400); }
+    .login-logo .logo-mark { width: 40px; height: 40px; border-radius: 10px; background: var(--indigo); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 18px; margin-bottom: 10px; }
+    .login-logo h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: var(--grey-800); }
+    .login-logo p  { font-size: 13px; color: var(--grey-600); margin-top: 4px; }
 
     /* ── App Shell ── */
     #app-screen { display: none; }
 
     /* Header */
     .app-header {
-      background: var(--indigo); color: #fff; padding: 0 20px;
-      display: flex; align-items: center; gap: 12px; height: 56px;
-      position: sticky; top: 0; z-index: 200; box-shadow: var(--shadow-md);
+      background: rgba(255,255,255,.92); backdrop-filter: blur(8px); color: var(--grey-800);
+      border-bottom: 1px solid var(--grey-200); padding: 0 20px;
+      display: flex; align-items: center; gap: 10px; height: 56px;
+      position: sticky; top: 0; z-index: 200;
     }
-    .app-header .brand { font-weight: 800; font-size: 18px; letter-spacing: -.3px; }
-    .app-header .shop-name { font-size: 13px; opacity: .8; }
+    .app-header .brand { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
+    .app-header .shop-name { font-size: 12px; color: var(--grey-600); }
     .header-spacer { flex: 1; }
     .agent-dot {
-      width: 10px; height: 10px; border-radius: 50%; background: #22C55E;
-      border: 2px solid rgba(255,255,255,.4); flex-shrink: 0;
+      width: 8px; height: 8px; border-radius: 50%; background: #22C55E; flex-shrink: 0;
     }
     .agent-dot.offline { background: #EF4444; }
-    .agent-label { font-size: 12px; opacity: .9; }
+    .agent-label { font-size: 12px; color: var(--grey-600); font-weight: 500; }
 
     /* Tabs */
     .tab-bar {
       background: #fff; border-bottom: 1px solid var(--grey-200);
       display: flex; overflow-x: auto; position: sticky; top: 56px; z-index: 100;
-      scrollbar-width: none;
+      scrollbar-width: none; padding: 0 12px;
     }
     .tab-bar::-webkit-scrollbar { display: none; }
     .tab-btn {
-      flex-shrink: 0; padding: 14px 20px; border: none; background: none;
-      font-size: 14px; font-weight: 600; color: var(--grey-400); cursor: pointer;
-      border-bottom: 3px solid transparent; transition: all .15s; font-family: inherit;
+      flex-shrink: 0; padding: 13px 16px; border: none; background: none;
+      font-size: 13.5px; font-weight: 500; color: var(--grey-600); cursor: pointer;
+      border-bottom: 2px solid transparent; transition: all .15s; font-family: inherit;
       white-space: nowrap;
     }
-    .tab-btn.active { color: var(--indigo); border-bottom-color: var(--indigo); }
-    .tab-btn:hover:not(.active) { color: var(--grey-700); background: var(--grey-50); }
+    .tab-btn.active { color: var(--grey-800); font-weight: 600; border-bottom-color: var(--grey-800); }
+    .tab-btn:hover:not(.active) { color: var(--grey-800); }
 
     /* Tab panels */
-    .tab-panel { display: none; padding: 20px; max-width: 1200px; margin: 0 auto; }
+    .tab-panel { display: none; padding: 20px; max-width: 1180px; margin: 0 auto; }
     .tab-panel.active { display: block; }
 
     /* Form elements */
-    .form-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
-    .label { font-size: 12px; font-weight: 600; color: var(--grey-600); text-transform: uppercase; letter-spacing: .4px; }
+    .form-group { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
+    .label { font-size: 12px; font-weight: 500; color: var(--grey-600); }
     .input, .select {
-      width: 100%; padding: 9px 12px; border: 1.5px solid var(--grey-300);
-      border-radius: 8px; font-size: 14px; font-family: inherit; color: var(--grey-800);
-      background: #fff; outline: none; transition: border-color .15s, box-shadow .15s;
+      width: 100%; padding: 9px 12px; border: 1px solid var(--grey-300);
+      border-radius: 10px; font-size: 14px; font-family: inherit; color: var(--grey-800);
+      background: #fff; outline: none; transition: border-color .15s;
     }
     .input:focus, .select:focus {
-      border-color: var(--indigo); box-shadow: 0 0 0 3px rgba(79,70,229,.12);
+      border-color: var(--indigo);
     }
 
     /* Buttons */
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600;
-      cursor: pointer; border: 1.5px solid transparent; transition: all .15s;
+      padding: 9px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 500;
+      cursor: pointer; border: 1px solid transparent; transition: all .15s;
       font-family: inherit; text-decoration: none;
     }
-    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
     .btn-primary   { background: var(--indigo); color: #fff; border-color: var(--indigo); }
     .btn-primary:hover:not(:disabled) { background: var(--indigo-dark); }
-    .btn-secondary { background: #fff; color: var(--grey-700); border-color: var(--grey-300); }
-    .btn-secondary:hover:not(:disabled) { background: var(--grey-100); }
-    .btn-sm        { padding: 5px 11px; font-size: 12px; border-radius: 6px; }
-    .btn-ghost     { background: none; border: none; color: var(--grey-400); cursor: pointer; font-family: inherit; font-size: 13px; }
+    .btn-secondary { background: #fff; color: var(--grey-700); border-color: var(--grey-200); }
+    .btn-secondary:hover:not(:disabled) { background: var(--grey-100); border-color: var(--grey-300); }
+    .btn-sm        { padding: 5px 11px; font-size: 12px; border-radius: 8px; }
+    .btn-ghost     { background: none; border: none; color: var(--grey-600); cursor: pointer; font-family: inherit; font-size: 13px; }
     .btn-ghost:hover { color: var(--red); }
     .btn-block     { width: 100%; }
 
     /* Alerts */
-    .alert { border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
-    .alert-error   { background: var(--red-light);   color: var(--red);   border-left: 4px solid var(--red); }
-    .alert-success { background: var(--green-light); color: var(--green); border-left: 4px solid var(--green); }
-    .alert-info    { background: var(--indigo-light);color: var(--indigo-dark);border-left:4px solid var(--indigo); }
+    .alert { border-radius: 10px; padding: 10px 14px; font-size: 13px; margin-bottom: 12px; border: 1px solid transparent; }
+    .alert-error   { background: var(--red-light);   color: var(--red);   border-color: #FECACA; }
+    .alert-success { background: var(--green-light); color: var(--green); border-color: #BBF7D0; }
+    .alert-info    { background: #F4F4F5; color: var(--grey-700); border-color: var(--grey-200); }
 
     /* Cards */
     .card {
       background: #fff; border-radius: var(--radius); border: 1px solid var(--grey-200);
-      box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px;
+      padding: 20px; margin-bottom: 16px;
     }
-    .card-title { font-weight: 700; font-size: 16px; margin-bottom: 14px; }
+    .card-title { font-weight: 600; font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 14px; }
 
     /* Toggle switch */
     .toggle-wrap { display: flex; align-items: center; gap: 10px; }
-    .toggle-label { font-size: 14px; font-weight: 600; color: var(--grey-700); }
+    .toggle-label { font-size: 13.5px; font-weight: 500; color: var(--grey-700); }
     .toggle {
-      position: relative; display: inline-block; width: 44px; height: 24px;
+      position: relative; display: inline-block; width: 42px; height: 22px;
     }
     .toggle input { opacity: 0; width: 0; height: 0; }
     .toggle-slider {
@@ -143,7 +143,7 @@
       border-radius: 999px; cursor: pointer; transition: background .2s;
     }
     .toggle-slider::before {
-      content: ''; position: absolute; width: 18px; height: 18px;
+      content: ''; position: absolute; width: 16px; height: 16px;
       left: 3px; top: 3px; background: #fff; border-radius: 50%;
       transition: transform .2s; box-shadow: var(--shadow);
     }
@@ -152,30 +152,26 @@
 
     /* Status badges */
     .badge {
-      display: inline-flex; align-items: center; padding: 2px 10px;
-      border-radius: 999px; font-size: 11px; font-weight: 700;
-      text-transform: uppercase; letter-spacing: .4px; white-space: nowrap;
+      display: inline-flex; align-items: center; padding: 2px 9px;
+      border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
     }
     .badge-grey      { background: var(--grey-100); color: var(--grey-600); }
     .badge-blue      { background: var(--blue-light); color: var(--blue); }
     .badge-amber     { background: var(--amber-light); color: var(--amber); }
     .badge-green     { background: var(--green-light); color: var(--green); }
-    .badge-dkgreen   { background: #14532D; color: #fff; }
+    .badge-dkgreen   { background: #18181B; color: #fff; }
     .badge-red       { background: var(--red-light); color: var(--red); }
-    .badge-new       { background: var(--indigo); color: #fff; font-size: 10px; padding: 1px 6px; vertical-align: middle; margin-left:4px; animation: badgePop .5s ease; }
-    @keyframes badgePop { from { transform: scale(0); } to { transform: scale(1); } }
+    .badge-new       { background: var(--indigo); color: #fff; font-size: 10px; padding: 1px 6px; vertical-align: middle; margin-left:4px; }
 
-    /* Priority field selector & row emphasis */
+    /* Priority selector & clean left-border accents */
     .prio-select {
-      padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 700;
-      font-family: inherit; cursor: pointer; outline: none; border: 1.5px solid var(--grey-300);
-      background: #fff; color: var(--grey-700); transition: border-color .15s, background .15s;
+      padding: 4px 8px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      font-family: inherit; cursor: pointer; outline: none; border: 1px solid var(--grey-300);
+      background: #fff; color: var(--grey-700);
     }
     .prio-select.prio-0 { background: var(--grey-50); color: var(--grey-600); border-color: var(--grey-200); }
-    .prio-select.prio-1 { background: var(--amber-light); color: var(--amber); border-color: #F59E0B; }
-    .prio-select.prio-2 { background: var(--red-light); color: var(--red); border-color: #EF4444; }
-    tr.row-prio-1 td { background: #FFFBEB; }
-    tr.row-prio-2 td { background: #FEF2F2; }
+    .prio-select.prio-1 { background: var(--amber-light); color: var(--amber); border-color: #FCD34D; }
+    .prio-select.prio-2 { background: var(--red-light); color: var(--red); border-color: #FCA5A5; }
     tr.row-prio-1 td:first-child { box-shadow: inset 3px 0 0 #F59E0B; }
     tr.row-prio-2 td:first-child { box-shadow: inset 3px 0 0 var(--red); }
 
@@ -183,79 +179,94 @@
     .pay-box { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
     .pay-pill {
       display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
-      border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .3px; white-space: nowrap;
+      border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
     }
     .pay-unpaid    { background: var(--red-light); color: var(--red); }
     .pay-verifying { background: var(--amber-light); color: var(--amber); }
     .pay-paid      { background: var(--green-light); color: var(--green-dark); }
     .pay-btns      { display: flex; gap: 4px; flex-wrap: wrap; }
     .pay-mini {
-      padding: 3px 7px; font-size: 11px; font-weight: 700; border-radius: 5px;
-      border: 1px solid var(--grey-300); background: #fff; color: var(--grey-700);
+      padding: 3px 8px; font-size: 11px; font-weight: 500; border-radius: 6px;
+      border: 1px solid var(--grey-200); background: #fff; color: var(--grey-700);
       cursor: pointer; font-family: inherit;
     }
-    .pay-mini:hover { background: var(--grey-100); border-color: var(--grey-400); }
-    .pay-mini-ok { border-color: #16A34A; color: var(--green-dark); background: #F0FDF4; }
-    .pay-mini-ok:hover { background: var(--green-light); }
-    .btn-filter-active { background: var(--red-light) !important; color: var(--red) !important; border-color: var(--red) !important; }
+    .pay-mini:hover { background: var(--grey-100); border-color: var(--grey-300); }
+    .pay-mini-ok { border-color: #BBF7D0; color: var(--green-dark); background: var(--green-light); }
+    .pay-mini-ok:hover { background: #DCFCE7; }
+    .btn-filter-active { background: var(--red-light) !important; color: var(--red) !important; border-color: #FECACA !important; }
 
     /* Table */
-    .table-wrap { overflow-x: auto; border-radius: 8px; border: 1px solid var(--grey-200); }
-    table { width: 100%; border-collapse: collapse; min-width: 640px; }
+    .table-wrap { overflow-x: auto; border-radius: var(--radius); border: 1px solid var(--grey-200); background: #fff; }
+    table { width: 100%; border-collapse: collapse; min-width: 640px; font-variant-numeric: tabular-nums; }
     thead { background: var(--grey-50); }
-    th { padding: 10px 14px; text-align: left; font-size: 11px; font-weight: 700;
-         color: var(--grey-500, #6B7280); text-transform: uppercase; letter-spacing: .5px;
-         border-bottom: 1px solid var(--grey-200); white-space: nowrap; }
-    td { padding: 11px 14px; font-size: 13px; border-bottom: 1px solid var(--grey-100); vertical-align: middle; }
+    th { padding: 10px 14px; text-align: left; font-size: 11.5px; font-weight: 600;
+         color: var(--grey-600); border-bottom: 1px solid var(--grey-200); white-space: nowrap; }
+    td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid var(--grey-100); vertical-align: middle; }
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: var(--grey-50); }
     .actions-cell { display: flex; gap: 4px; flex-wrap: wrap; }
 
     /* Queue toolbar */
     .queue-toolbar {
-      display: flex; align-items: center; gap: 12px; margin-bottom: 16px;
+      display: flex; align-items: center; gap: 12px; margin-bottom: 14px;
       flex-wrap: wrap;
     }
-    .queue-toolbar .refresh-info { font-size: 12px; color: var(--grey-400); margin-left: auto; }
+    .queue-toolbar .refresh-info { font-size: 12px; color: var(--grey-600); margin-left: auto; }
 
     /* Spinner */
     .spinner {
-      width: 18px; height: 18px; border: 2.5px solid var(--grey-200);
-      border-top-color: var(--indigo); border-radius: 50%; animation: spin .6s linear infinite;
+      width: 16px; height: 16px; border: 2px solid var(--grey-200);
+      border-top-color: currentColor; border-radius: 50%; animation: spin .6s linear infinite;
       display: inline-block; vertical-align: middle;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
 
     /* Stats row */
-    .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px,1fr)); gap: 12px; margin-bottom: 20px; }
+    .stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px,1fr)); gap: 12px; margin-bottom: 18px; }
     .stat-card { background: #fff; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 16px; }
-    .stat-val  { font-size: 24px; font-weight: 800; color: var(--grey-800); }
-    .stat-label { font-size: 12px; color: var(--grey-400); margin-top: 2px; }
+    .stat-val  { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--grey-800); font-variant-numeric: tabular-nums; }
+    .stat-label { font-size: 12px; color: var(--grey-600); margin-top: 2px; }
 
     /* QR section */
     .qr-wrap { text-align: center; padding: 20px; }
-    .qr-url  { font-size: 15px; font-weight: 600; color: var(--indigo); word-break: break-all; margin: 16px 0; padding: 14px; background: var(--indigo-light); border-radius: 8px; }
+    .qr-url  { font-size: 14px; font-weight: 500; color: var(--grey-800); word-break: break-all; margin: 14px 0; padding: 12px; background: var(--grey-50); border: 1px solid var(--grey-200); border-radius: 10px; }
 
     /* Empty state */
-    .empty { text-align: center; padding: 48px 20px; color: var(--grey-400); }
-    .empty-icon { font-size: 36px; }
+    .empty { text-align: center; padding: 48px 20px; color: var(--grey-600); }
+    .empty-icon { font-size: 28px; }
 
     /* Modal */
     .modal-backdrop {
-      display: none; position: fixed; inset: 0; background: rgba(15,23,42,.55);
+      display: none; position: fixed; inset: 0; background: rgba(24,24,27,.45);
       z-index: 500; align-items: center; justify-content: center; padding: 16px;
     }
     .modal-backdrop.open { display: flex; }
     .modal-card {
-      background: #fff; border-radius: 14px; max-width: 680px; width: 100%;
-      max-height: 90vh; overflow-y: auto; padding: 22px; box-shadow: 0 20px 50px rgba(0,0,0,.2);
+      background: #fff; border: 1px solid var(--grey-200); border-radius: 16px; max-width: 680px; width: 100%;
+      max-height: 90vh; overflow-y: auto; padding: 22px; box-shadow: var(--shadow-md);
     }
     .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
-    .modal-file { border: 1px solid var(--grey-200); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--grey-50); }
+    /* printers */
+    .pr-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:12px 0; border-top:1px solid var(--grey-200); }
+    .pr-row:first-child { border-top:none; }
+    .pr-dot { width:11px; height:11px; border-radius:50%; flex:none; background:var(--grey-400); }
+    .pr-dot.ready { background:var(--green); } .pr-dot.problem { background:var(--amber); } .pr-dot.not_connected { background:var(--red); }
+    .pr-name { flex:1 1 180px; min-width:140px; }
+    .pr-opts { display:flex; flex-wrap:wrap; gap:6px 14px; width:100%; padding-left:23px; font-size:12.5px; color:var(--grey-700); }
+    .pr-opts label { display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
+    .pr-note { width:100%; padding-left:23px; font-size:12px; color:var(--amber); }
+    .pr-off { opacity:.55; }
+    .waiting-note { font-size:11px; color:var(--amber); margin-top:3px; max-width:210px; line-height:1.3; }
+    .modal-file { border: 1px solid var(--grey-200); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--grey-50); }
 
     @media (max-width: 600px) {
-      .tab-btn { padding: 12px 14px; font-size: 13px; }
+      .tab-btn { padding: 12px 12px; font-size: 13px; }
       .tab-panel { padding: 14px; }
+      .app-header { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 12px; row-gap: 6px; }
+      .app-header .header-spacer { display: none; }
+      .app-header a[href^="http://127."] { display: none; }   /* Quick Print only works on the shop PC */
+      .app-header .agent-label { font-size: 12px; }
+      #set-api-key { word-break: break-all; }
     }
   </style>
 </head>
@@ -267,14 +278,14 @@
 <div id="login-screen">
   <div class="login-card">
     <div class="login-logo">
-      <div class="logo-mark">🖨️</div>
+      <div class="logo-mark">P</div>
       <h1>PrintQ Dashboard</h1>
       <p>Sign in to manage your print queue</p>
     </div>
     <div id="login-error"></div>
     <div class="form-group">
       <label class="label" for="login-email">Email</label>
-      <input class="input" type="email" id="login-email" placeholder="admin@printshop.com" autocomplete="email" />
+      <input class="input" type="email" id="login-email" placeholder="staff@printshop.com" autocomplete="email" />
     </div>
     <div class="form-group">
       <label class="label" for="login-password">Password</label>
@@ -295,30 +306,34 @@
   <!-- Header -->
   <div class="app-header">
     <div>
-      <div class="brand">PrintQ <span style="font-size:11px;font-weight:600;background:rgba(255,255,255,.2);padding:2px 8px;border-radius:999px;vertical-align:middle;" id="header-role-badge">Shop Owner Dashboard</span></div>
+      <div class="brand">PrintQ <span style="font-size:11px;font-weight:500;background:#F4F4F5;color:#52525B;border:1px solid #E4E4E7;padding:2px 8px;border-radius:999px;" id="header-role-badge">Shop Owner</span></div>
       <div class="shop-name" id="header-shop-name">Dashboard</div>
     </div>
     <div class="header-spacer"></div>
+    <div class="agent-dot" id="link-dot" style="background:#22c55e;"></div>
+    <div class="agent-label" id="link-label" style="margin-right:10px;">Internet OK</div>
     <div class="agent-dot" id="agent-dot"></div>
     <div class="agent-label" id="agent-label">Agent</div>
-    <a href="/" class="btn btn-sm"
-      style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;text-decoration:none;">
+    <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener" class="btn btn-secondary btn-sm"
+      style="margin-left:8px;text-decoration:none;" title="Print walk-in files directly without internet">
+      Quick Print
+    </a>
+    <a href="/" class="btn btn-secondary btn-sm" style="margin-left:4px;text-decoration:none;">
       Portals
     </a>
-    <button class="btn btn-sm" id="btn-logout"
-      style="background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px;">
+    <button class="btn btn-secondary btn-sm" id="btn-logout" style="margin-left:4px;">
       Logout
     </button>
   </div>
 
   <!-- Tab bar -->
   <div class="tab-bar">
-    <button class="tab-btn active" data-tab="queue">🖨 Queue</button>
-    <button class="tab-btn" data-tab="reports">📊 Reports</button>
-    <button class="tab-btn" data-tab="commission">💵 Commission</button>
-    <button class="tab-btn" data-tab="pricing">💰 Pricing</button>
-    <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
-    <button class="tab-btn" data-tab="qr">📲 QR Code</button>
+    <button class="tab-btn active" data-tab="queue">Queue</button>
+    <button class="tab-btn" data-tab="reports">Reports</button>
+    <button class="tab-btn" data-tab="commission">Commission</button>
+    <button class="tab-btn" data-tab="pricing">Pricing</button>
+    <button class="tab-btn" data-tab="settings">Settings</button>
+    <button class="tab-btn" data-tab="qr">QR Code</button>
   </div>
 
   <!-- ── Queue Tab ── -->
@@ -338,12 +353,13 @@
         </label>
         <span class="toggle-label">Auto-WhatsApp</span>
       </div>
-      <button class="btn btn-secondary btn-sm" id="btn-unpaid-filter" title="Show only unpaid orders">🔴 Unpaid (0)</button>
-      <button class="btn btn-secondary btn-sm" id="btn-refresh-queue">↻ Refresh</button>
+      <button class="btn btn-secondary btn-sm" id="btn-unpaid-filter" title="Show only unpaid orders">Unpaid (0)</button>
+      <button class="btn btn-secondary btn-sm" id="btn-refresh-queue">Refresh</button>
       <span class="refresh-info" id="refresh-info">Refreshes every 3s</span>
     </div>
     <div id="printer-fault-banner"></div>
     <div id="stalled-jobs-banner"></div>
+    <div id="outbox-banner"></div>
     <div id="queue-alert"></div>
     <div class="table-wrap">
       <table id="queue-table">
@@ -421,6 +437,34 @@
           <code id="set-api-key" style="font-size:11px;background:#fff;padding:2px 6px;border:1px solid var(--grey-200);border-radius:4px;">—</code>
         </div>
       </div>
+    </div>
+
+    <div class="card" style="max-width:720px;margin-top:16px;" id="printers-card">
+      <div class="card-title">Printers</div>
+      <div id="printers-alert"></div>
+      <div style="font-size:12px;color:var(--grey-600);margin-bottom:6px;">
+        PrintQ finds the printers on your shop PC by itself. Switch off the ones you do not use, tell it what each can print, and choose your main printer.
+      </div>
+      <div id="printers-list"><div class="empty"><span class="spinner"></span></div></div>
+    </div>
+
+    <div class="card" style="max-width:480px;margin-top:16px;" id="password-card">
+      <div class="card-title">Change password</div>
+      <div id="password-alert"></div>
+      <div class="form-group">
+        <label class="label" for="pw-current">Current password</label>
+        <input class="input" type="password" id="pw-current" autocomplete="current-password" />
+      </div>
+      <div class="form-group">
+        <label class="label" for="pw-new">New password (at least 8 characters)</label>
+        <input class="input" type="password" id="pw-new" autocomplete="new-password" />
+      </div>
+      <div class="form-group">
+        <label class="label" for="pw-new2">New password again</label>
+        <input class="input" type="password" id="pw-new2" autocomplete="new-password" />
+      </div>
+      <button class="btn btn-primary" id="btn-change-password" type="button">Change password</button>
+      <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">Forgot it? Ask PrintQ support to reset it for you.</div>
     </div>
   </div>
 
@@ -605,14 +649,118 @@
   let jwt = localStorage.getItem('printq_jwt') || '';
   let shopName    = '';
   let queueData   = [];
+  let printersData = [];   // from the queue poll / Printers card
   let knownIds    = new Set();
   const prevStatuses = new Map();
   let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
   let autoPrint   = false;
+  let enableOfflineQueue = true;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
   let unpaidOnly  = false;
   let lastPausedReason = '';
+
+  /* ── Link Status & Offline Action Outbox ── */
+  const OUTBOX_KEY = 'printq_dash_outbox';
+  function getOutbox() {
+    try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(_) { return []; }
+  }
+  function saveOutbox(list) {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); } catch(_) {}
+    renderOutboxBanner();
+  }
+  function genDashIdemKey() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'pqd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+  function setLinkStatus(state) {
+    const dot = document.getElementById('link-dot');
+    const lbl = document.getElementById('link-label');
+    if (!dot || !lbl) return;
+    if (state === 'offline') {
+      dot.style.background = '#ef4444';
+      lbl.textContent = 'Offline, printing continues';
+    } else if (state === 'slow') {
+      dot.style.background = '#f59e0b';
+      lbl.textContent = 'Slow';
+    } else {
+      dot.style.background = '#22c55e';
+      lbl.textContent = 'Internet OK';
+    }
+  }
+  function renderOutboxBanner() {
+    const el = document.getElementById('outbox-banner');
+    if (!el) return;
+    const list = getOutbox();
+    if (!list.length) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span>⏳ <strong>${list.length} offline action(s) queued</strong> (next: ${esc(list[0].label || 'update')}) — syncing automatically when back online.</span><button type="button" class="btn btn-sm btn-secondary" onclick="flushDashOutbox()">↻ Sync Now</button></div>`;
+  }
+  let _flushingOutbox = false;
+  async function flushDashOutbox() {
+    if (!jwt || _flushingOutbox) return;      // one replay at a time (online event + timer + button can all fire)
+    _flushingOutbox = true;
+    try { await _flushDashOutboxInner(); } finally { _flushingOutbox = false; }
+  }
+  async function _flushDashOutboxInner() {
+    const list = getOutbox();
+    if (!list.length) return;
+    const remaining = [...list];
+    while (remaining.length) {
+      const item = remaining[0];
+      try {
+        const res = await fetch(item.url, {
+          method: item.method,
+          headers: { ...authHeaders(), 'Idempotency-Key': item.idemKey },
+          body: item.body != null ? JSON.stringify(item.body) : undefined,
+        });
+        if (res.status === 401) { handleUnauth(); return; }
+        if (res.status >= 500) break;
+        remaining.shift();
+        saveOutbox(remaining);
+      } catch(_) {
+        setLinkStatus('offline');
+        break;
+      }
+    }
+  }
+  window.flushDashOutbox = flushDashOutbox;
+
+  async function runOrQueueAction(method, url, body, label, optimisticFn) {
+    const idemKey = genDashIdemKey();
+    if (enableOfflineQueue && !navigator.onLine) {
+      const q = getOutbox();
+      q.push({ method, url, body, label, idemKey, ts: Date.now() });
+      saveOutbox(q);
+      setLinkStatus('offline');
+      if (optimisticFn) optimisticFn();
+      return { queued: true };
+    }
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: { ...authHeaders(), 'Idempotency-Key': idemKey },
+        body: body != null ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) { handleUnauth(); return { unauth: true }; }
+      if (res.status >= 500 && enableOfflineQueue) throw new Error('Server unreachable');
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Action failed');
+      }
+      setLinkStatus('ok');
+      return { ok: true, res };
+    } catch(e) {
+      if (enableOfflineQueue && (e.name === 'TypeError' || e.message === 'Server unreachable' || !navigator.onLine)) {
+        const q = getOutbox();
+        q.push({ method, url, body, label, idemKey, ts: Date.now() });
+        saveOutbox(q);
+        setLinkStatus('offline');
+        if (optimisticFn) optimisticFn();
+        return { queued: true };
+      }
+      throw e;
+    }
+  }
 
   function buildWaUrl(j) {
     const waPhone = (j.customer_phone || '').replace(/\D/g, '');
@@ -735,7 +883,12 @@
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
 
     fetchQueue();
-    queueTimer = setInterval(fetchQueue, 3000);
+    queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
+    window.addEventListener('online', () => { setLinkStatus('ok'); flushDashOutbox().then(fetchQueue); });
+    window.addEventListener('offline', () => { setLinkStatus('offline'); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && jwt) { flushDashOutbox().then(fetchQueue); }
+    });
 
     // Tab switching
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -748,7 +901,7 @@
 
         if (tab === 'reports')    fetchReports();
         if (tab === 'commission') fetchCommission();
-        if (tab === 'settings')   fetchSettings();
+        if (tab === 'settings')   { fetchSettings(); fetchPrinters(); }
         if (tab === 'qr')         fetchQR();
         if (tab === 'pricing')    fetchPricing();
       });
@@ -795,6 +948,7 @@
 
     // Settings save
     document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+    document.getElementById('btn-change-password').addEventListener('click', changePassword);
 
     // Pricing add buttons
     document.getElementById('btn-add-rule').addEventListener('click', addRule);
@@ -805,12 +959,25 @@
   /* ══════════════════════════════════
      QUEUE
   ═══════════════════════════════════ */
+  let _queueEtag = '';
   async function fetchQueue() {
+    renderOutboxBanner();
+    await flushDashOutbox();
+    const t0 = performance.now();
     try {
-      const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
+      const hdrs = authHeaders();
+      if (_queueEtag) hdrs['If-None-Match'] = _queueEtag;
+      const res = await fetch('/api/dashboard/queue', { headers: hdrs });
+      const rtt = performance.now() - t0;
+      setLinkStatus(rtt >= 2000 ? 'slow' : 'ok');
+      if (res.status === 304) return;
       if (res.status === 401) { handleUnauth(); return; }
       if (!res.ok) throw new Error('Queue fetch failed');
+      _queueEtag = res.headers.get('ETag') || _queueEtag;
       const data = await res.json();
+      if (typeof data.enable_offline_queue === 'boolean') {
+        enableOfflineQueue = data.enable_offline_queue;
+      }
       const jobs = Array.isArray(data) ? data : (data.jobs || []);
 
       // Update agent online indicator & persisted auto_print
@@ -819,9 +986,17 @@
       if (dot && lbl && typeof data.agent_online === 'boolean') {
         dot.classList.toggle('offline', !data.agent_online || !!data.agent_paused);
         const pCount = Array.isArray(data.printer_names) ? data.printer_names.length : 0;
+        const multiOn = Number(data.printers_enabled || 0) >= 1 && !!data.printers_summary;
+        const someProblem = multiOn && (data.printers || []).some(p => p.is_enabled && p.status !== 'ready');
         lbl.textContent = !data.agent_online
           ? 'Printer PC Offline'
-          : (data.agent_paused ? 'Printer Paused (Fault)' : `Printer Online${pCount ? ` (${pCount})` : ''}`);
+          : (data.agent_paused ? 'Printer Paused (Fault)'
+            : (multiOn ? data.printers_summary : `Printer Online${pCount ? ` (${pCount})` : ''}`));
+        dot.classList.toggle('offline', !data.agent_online || !!data.agent_paused || someProblem);
+      }
+      if (Array.isArray(data.printers)) {
+        printersData = data.printers;
+        updatePrinterDots(data.printers);
       }
       const faultBanner = document.getElementById('printer-fault-banner');
       if (faultBanner) {
@@ -835,7 +1010,11 @@
             setTimeout(() => showAlert('queue-alert','',''), 4000);
           }
           lastPausedReason = '';
-          faultBanner.innerHTML = '';
+          // Some (not all) printers have a problem: say so, and that the others keep printing.
+          const bad = data.agent_online ? (data.printers || []).filter(p => p.is_enabled && p.status !== 'ready') : [];
+          faultBanner.innerHTML = bad.length
+            ? `<div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);">⚠️ ${esc(data.printers_summary)} — orders that need it wait; other orders keep printing.</div>`
+            : '';
         }
       }
       const stalledBanner = document.getElementById('stalled-jobs-banner');
@@ -882,7 +1061,9 @@
 
       queueData = jobs;
       renderQueue(jobs);
-    } catch(e) { /* silent */ }
+    } catch(e) {
+      setLinkStatus('offline');
+    }
   }
 
   function renderPaymentCell(j) {
@@ -953,7 +1134,7 @@
               <option value="2"${prio === 2 ? ' selected' : ''}>⚡ Urgent</option>
             </select>
           </td>
-          <td>${statusBadge(j.status)}</td>
+          <td>${statusBadge(j.status)}${j.waiting_reason ? `<div class="waiting-note">⏳ Waiting: ${esc(j.waiting_reason)}</div>` : ''}</td>
           <td>
             <div class="actions-cell">
               <button class="btn btn-sm btn-secondary" onclick="openJobModal(${j.id})" title="View Files &amp; Options">👁 Details</button>
@@ -976,14 +1157,11 @@
   /* Priority PATCH */
   window.patchPriority = async function (jobId, priority) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/priority`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ priority: Number(priority) })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Priority update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/priority`, { priority: Number(priority) },
+        `Priority #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.priority = Number(priority); renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -992,14 +1170,11 @@
   /* Payment PATCH (Cash / UPI / Unpaid) */
   window.patchPayment = async function (jobId, paymentStatus, paymentMethod) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/payment`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ payment_status: paymentStatus, payment_method: paymentMethod })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Payment update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/payment`, { payment_status: paymentStatus, payment_method: paymentMethod },
+        `Mark ${paymentStatus} #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.payment_status = paymentStatus; j.payment_method = paymentMethod; renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -1017,14 +1192,11 @@
       }
     }
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/status`, {
-        method: 'PATCH',
-        headers: authHeaders(),
-        body: JSON.stringify({ status })
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Status update failed');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/status`, { status },
+        `Mark ${status} #${jobId}`, () => { const j = queueData.find(x => x.id === jobId); if (j) { j.status = status; renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
     } catch(e) {
       showAlert('queue-alert', e.message, 'error');
     }
@@ -1032,27 +1204,28 @@
 
   window.triggerPrint = async function (jobId) {
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/print`, {
-        method: 'POST', headers: authHeaders()
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Print trigger failed');
-      showAlert('queue-alert', '🖨 Sent to print agent queue!', 'success');
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'POST', `/api/dashboard/jobs/${jobId}/print`, null, `Print #${jobId}`
+      );
+      if (r.ok) {
+        showAlert('queue-alert', '🖨 Sent to print agent queue!', 'success');
+        fetchQueue();
+      }
     } catch(e) { showAlert('queue-alert', e.message, 'error'); }
   };
 
   window.triggerReprint = async function (jobId) {
     if (!confirm('Queue this job for reprinting?')) return;
     try {
-      const res = await fetch(`/api/dashboard/jobs/${jobId}/reprint`, {
-        method: 'POST', headers: authHeaders()
-      });
-      if (res.status === 401) { handleUnauth(); return; }
-      if (!res.ok) throw new Error('Reprint failed');
-      showAlert('queue-alert', '🔁 Job re-queued for printing!', 'success');
-      closeJobModal();
-      fetchQueue();
+      const r = await runOrQueueAction(
+        'POST', `/api/dashboard/jobs/${jobId}/reprint`, null, `Reprint #${jobId}`,
+        () => { const j = queueData.find(x => x.id === jobId); if (j) { j.status = 'queued'; renderQueue(queueData); } }
+      );
+      if (r.ok) {
+        showAlert('queue-alert', '🔁 Job re-queued for printing!', 'success');
+        closeJobModal();
+        fetchQueue();
+      }
     } catch(e) { showAlert('queue-alert', e.message, 'error'); }
   };
 
@@ -1096,7 +1269,9 @@
             ${f.paper_name ? `<span>Paper: <b>${esc(f.paper_name)}</b></span>` : ''}
             ${f.binding_name ? `<span>Binding: <b>${esc(f.binding_name)}</b></span>` : ''}
             ${f.page_range ? `<span>Range: <b>${esc(f.page_range)}</b></span>` : ''}
+            ${f.printed_on ? `<span>Printed on: <b>${esc(f.printed_on)}</b></span>` : ''}
           </div>
+          ${printOnHtml(j, f)}
           ${f.notes ? `<div style="font-size:12px;margin-top:6px;color:var(--indigo-dark);">Note: ${esc(f.notes)}</div>` : ''}
         </div>
       `).join('');
@@ -1117,6 +1292,142 @@
       `;
     } catch(e) {
       body.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+    }
+  };
+
+  /* ── Per-file "Print on" (only when the shop has 2+ printers switched on) ── */
+  function printOnHtml(j, f) {
+    const on = (printersData || []).filter(p => p.is_enabled);
+    if (on.length < 2) return '';
+    const cur = f.printer_id == null ? '' : String(f.printer_id);
+    const known = on.some(p => String(p.id) === cur);
+    const opts = on.map(p => `<option value="${Number(p.id)}"${String(p.id) === cur ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+    const gone = cur && !known
+      ? `<option value="${Number(cur)}" selected>${esc(f.printer_name || 'Printer')} (switched off)</option>` : '';
+    return `<div style="margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:12px;">
+      <label for="fp-${Number(f.id)}"><b>Print on</b></label>
+      <select class="prio-select" id="fp-${Number(f.id)}" onchange="setFilePrinter(${Number(j.id)},${Number(f.id)},this)">
+        <option value=""${cur === '' ? ' selected' : ''}>Auto (best printer)</option>${opts}${gone}
+      </select>
+      <span id="fp-msg-${Number(f.id)}" style="color:var(--amber);"></span>
+    </div>`;
+  }
+
+  window.setFilePrinter = async function (jobId, fileId, sel) {
+    const msg = document.getElementById('fp-msg-' + fileId);
+    if (msg) msg.textContent = '';
+    try {
+      const res = await fetch(`/api/dashboard/jobs/${jobId}/files/${fileId}/printer`, {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ printer_id: sel.value === '' ? null : Number(sel.value) }),
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not change the printer');
+      if (msg) msg.textContent = d.warning ? '⚠️ ' + d.warning : '✓ Saved';
+      if (msg && !d.warning) msg.style.color = 'var(--green)';
+      fetchQueue();
+    } catch (e) {
+      showAlert('queue-alert', e.message || 'Could not change the printer — check your connection.', 'error');
+      openJobModal(jobId);     // put the dropdown back to what is really saved
+    }
+  };
+
+  /* ══════════════════════════════════
+     PRINTERS (Settings)
+  ═══════════════════════════════════ */
+  const PR_STATUS_TEXT = { ready: 'Ready', problem: 'Problem', not_connected: 'Not connected' };
+
+  function updatePrinterDots(list) {
+    (list || []).forEach(p => {
+      const dot = document.querySelector(`.pr-dot[data-pid="${Number(p.id)}"]`);
+      if (dot) { dot.className = 'pr-dot ' + esc(p.status); dot.title = PR_STATUS_TEXT[p.status] || ''; }
+      const note = document.querySelector(`.pr-note[data-pid="${Number(p.id)}"]`);
+      if (note) note.textContent = printerNote(p);
+    });
+  }
+
+  function printerNote(p) {
+    if (p.status === 'not_connected') return p.is_enabled ? 'Not connected — check the printer is on and the PrintQ agent is running.' : '';
+    if (p.status === 'problem' && p.faults && p.faults.length) return '⚠️ ' + p.faults.join(', ');
+    return '';
+  }
+
+  function renderPrinters(list) {
+    printersData = list || [];
+    const box = document.getElementById('printers-list');
+    if (!box) return;
+    if (!printersData.length) {
+      box.innerHTML = '<div class="empty" style="padding:24px 10px;">No printers found yet.<br><span style="font-size:12px;">Start the PrintQ agent on the shop PC — your printers appear here by themselves.</span></div>';
+      return;
+    }
+    box.innerHTML = printersData.map(p => {
+      const sizes = p.paper_sizes || ['A4'];
+      const has = s => sizes.map(x => String(x).toUpperCase()).includes(s);
+      const id = Number(p.id);
+      const chk = (label, field, on) =>
+        `<label><input type="checkbox" ${on ? 'checked' : ''} onchange="savePrinter(${id}, {${field}: this.checked})"> ${label}</label>`;
+      return `<div class="pr-row${p.is_enabled ? '' : ' pr-off'}" data-pid="${id}">
+        <span class="pr-dot ${esc(p.status)}" data-pid="${id}" title="${esc(PR_STATUS_TEXT[p.status] || '')}"></span>
+        <input class="input pr-name" type="text" maxlength="60" value="${esc(p.display_name || '')}"
+               placeholder="${esc(p.os_name)}" aria-label="Printer name" onchange="savePrinter(${id}, {display_name: this.value})">
+        <label class="toggle" title="Use this printer">
+          <input type="checkbox" ${p.is_enabled ? 'checked' : ''} onchange="savePrinter(${id}, {is_enabled: this.checked})" aria-label="Use this printer">
+          <span class="toggle-slider"></span>
+        </label>
+        <span style="font-size:12px;color:var(--grey-600);min-width:46px;">${p.is_enabled ? 'In use' : 'Off'}</span>
+        <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px;" title="Orders go here when more than one printer fits">
+          <input type="radio" name="main-printer" ${p.is_default ? 'checked' : ''} ${p.is_enabled ? '' : 'disabled'}
+                 onchange="savePrinter(${id}, {is_default: true})"> Main
+        </label>
+        <div class="pr-opts">
+          ${chk('B&amp;W', 'supports_bw', p.supports_bw)}
+          ${chk('Colour', 'supports_color', p.supports_color)}
+          ${chk('Double-sided', 'supports_duplex', p.supports_duplex)}
+          <label><input type="checkbox" ${has('A4') ? 'checked' : ''} onchange="savePaper(${id}, 'A4', this.checked)"> A4</label>
+          <label><input type="checkbox" ${has('A3') ? 'checked' : ''} onchange="savePaper(${id}, 'A3', this.checked)"> A3</label>
+          ${p.is_virtual ? '<span style="color:var(--grey-400);">PDF / virtual printer — no paper</span>' : ''}
+        </div>
+        <div class="pr-note" data-pid="${id}">${esc(printerNote(p))}</div>
+      </div>`;
+    }).join('');
+  }
+
+  async function fetchPrinters() {
+    try {
+      const res = await fetch('/api/dashboard/printers', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Could not load printers');
+      renderPrinters((await res.json()).printers);
+    } catch (e) {
+      const box = document.getElementById('printers-list');
+      if (box && !printersData.length) box.innerHTML = `<div class="alert alert-error">${esc(e.message || 'Could not load printers')}</div>`;
+    }
+  }
+
+  window.savePaper = function (id, size, on) {
+    const p = printersData.find(x => Number(x.id) === Number(id));
+    let sizes = ((p && p.paper_sizes) || ['A4']).map(x => String(x));
+    sizes = sizes.filter(x => x.toUpperCase() !== size);
+    if (on) sizes.push(size);
+    return savePrinter(id, { paper_sizes: sizes });
+  };
+
+  window.savePrinter = async function (id, body) {
+    try {
+      const res = await fetch(`/api/dashboard/printers/${Number(id)}`, {
+        method: 'PATCH', headers: authHeaders(), body: JSON.stringify(body),
+      });
+      if (res.status === 401) { handleUnauth(); return; }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not save — please try again.');
+      renderPrinters(d.printers);
+      showAlert('printers-alert', '✅ Saved', 'success');
+      setTimeout(() => showAlert('printers-alert', '', ''), 1800);
+      fetchQueue();
+    } catch (e) {
+      showAlert('printers-alert', e.message || 'Could not save — check your connection.', 'error');
+      fetchPrinters();       // show what is really saved
     }
   };
 
@@ -1220,6 +1531,38 @@
       if (keyEl && data.api_key) keyEl.textContent = data.api_key;
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
+    }
+  }
+
+  async function changePassword() {
+    showAlert('password-alert','','');
+    const cur = document.getElementById('pw-current').value;
+    const nw  = document.getElementById('pw-new').value;
+    const nw2 = document.getElementById('pw-new2').value;
+    const btn = document.getElementById('btn-change-password');
+    if (!cur || !nw) { showAlert('password-alert', 'Type your current password and a new one.', 'error'); return; }
+    if (nw !== nw2) { showAlert('password-alert', 'The two new passwords are not the same.', 'error'); return; }
+    btn.disabled = true; btn.textContent = 'Changing…';
+    try {
+      const res = await fetch('/api/account/change-password', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ current_password: cur, new_password: nw })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not change the password');
+      }
+      if (data.access_token) {          // this screen stays signed in with the new password
+        jwt = data.access_token;
+        localStorage.setItem('printq_jwt', jwt);
+      }
+      ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
+      showAlert('password-alert', '✅ Password changed. Other devices must sign in again with the new password.', 'success');
+    } catch(e) {
+      showAlert('password-alert', navigator.onLine === false ? 'You are offline. Try again when the internet is back.' : e.message, 'error');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Change password';
     }
   }
 
@@ -1642,8 +1985,13 @@
         <div class="qr-wrap">
           <div style="font-size:13px;color:var(--grey-400);margin-bottom:8px;">Customer order page link:</div>
           <div class="qr-url">${esc(url)}</div>
+          <div id="dash-pair-box" style="margin:10px 0;padding:10px;background:var(--grey-50);border-radius:8px;border:1px solid var(--grey-200);">
+            <button type="button" class="btn btn-secondary" onclick="generateDashPairingCode()">🔑 Generate Pairing Code (15 min, one-time)</button>
+            <div id="dash-pair-out" style="margin-top:6px;font-size:13px;color:var(--grey-600);">${data.pairing_code_active ? 'An active one-time pairing code exists. Generate a new one if needed.' : 'Click to generate a one-time pairing code for the shop PC agent.'}</div>
+          </div>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
             <a href="${esc(url)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Open Link</a>
+            <button type="button" class="btn btn-secondary" onclick="window.print()">🖨 Print QR Sheet</button>
             ${data.qr_image_url
               ? `<a href="${esc(data.qr_image_url)}" download="shop-qr-poster.png" class="btn btn-secondary">⬇ Download QR Poster</a>`
               : ''}
@@ -1657,6 +2005,22 @@
       wrap.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
     }
   }
+
+  async function generateDashPairingCode() {
+    const out = document.getElementById('dash-pair-out');
+    if (out) out.textContent = 'Generating one-time code...';
+    try {
+      const res = await fetch('/api/dashboard/shop/pairing-code', { method: 'POST', headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not generate pairing code');
+      if (out) {
+        out.innerHTML = '<strong>One-Time Pairing Code:</strong> <code style="font-size:16px;font-weight:800;color:var(--indigo);">' + esc(data.pairing_code) + '</code> <span style="color:var(--grey-500);">(expires in 15 min, single use)</span>';
+      }
+    } catch (e) {
+      if (out) out.textContent = e.message;
+    }
+  }
+  window.generateDashPairingCode = generateDashPairingCode;
 
   /* ── Unauth handler ── */
   function handleUnauth() {

@@ -1,6 +1,7 @@
 from datetime import datetime
+import sqlalchemy as sa
 from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index
+    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
 )
 from app.database import Base
 
@@ -33,6 +34,10 @@ class Shop(Base):
     razorpay_account_id = Column(String, nullable=True)
     upi_id = Column(String, nullable=True)
     auto_print = Column(Boolean, default=True)
+    pairing_code_hash = Column(String, nullable=True)
+    pairing_code_expires_at = Column(DateTime, nullable=True)
+    pairing_failed_attempts = Column(Integer, default=0, nullable=False)
+    pairing_locked_until = Column(DateTime, nullable=True)
 
 
 class User(Base):
@@ -88,11 +93,14 @@ class Job(Base):
     __table_args__ = (
         Index("ix_jobs_shop_status_created", "shop_id", "status", "created_at"),
         Index("ix_jobs_shop_status_prio_created", "shop_id", "status", "priority", "created_at"),
+        Index("ix_jobs_shop_token_created", "shop_id", "token", "created_at", "id"),
+        UniqueConstraint("shop_id", "token_date", "token", name="uq_jobs_shop_token_date"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
     token = Column(String, index=True, nullable=False)
+    token_date = Column(String, nullable=True, index=True)
     customer_name = Column(String, nullable=False)
     customer_phone = Column(String, nullable=False)
     status = Column(String, default="uploaded")
@@ -108,7 +116,7 @@ class Job(Base):
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -116,7 +124,11 @@ class JobFile(Base):
     __tablename__ = "job_files"
 
     id = Column(Integer, primary_key=True, index=True)
-    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)
+    public_id = Column(String, unique=True, index=True, nullable=True)
+    upload_secret = Column(String, nullable=True)
+    attached_at = Column(DateTime, nullable=True)
     original_filename = Column(String, nullable=False)
     stored_path = Column(String, nullable=False)
     pdf_path = Column(String, nullable=True)
@@ -133,12 +145,28 @@ class JobFile(Base):
     cover = Column(Boolean, default=False)
     notes = Column(String, nullable=True)
     price = Column(Float, default=0.0)
-    upload_status = Column(String, default="pending")
+    upload_status = Column(String, default="pending", index=True)
     processing_attempts = Column(Integer, default=0)
     processing_started_at = Column(DateTime, nullable=True)
     error_message = Column(String, nullable=True)
     thumbnail_path = Column(String, nullable=True)
+    # Owner override: print this file on this specific printer (NULL = automatic routing)
+    printer_id = Column(Integer, ForeignKey("shop_printers.id"), nullable=True)
+    # Name of the printer that actually printed this file (audit / dashboard)
+    printed_on = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ShopTokenCounter(Base):
+    __tablename__ = "shop_token_counters"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "token_date", name="uq_token_counter_shop_date"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    token_date = Column(String, nullable=False, index=True)
+    seq = Column(Integer, nullable=False, default=0)
 
 
 class AgentHeartbeat(Base):
@@ -152,6 +180,32 @@ class AgentHeartbeat(Base):
     paused = Column(Boolean, default=False)
     paused_reason = Column(String, nullable=True)
     printer_health = Column(Text, nullable=True)
+    waiting_jobs = Column(Text, nullable=True)      # JSON [{job_id, reason}]: orders the agent cannot start yet
+
+
+class ShopPrinter(Base):
+    """A printer attached to a shop's PC. Created automatically from agent heartbeats; the owner
+    edits name / enabled / capabilities in the dashboard (heartbeats never overwrite those edits)."""
+    __tablename__ = "shop_printers"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "os_name", name="uq_shop_printer_shop_os_name"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    os_name = Column(String, nullable=False)              # exact printer name on the shop PC
+    display_name = Column(String, nullable=True)          # friendly name chosen by the owner (<= 60 chars)
+    is_enabled = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    supports_color = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    supports_bw = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    paper_sizes = Column(String, nullable=False, default="A4", server_default="A4")  # comma list, e.g. "A4,A3"
+    supports_duplex = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    is_default = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    is_virtual = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    online = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    faults = Column(Text, nullable=True)                  # JSON list of short fault strings
+    last_seen_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
 
 
 class AuditLog(Base):
@@ -169,6 +223,10 @@ class AuditLog(Base):
 
 class CommissionLedger(Base):
     __tablename__ = "commission_ledger"
+    __table_args__ = (
+        Index("ix_commission_shop_status", "shop_id", "status"),
+        UniqueConstraint("job_id", name="uq_commission_ledger_job_id"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
@@ -192,3 +250,27 @@ class Settlement(Base):
     status = Column(String, default="pending")
     paid_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class IdempotencyKey(Base):
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("scope", "key", name="uq_idempotency_scope_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    scope = Column(String, nullable=False)
+    key = Column(String, nullable=False)
+    request_hash = Column(String, nullable=False)
+    status_code = Column(Integer, nullable=False, default=200)
+    response_json = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class PairingLockout(Base):
+    __tablename__ = "pairing_lockouts"
+
+    ip = Column(String, primary_key=True)
+    failed_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow)

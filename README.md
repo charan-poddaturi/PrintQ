@@ -13,7 +13,9 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
 - **Dedicated Worker + Multi-Worker API (`backend/worker.py`):** In production Docker, `api` runs with `--workers 2` (`CONVERSION_MODE=worker`) while a dedicated `worker` container executes CPU/RAM-heavy LibreOffice conversions atomically via PostgreSQL `FOR UPDATE SKIP LOCKED` — keeping uploads & queue polling fast during college exam rushes.
 - **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**
-  - Routes B&W, Colour, and A3 print jobs to configured printers.
+  - **Multi-printer shops:** the agent finds every printer on the shop PC by itself. The owner ticks which to use and what each can print in `/dashboard` → **Settings → Printers**; orders are routed per file (B&W → a B&W printer, Colour → a colour printer, A3 → an A3 printer, load-balanced when several fit), printers print in parallel, and one printer's fault (out of paper, jam) never stops the others. Owner can override any file with **Print on** in the order details. One-printer shops need no setup. Legacy `[printers]` slots in `config.ini` remain only as a safety net.
+  - `python agent.py --test-print "Printer name"` prints one test page through the real print path (`--color` to test colour). Run it once per printer before going live.
+  - Keeps a readable copy of every order file in `agent\cache\orders` (`Charan_2026-12-11_16-32_H-006.pdf`: customer name, order time, token). The agent deletes everything in its cache after 24 hours.
   - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
   - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
   - Manual 1-click `💬 WhatsApp` + optional Dashboard `Auto-WhatsApp` (PC agent auto-launch defaults `false` so WhatsApp never steals focus during billing).
@@ -25,12 +27,18 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Strict 3-Role Portals & Commission Tracking:**
   - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.
   - **Customer Storefront (`/s/{slug}`):** Isolated upload, options, live queue tracker, and token+phone-verified `My Orders`.
-  - **Shop Dashboard (`/dashboard`):** Queue management, live `Printer Online` status, inline Pricing & Min-Order editor, Reports, Commission ledger, Settings (UPI ID + webhook details), and downloadable Shop QR poster.
+  - **Shop Dashboard (`/dashboard`):** Queue management, live `Printer Online` status (names the faulty printer), per-shop **Printers** card, inline Pricing & Min-Order editor, Reports, Commission ledger, Settings (UPI ID + webhook details), and downloadable Shop QR poster.
   - **Platform Admin (`/admin`):** Multi-tenant shop creation, per-shop negotiable commission %, subscription plans, and monthly `Mark Settled` reconciliation.
 
 ---
 
 ## Quick Start (Local Development)
+
+**Windows, one click:** double-click `start_lan_demo.bat`. It prepares the database, prints the addresses and starts the server.
+Use `start_public_demo.bat` instead to get a public `https` address that works on mobile data (needs `cloudflared`).
+Step by step for a live shop demo: `docs/DEMO_DAY.md`.
+
+Or by hand:
 
 ```powershell
 cd backend
@@ -48,8 +56,8 @@ pip install -r requirements.txt
 | :--- | :--- | :--- |
 | `http://localhost:8000/` | Portal Directory | — |
 | `http://localhost:8000/s/test-shop` | Customer Order & My Orders | Public |
-| `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` |
-| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` |
+| `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` *(dev only)* |
+| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` *(dev only)* |
 | `http://localhost:8000/docs` | OpenAPI / Swagger Docs | — |
 
 ---
@@ -62,7 +70,7 @@ pip install -r requirements.txt
    cd agent
    python agent.py --setup
    ```
-   Set the Cloud Server URL, the Shop `X-API-Key` (visible in `/dashboard` → **Settings**), B&W / Colour / A3 printers, separator sheet, auto-WhatsApp, and auto-collect delay.
+   Set the Cloud Server URL, the Shop pairing code (or `X-API-Key` from `/dashboard` → **Settings**), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
 3. Start the agent:
    ```powershell
    python agent.py
@@ -124,7 +132,7 @@ printq/
 │   │       ├── jobs.py          # /api/jobs/* agent polling (ETag/304) & status
 │   │       ├── dashboard.py     # /api/dashboard/* staff queue, priority, payment, settings
 │   │       ├── admin.py         # /api/admin/* shops, commission %, monthly settlement
-│   │       ├── payments.py      # /api/upi-webhook/{slug} & Razorpay webhook
+│   │       ├── payments.py      # /api/upi-webhook/{slug} (UPI SMS forwarder)
 │   │       └── qr.py            # /api/shop/{slug}/qr.png downloadable poster
 │   ├── tests/                   # test_pricing.py + test_api.py (49 tests)
 │   ├── seed.py                  # Dev seeder (guarded by ENABLE_SEED in prod)
@@ -144,3 +152,14 @@ printq/
 ├── How.md                       # Complete user & operations guide
 └── README.md
 ```
+
+### Automated checks (no printer needed)
+```powershell
+cd backend; pytest -q            # server
+cd ..; pytest agent -q           # agent (fake printers)
+python tools\netsim\browser_resilience.py   # real browser: offline upload resume, offline dashboard clicks, slow 3G
+python tools\netsim\e2e_fake_printers.py    # real server + real agent, two fake printers
+```
+Capacity: see `docs/CAPACITY.md` (how many shops one server handles) and `tools/netsim/load_test.py` (needs a throwaway Postgres: `LOADTEST_DATABASE_URL=postgresql+psycopg2://... python ../tools/netsim/load_test.py`, run from `backend`).
+
+The two `tools\netsim` scripts need `pip install playwright` + `playwright install chromium`; set `BACKEND_PYTHON` to the backend venv's python.

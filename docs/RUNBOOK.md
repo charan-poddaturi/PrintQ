@@ -1,0 +1,75 @@
+# PrintQ Plain-Language Operations Runbook
+
+## 0. First-Deploy Checklist (once, about 10 minutes)
+1. Rent an Ubuntu VPS in an Indian region (2 GB RAM or more) and point your domain's **A record** at its IP.
+2. On the server:
+   ```bash
+   git clone https://github.com/charan-poddaturi/PrintQ.git /opt/printq && cd /opt/printq
+   sudo ./vps_setup.sh
+   ```
+   It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
+   *(Telegram: message @BotFather, send `/newbot`, copy the token. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat` `id`.)*
+3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in, and change the password under **Change my password** (at the bottom of the page).
+4. Check these three things before onboarding a shop:
+   - The test alert arrived on your phone. If not: fix `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` in `.env`, then `docker compose up -d` and re-run the test below.
+   - `docker compose ps` shows every service healthy.
+   - `./scripts/backup.sh && ./scripts/restore_test.sh` prints `[restore_test] PASSED`.
+5. Copy backups off the server (section 5). Then: create the first shop in the admin page, print its QR sheet, install the shop agent and pair it with the code shown.
+
+Re-test alerts any time:
+```bash
+docker compose exec api python -c "from app.alerts import send_admin_alert as s; print('ALERT OK' if s('test','Alert test','hello') else 'ALERT NOT SENT - check .env')"
+```
+Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vps_setup.sh`; re-install with `./scripts/install_cron.sh`, check with `crontab -l`, log in `backups/cron.log`. A failed backup or restore test alerts your phone. If the weekly restore test says "no backup file found", the daily backup is not running.
+
+## 0b. Forgot a Password
+- **Shop owner:** open `/admin`, find the shop, press **Reset password**. A new temporary password is shown once; give it to the owner, who changes it under **Settings, Change password**. Anyone signed in with the old password is signed out.
+- **You (admin):** on the server run `cd ~/PrintQ && docker compose exec api python reset_admin_password.py` (add your email at the end if you have several admins). It prints a new password once. After you change your password, the `ADMIN_PASSWORD` line in `.env` is no longer the real one; do not rely on it.
+- Wrong passwords are limited: 8 wrong tries from one place for one account, or 40 for all accounts, block sign-in from that place for 15 minutes.
+
+## 1. If the Shop Says "Orders Aren't Printing"
+1. Check `/admin` or ask owner to look at the top dot on `/dashboard`:
+   - **"Offline, printing continues"** -> Shop Wi-Fi is down. Tell owner to use **Quick Print** (`http://127.0.0.1:8766` button in top bar) for walk-in USB/phone prints; online orders will sync & print automatically when internet returns.
+   - **Amber banner "<printer name>: Out of Paper — orders that need it wait; other orders keep printing"** -> One of several printers has a fault. The other printers keep printing; orders that can only go to the faulty printer show "Waiting: <printer>: <reason>" in the queue. Owner fixes that printer -> they print automatically within ~10s. A B&W order is never held for a colour printer's fault if a B&W printer is healthy.
+   - **Red banner "AUTO-PAUSED"** -> Every usable printer has a fault (out of paper, jammed, door open) or the shop has only one printer and it has a fault. Owner adds paper / clears jam -> resumes automatically within 10s.
+   - **A printer is missing or shows "not connected" in Settings → Printers** -> That printer is off / unplugged / renamed in Windows, or the agent is not running. Turn it on; it reappears within a minute. Printers are never deleted automatically.
+   - **Wrong printer used** -> Settings → Printers: check the ticks (B&W / Colour / A3 / Double-sided) and which one is **Main**. For one order: open it → **Print on**.
+   - **Emergency switch (agent PC):** in `agent/config.ini` set `parallel_printers = false` (one printer works at a time) and restart the agent. Routing and fault isolation stay on.
+   - **"Printer PC Offline" (> 10m alert on phone)** -> Owner restarts PrintQ Agent from Desktop shortcut (`PrintQ Agent`) or reboots PC (auto-starts on login).
+
+## 2. If Customers See "Upload Failed" or Slow Pages
+- Ask customer to tap the **Retry** button on the file row — already-uploaded chunks are saved, so it does NOT restart from zero.
+- **Emergency Kill Switches** (edit `.env`, then `docker compose up -d api` — takes 5 seconds, no code change):
+  - `ENABLE_CHUNKED_UPLOAD=false` -> falls back to plain single-POST upload
+  - `ENABLE_OFFLINE_QUEUE=false` -> disables dashboard action queuing
+  - `ENABLE_AGENT_PREDOWNLOAD=false` -> agent downloads only at print time
+- **Rate Limits Note:** HTTP sliding-window rate limits (`backend/app/ratelimit.py`) are enforced **per Uvicorn worker process** (`--workers 2` allows up to 2x burst ceiling across workers with zero DB lock overhead), while agent pairing 5-failure lockouts are persisted in Postgres and shared across all workers.
+
+## 3. If a Payment / UPI Confirmation Is Stuck
+- Never use screenshots blindly. Owner checks their UPI app (PhonePe/GPay/Paytm bank SMS) and taps **Cash** or **UPI** on the order row once money arrives.
+
+## 4. If the Server / Website Is Down or Throws 500s
+1. SSH to VPS: `cd /opt/printq`
+2. Check status: `docker compose ps`
+3. Check last errors with Request ID: `docker compose logs --tail=100 api worker`
+4. Restart cleanly: `docker compose restart api worker`
+
+## 5. Backups, Upgrades & Database Migration Rollback
+- **One-command upgrade:** `./scripts/upgrade.sh` (runs `./scripts/backup.sh` first and **aborts immediately** if backup fails; pass `--first-install` only for initial empty-VPS setup).
+- **Manual backup & restore test:** `./scripts/backup.sh && ./scripts/restore_test.sh`
+- **Off-Server Backup Copy (required before taking real shop payments):**
+  - Never rely only on `./backups` on the same VPS disk. Set one of the following in `.env` so `./scripts/backup.sh` replicates every `.sql.gz` + `.sha256` off-server automatically:
+    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:printq-backups/prod`.
+    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/` with key-based auth.
+  - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails.
+- **Rollback a bad schema migration (written rollback procedure):**
+  1. Stop API & worker so no writes happen: `docker compose stop api worker`
+  2. Roll back 1 migration step cleanly: `docker compose run --rm api alembic downgrade -1`
+     - Notice: for `c1d2e3f4a5b6` (`uq_commission_ledger_job_id`) or `d2e3f4a5b6c7` (`idempotency_keys`), `downgrade` cleanly drops only the new constraint/table without deleting job/shop rows.
+  3. Or restore pre-upgrade `.sql.gz` dump: `gunzip -c backups/<file>.sql.gz | docker compose exec -T db psql -U printq printq`
+  4. Restart older code commit: `git checkout <prev-commit> && docker compose up -d --build`
+
+## 6. If VPS Disk Alert Fires (> 80%)
+1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`
+2. Prune unused Docker build cache/images: `docker system prune -f`
+3. Check old backups in `./backups` (14-day rotation runs in `backup.sh`).

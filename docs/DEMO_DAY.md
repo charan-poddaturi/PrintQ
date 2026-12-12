@@ -32,4 +32,5 @@ Everything runs on ONE Windows laptop: the server, the agent and the printers. P
 
 ## Checks
 - `python agent.py --list-printers` lists every printer and shows `SumatraPDF: <path>`.
+- `python agent.py --test-print "Exact printer name"` prints one test page through the same code real orders use and says OK or FAILED. Add `--color` to test a colour printer. Run it before the owner is watching.
 - `agent\agent.log` has the details when something fails.

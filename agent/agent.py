@@ -51,7 +51,7 @@ def load_config() -> configparser.ConfigParser:
     if CONFIG_FILE.exists():
         cfg.read(CONFIG_FILE)
         return cfg
-    if "--setup" in sys.argv or "--list-printers" in sys.argv:
+    if "--setup" in sys.argv or "--list-printers" in sys.argv or "--test-print" in sys.argv:
         cfg["server"] = {"url": "http://localhost:8000", "api_key": "PASTE_YOUR_API_KEY_HERE"}
         cfg["printers"] = {"bw": "Microsoft Print to PDF", "color": "Microsoft Print to PDF", "a3": "Microsoft Print to PDF"}
         cfg["agent"] = {"poll_interval": "3", "max_backoff": "60", "separator_page": "true"}
@@ -1346,7 +1346,8 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int, printer: Optional[s
             try:
                 result = subprocess.run(cmd, timeout=120, capture_output=True, text=True)
                 if result.returncode != 0:
-                    log.warning("SumatraPDF exited %d: %s", result.returncode, result.stderr)
+                    log.warning("SumatraPDF exited %d for printer '%s': %s (exit 1 usually means SumatraPDF could not use "
+                                "that printer: wrong name, switched off or removed)", result.returncode, printer, result.stderr)
                     return False
                 drained, reason = wait_for_spooler_drain(printer, prior_ids)
                 if not drained:
@@ -2459,6 +2460,88 @@ def run_setup_wizard():
     print("\nSetup complete! Run the agent now (no arguments needed).")
 
 
+# ── Test print: python agent.py --test-print ["Printer name"] [--color] ─────────────────────
+
+def make_test_pdf(printer: str, when: Optional[datetime] = None) -> bytes:
+    """One A4 page, built by hand (no extra libraries): says which printer it went to, with colour blocks."""
+    when = when or datetime.now()
+
+    def esc(t) -> str:
+        t = str(t).encode("latin-1", "replace").decode("latin-1")
+        return t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    lines = [("PrintQ test page", 28), (f"Printer: {printer}", 14), (f"Sent: {when:%Y-%m-%d %H:%M:%S}", 14),
+             ("If you can read this, the printer works with PrintQ.", 12)]
+    ops = ["BT"]
+    y = 770
+    for text, size in lines:
+        ops.append(f"/F1 {size} Tf 1 0 0 1 56 {y} Tm ({esc(text)}) Tj")
+        y -= size + 14
+    ops.append("ET")
+    for i, rgb in enumerate(("0.9 0.1 0.1", "0.1 0.7 0.2", "0.1 0.3 0.9")):   # red, green, blue (grey in B&W mode)
+        ops.append(f"{rgb} rg {56 + i * 120} 640 100 60 re f")
+    content = "\n".join(ops).encode("latin-1")
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n".encode() + b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def run_test_print(printer: Optional[str] = None, color: bool = False) -> int:
+    """Send one test page through the same code real orders use. Returns 0 = printed, 1 = failed, 2 = bad input."""
+    names = discover_printers(force=True)
+
+    def show_list() -> None:
+        print("Printers on this PC:")
+        for n in names:
+            print("  -", n + ("   (virtual: cannot be tested here)" if is_virtual_printer(n) else ""))
+
+    if not printer:
+        real = [n for n in names if not is_virtual_printer(n)]
+        if len(real) != 1:
+            print('Which printer? Run again with its exact name, for example:\n  python agent.py --test-print "HP LaserJet M1136"')
+            show_list()
+            return 2
+        printer = real[0]
+    match = next((n for n in names if n.lower() == printer.lower()), None)
+    if match is None:
+        print(f'There is no printer called "{printer}" on this PC.')
+        show_list()
+        return 2
+    printer = match
+    path = CACHE_DIR / "test_page.pdf"
+    path.write_bytes(make_test_pdf(printer))
+    print(f'Sending a {"colour" if color else "black and white"} test page to "{printer}" ...')
+    try:
+        ok = bool(print_file(path, {"color_mode": "color" if color else "bw", "sides": "single",
+                                    "paper_size": "A4", "page_count": 1}, 1, printer=printer))
+    except Exception as exc:
+        log.error("Test print failed: %s", exc)
+        ok = False
+    if ok:
+        print("OK. The printer accepted the page. Take it from the tray: it should say the printer name.")
+        return 0
+    print("FAILED. Common causes: printer switched off or offline, out of paper or cover open, the name above is not exactly "
+          "the Windows name, or SumatraPDF is not installed.")
+    print(f"Details: {LOG_FILE if 'LOG_FILE' in globals() else 'agent.log'} (last lines).")
+    return 1
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -2471,6 +2554,10 @@ if __name__ == "__main__":
         if IS_WINDOWS:
             print("SumatraPDF:", find_sumatra() or "NOT FOUND (install it from https://www.sumatrapdfreader.org/)")
         sys.exit(0)
+    if "--test-print" in sys.argv:
+        _i = sys.argv.index("--test-print")
+        _name = sys.argv[_i + 1] if _i + 1 < len(sys.argv) and not sys.argv[_i + 1].startswith("--") else None
+        sys.exit(run_test_print(_name, color="--color" in sys.argv))
     if "--install-autostart" in sys.argv:
         install_autostart()
         sys.exit(0)

@@ -18,6 +18,7 @@
 3. Send a test order. It prints on the right printer by itself. If a printer runs out of paper the others keep printing, and the dashboard says which one needs attention.
 
 ## Day 0 two-printer test (at the shop, ~20 min)
+- [ ] **First, a test page per printer** (agent folder, venv on): `python agent.py --test-print "Exact printer name"`. It prints one page through the same code real orders use and says OK or FAILED. Add `--color` on the colour printer: the three blocks must print in colour. Run `python agent.py --test-print` with no name to see the printer names.
 - [ ] Both printers show in **Settings → Printers**; Print-to-PDF is off; exactly one is **Main**
 - [ ] One B&W order → B&W printer. One colour order → colour printer
 - [ ] Pull the paper tray of one printer → other printer keeps printing; dashboard names the faulty printer; put paper back → waiting order prints by itself

@@ -896,3 +896,58 @@ def test_predownload_saves_the_readable_copy_when_an_order_reaches_the_queue(tmp
     job["files"] = [{"id": 6, "upload_status": "ready"}]
     assert ag.predownload_queued_jobs([job]) == 1
     assert [p.name.split("_H-")[0].rsplit("_", 2)[0] for p in (tmp_path / "orders").iterdir()] == ["Charan"]
+
+
+# ── python agent.py --test-print "Printer name" ───────────────────────────────────────────────
+
+def test_test_page_is_a_valid_one_page_pdf_naming_the_printer():
+    pypdf = pytest.importorskip("pypdf")
+    import io
+    pdf = ag.make_test_pdf('HP LaserJet (M1136) \\ "x"')
+    assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+    r = pypdf.PdfReader(io.BytesIO(pdf))
+    assert len(r.pages) == 1
+    text = r.pages[0].extract_text()
+    assert "PrintQ test page" in text and "HP LaserJet (M1136)" in text
+
+
+def _fake_pc(monkeypatch, tmp_path, printers, result=True):
+    calls = []
+    monkeypatch.setattr(ag, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(ag, "discover_printers", lambda force=False: printers)
+    monkeypatch.setattr(ag, "is_virtual_printer", lambda n: "pdf" in n.lower())
+
+    def fake_print(path, opts, copies, printer=None):
+        calls.append((path.read_bytes()[:5], opts, copies, printer))
+        return result
+    monkeypatch.setattr(ag, "print_file", fake_print)
+    return calls
+
+
+def test_test_print_uses_the_real_print_path_and_reports_the_result(tmp_path, monkeypatch, capsys):
+    calls = _fake_pc(monkeypatch, tmp_path, ["Microsoft Print to PDF", "HP LaserJet M1136"])
+    assert ag.run_test_print() == 0                                  # only one real printer: no name needed
+    assert calls[-1][3] == "HP LaserJet M1136" and calls[-1][0] == b"%PDF-" and calls[-1][1]["color_mode"] == "bw"
+    assert "OK" in capsys.readouterr().out
+    assert ag.run_test_print("hp laserjet m1136", color=True) == 0     # any capitalisation, colour mode on request
+    assert calls[-1][1]["color_mode"] == "color" and calls[-1][3] == "HP LaserJet M1136"
+
+
+def test_test_print_asks_which_printer_and_rejects_unknown_names(tmp_path, monkeypatch, capsys):
+    calls = _fake_pc(monkeypatch, tmp_path, ["HP Mono", "Epson Colour", "Microsoft Print to PDF"])
+    assert ag.run_test_print() == 2 and not calls                    # two real printers: must choose
+    out = capsys.readouterr().out
+    assert "HP Mono" in out and "Epson Colour" in out and "virtual" in out
+    assert ag.run_test_print("Canon Nothing") == 2 and not calls
+    assert 'no printer called "Canon Nothing"' in capsys.readouterr().out
+
+
+def test_test_print_failure_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    _fake_pc(monkeypatch, tmp_path, ["HP Mono"], result=False)
+    assert ag.run_test_print("HP Mono") == 1
+    assert "FAILED" in capsys.readouterr().out
+
+    def boom(*a, **k):
+        raise RuntimeError("spooler exploded")
+    monkeypatch.setattr(ag, "print_file", boom)
+    assert ag.run_test_print("HP Mono") == 1

@@ -3732,3 +3732,97 @@ def test_paying_before_the_print_is_ready_does_not_close_the_order():
     job_id, _ = _mp_job(shop)
     _pay(auth, job_id)
     assert _queue_job(auth, job_id)["status"] == "queued"
+
+
+# ---------------------------------------------------------------------------
+# "Your print is ready" phone buzz (Web Push)
+# ---------------------------------------------------------------------------
+
+_SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc123", "keys": {"p256dh": "BPubKey_-x", "auth": "secret_-y"}}
+
+
+def _subscribe(shop: dict, token: str, phone="9876500002", sub=_SUB, lang="en"):
+    return requests.post(f"{BASE}/s/{shop['slug']}/jobs/{token}/notify-me",
+                         json={"phone": phone, "subscription": sub, "lang": lang})
+
+
+def _order_for_push(tag: str):
+    shop = _new_shop(tag)
+    job_id, _ = _mp_job(shop)
+    token = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["token_number"]
+    return shop, job_id, token
+
+
+def _capture_pushes(monkeypatch):
+    from app import push
+    sent = []
+    monkeypatch.setattr(push, "webpush", lambda **kw: sent.append(kw))
+    return sent
+
+
+def _wait_for(sent: list, n: int):
+    end = time.time() + 3
+    while len(sent) < n and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.15)          # catch an unwanted extra send
+    assert len(sent) == n, sent
+
+
+def test_push_key_is_a_stable_p256_public_key():
+    import base64
+    shop = _new_shop("pushkey")
+    key = requests.get(f"{BASE}/s/{shop['slug']}/push-key").json()["key"]
+    raw = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
+    assert len(raw) == 65 and raw[0] == 4
+    assert requests.get(f"{BASE}/s/{shop['slug']}/push-key").json()["key"] == key
+
+
+def test_push_subscribe_needs_the_right_phone_and_a_real_push_service():
+    shop, _, token = _order_for_push("pushguard")
+    assert _subscribe(shop, token, phone="9000000000").status_code == 403
+    for bad in ["http://fcm.googleapis.com/x", "https://evil.example/x", "https://fcm.googleapis.com.evil.example/x",
+                "https://127.0.0.1/x", "https://evil.example\\@fcm.googleapis.com/x",
+                "https://user@fcm.googleapis.com/x", "https://fcm.googleapis.com:8000/x"]:
+        r = _subscribe(shop, token, sub={**_SUB, "endpoint": bad})
+        assert r.status_code == 422, bad
+    assert _subscribe(shop, token, sub="junk").status_code == 422
+    assert _subscribe(shop, token).status_code == 200
+
+
+def test_customer_is_buzzed_once_when_the_print_is_really_ready(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushready")
+    assert _subscribe(shop, token, lang="te").status_code == 200
+    _agent_status(shop, job_id, "printing")
+    _wait_for(sent, 0)
+    _agent_status(shop, job_id, "ready")
+    _wait_for(sent, 1)
+    _agent_status(shop, job_id, "ready")                     # a replayed agent update
+    _wait_for(sent, 1)
+    message = json.loads(sent[0]["data"])
+    assert token in message["body"] and message["url"] == f"/s/{shop['slug']}"
+    assert "సిద్ధంగా" in message["title"]
+    assert sent[0]["subscription_info"]["endpoint"] == _SUB["endpoint"]
+
+
+def test_half_printed_order_does_not_buzz(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushpartial")
+    assert _subscribe(shop, token).status_code == 200
+    _agent_status(shop, job_id, "ready", partial=True)
+    _wait_for(sent, 0)
+
+
+def test_owner_marking_ready_also_buzzes(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushowner")
+    assert _subscribe(shop, token).status_code == 200
+    r = requests.patch(f"{BASE}/api/dashboard/queue/{job_id}/status", json={"status": "ready"}, headers=_login(shop))
+    assert r.status_code == 200, r.text
+    _wait_for(sent, 1)
+
+
+def test_service_worker_is_served_from_the_root():
+    r = requests.get(f"{BASE}/sw.js")
+    assert r.status_code == 200 and "showNotification" in r.text
+    assert r.headers["content-type"].startswith("application/javascript")

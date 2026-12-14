@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption, ShopPrinter
 from app import printers as printer_logic
+from app import push
 from app.schemas import HeartbeatIn
 from app.config import settings
 from app.auth import verify_and_consume_pairing_code
@@ -327,6 +328,8 @@ def update_job_status(
     db.add(audit)
     db.commit()
     db.refresh(job)
+    if not body.get("partial"):      # half-printed: the shop sorts it out before the customer is called
+        push.notify_ready(job, shop, old_status)
     return _job_to_dict(job, db)
 
 

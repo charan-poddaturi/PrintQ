@@ -33,6 +33,7 @@ from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
 from app.ratelimit import enforce_rate_limit
+from app import push
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
@@ -1064,6 +1065,39 @@ def _norm_phone10(raw) -> str:
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
     return digits if len(digits) == 10 else ""
+
+
+@router.get("/push-key")
+def push_key(shop_slug: str, db: Session = Depends(get_db)):
+    get_shop_or_404(shop_slug, db)
+    return {"key": push.public_key()}
+
+
+@router.post("/jobs/{token}/notify-me")
+def notify_me(shop_slug: str, token: str, body: dict, request: Request, db: Session = Depends(get_db)):
+    """Customer asks to be buzzed when this order is ready. Same token + phone check as paying."""
+    enforce_rate_limit(request, "notify_me", settings.RATE_LIMIT_PAY_INTENT_PER_MIN, subject_key=f"token:{shop_slug}:{token.upper()}")
+    shop = get_shop_or_404(shop_slug, db)
+    job = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.token == token.upper())
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    phone = _norm_phone10(body.get("phone"))
+    job_phone = _norm_phone10(job.customer_phone)
+    if not phone or not job_phone or not safe_equal(phone, job_phone):
+        raise HTTPException(status_code=403, detail="Phone does not match this order")
+    subscription = push.clean_subscription(body.get("subscription"))
+    if not subscription:
+        raise HTTPException(status_code=422, detail="This browser cannot receive the notification")
+    lang = body.get("lang")
+    subscription["lang"] = lang if lang in ("te", "hi") else "en"
+    job.push_subscription = json.dumps(subscription)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/jobs/{token}/pay-intent")

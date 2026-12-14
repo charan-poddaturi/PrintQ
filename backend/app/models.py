@@ -116,6 +116,7 @@ class Job(Base):
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
+    push_subscription = Column(Text, nullable=True)   # where to buzz the customer when ready
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 

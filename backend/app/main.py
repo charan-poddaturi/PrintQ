@@ -224,6 +224,12 @@ async def admin_js(v: str | None = None):
     return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": cc})
 
 
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    # Served from the root so it can cover every shop page.
+    return FileResponse(str(FRONTEND_DIR / "sw.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "version": "1.0.0"}

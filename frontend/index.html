@@ -584,6 +584,8 @@
         </div>
       </div>
 
+      <div id="notify-box" style="margin:0 0 4px;"></div>
+
       <div id="confirm-pay-box" style="margin:14px 0;text-align:left;"></div>
       <div id="status-message" style="font-size:13px;color:var(--grey-600);margin-bottom:16px;"></div>
 
@@ -1453,6 +1455,7 @@ if (!window.SHOP_CONFIG) {
      SUBMIT ORDER
   ════════════════════════════════════════ */
   async function submitOrder() {
+    unlockSound();
     // Validate
     const name  = document.getElementById('cust-name').value.trim();
     const phone = document.getElementById('cust-phone').value.trim();
@@ -1522,6 +1525,103 @@ if (!window.SHOP_CONFIG) {
   }
 
   /* ═══════════════════════════════════════
+     "YOUR PRINT IS READY" BUZZ
+     Only on the real Ready status. No time guesses.
+  ════════════════════════════════════════ */
+  let _audioCtx = null;
+  let _lastStatus = '';
+  let _notifyKey = '';
+  let _subscribedToken = '';
+
+  function unlockSound() {            // phones only allow sound after a tap
+    try {
+      _audioCtx = _audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (_audioCtx.state === 'suspended') _audioCtx.resume();
+    } catch(_) {}
+  }
+
+  function buzzNow() {
+    try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 600]); } catch(_) {}
+    try {
+      if (!_audioCtx) return;
+      [0, 0.35, 0.7].forEach(at => {
+        const osc = _audioCtx.createOscillator(), gain = _audioCtx.createGain();
+        osc.frequency.value = 880;
+        gain.gain.value = 0.25;
+        osc.connect(gain); gain.connect(_audioCtx.destination);
+        osc.start(_audioCtx.currentTime + at);
+        osc.stop(_audioCtx.currentTime + at + 0.22);
+      });
+    } catch(_) {}
+  }
+
+  function trackReady(status) {
+    if (status === 'ready' && _lastStatus && _lastStatus !== 'ready') buzzNow();
+    _lastStatus = status;
+    const shopName = C.shop_name || C.name || 'PrintQ';
+    document.title = status === 'ready' ? '✅ Ready — ' + shopName : shopName + ' — Upload & Order';
+  }
+
+  function canPush() {
+    return window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  }
+
+  function keyBytes(b64) {
+    const raw = atob((b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, c => c.charCodeAt(0));
+  }
+
+  async function subscribePush(token, phone) {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const keyRes = await fetch(`/s/${C.shop_slug}/push-key`);
+    if (!keyRes.ok) throw new Error('push-key');
+    const want = keyBytes((await keyRes.json()).key);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const have = new Uint8Array(sub.options.applicationServerKey);
+      if (have.length !== want.length || have.some((b, i) => b !== want[i])) { await sub.unsubscribe(); sub = null; }
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+    const res = await fetch(`/s/${C.shop_slug}/jobs/${encodeURIComponent(token)}/notify-me`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, subscription: sub.toJSON(), lang: document.documentElement.lang || 'en' })
+    });
+    if (!res.ok) throw new Error('notify-me');
+  }
+
+  function renderNotifyBox(token, phone, status) {
+    const box = document.getElementById('notify-box');
+    if (!box) return;
+    const waiting = ['uploaded', 'queued', 'printing'].includes(status);
+    const permission = canPush() ? Notification.permission : 'unsupported';
+    const key = `${token}|${waiting}|${permission}|${_subscribedToken === token}`;
+    if (key === _notifyKey) return;
+    _notifyKey = key;
+    const note = text => `<div style="font-size:13px;color:var(--grey-600);">${text}</div>`;
+    if (!waiting) { box.innerHTML = ''; return; }
+    if (_subscribedToken === token) { box.innerHTML = note("🔔 We will buzz your phone when it is ready."); return; }
+    const keepOpen = note('Keep this page open. It will alert you when your print is ready.');
+    if (permission === 'unsupported' || permission === 'denied') { box.innerHTML = keepOpen; return; }
+
+    const subscribe = async () => {
+      try {
+        await subscribePush(token, phone);
+        _subscribedToken = token;
+        renderNotifyBox(token, phone, status);
+      } catch(_) { box.innerHTML = keepOpen; }
+    };
+    if (permission === 'granted') { subscribe(); return; }
+    box.innerHTML = '<button type="button" class="btn btn-primary btn-block" id="btn-notify">🔔 Buzz me when it is ready</button>';
+    document.getElementById('btn-notify').addEventListener('click', async () => {
+      unlockSound();
+      if (await Notification.requestPermission() === 'granted') subscribe();
+      else box.innerHTML = keepOpen;
+    });
+  }
+
+  /* ═══════════════════════════════════════
      CONFIRMATION & STATUS POLLING
   ════════════════════════════════════════ */
   function showConfirmation(data) {
@@ -1533,9 +1633,13 @@ if (!window.SHOP_CONFIG) {
     document.getElementById('confirm-phone-msg').textContent =
       `📱 Counter pickup updates linked to ${phone}.`;
 
-    renderQueueEta(data.status || 'queued', data.queue_position ?? 0, (data.queue_position ?? 0) * 5, data.priority || 0);
+    renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.priority || 0);
     renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
     updateStatusSteps(data.status || 'queued');
+    _lastStatus = '';
+    _notifyKey = '';
+    trackReady(data.status || 'queued');
+    renderNotifyBox(token, phone, data.status || 'queued');
 
     // Start polling
     if (statusPollInterval) clearInterval(statusPollInterval);
@@ -1627,7 +1731,7 @@ if (!window.SHOP_CONFIG) {
     }
   };
 
-  function renderQueueEta(status, pos, mins, prio) {
+  function renderQueueEta(status, pos, prio) {
     const el = document.getElementById('confirm-queue-eta');
     if (!el) return;
     if (!['queued','printing','uploaded'].includes(status)) {
@@ -1636,7 +1740,7 @@ if (!window.SHOP_CONFIG) {
     }
     const prioBadge = prio === 2 ? '<span class="prio-pill prio-pill-2">⚡ Urgent</span> '
       : (prio === 1 ? '<span class="prio-pill prio-pill-1">⏫ Express</span> ' : '');
-    const waitTxt = pos === 0 ? 'Next in queue' : `${pos} ahead • ~${mins} min wait`;
+    const waitTxt = pos === 0 ? 'Next in queue' : `Orders ahead of you: ${pos}`;
     el.innerHTML = prioBadge + escHtml(waitTxt);
   }
 
@@ -1651,9 +1755,11 @@ if (!window.SHOP_CONFIG) {
       const data = await res.json();
       const phone = document.getElementById('cust-phone').value.trim();
       saveActiveOrder(data, phone);
-      renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.estimated_minutes ?? 0, data.priority || 0);
+      renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.priority || 0);
       renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
       updateStatusSteps(data.status || 'queued');
+      trackReady(data.status || 'queued');
+      renderNotifyBox(token, phone, data.status || 'queued');
       if (data.status === 'collected' && data.payment_status === 'paid') {
         clearActiveOrder();
         clearInterval(statusPollInterval);
@@ -1780,7 +1886,7 @@ if (!window.SHOP_CONFIG) {
         const prioBadge = o.priority === 2
           ? '<span class="prio-pill prio-pill-2">⚡ Urgent</span>'
           : (o.priority === 1 ? '<span class="prio-pill prio-pill-1">⏫ Medium</span>' : '');
-        const waitTxt = o.queue_position === 0 ? 'Next up!' : `Queue ahead: <b>${o.queue_position}</b> • Est. <b>~${o.estimated_minutes} min</b>`;
+        const waitTxt = o.queue_position === 0 ? 'Next in queue' : `Orders ahead of you: ${o.queue_position}`;
         const oPhone = phoneByToken.get(String(o.token || '').toUpperCase()) || '';
         const amt = Number(o.total_price || 0).toFixed(2);
         const canDeclarePay = o.payment_status === 'unpaid' && o.status !== 'cancelled' && o.status !== 'failed';

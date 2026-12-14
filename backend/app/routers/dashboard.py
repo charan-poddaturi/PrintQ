@@ -16,6 +16,7 @@ from app.models import (
     PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
 from app import printers as printer_logic
+from app import push
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.idempotency import (
@@ -260,6 +261,7 @@ def update_job_status(
     out = _job_summary(job, db)
     finish_idempotent(claim, 200, out)
     db.commit()
+    push.notify_ready(job, shop, old_status)
     return out
 
 
@@ -1104,11 +1106,13 @@ def dashboard_update_job_status(
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
+    old_status = job.status
     job.status = new_status
     job.updated_at = datetime.utcnow()
     out = {"id": job.id, "token": job.token, "status": job.status}
     finish_idempotent(claim, 200, out)
     db.commit()
+    push.notify_ready(job, shop, old_status)
     return out
 
 

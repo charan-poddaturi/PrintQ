@@ -3887,3 +3887,13 @@ def test_day_end_summary_counts_money_on_the_day_it_was_received_in_indian_time(
     _pay(auth, old_job)                                                                 # paid today
     day = _today(auth)
     assert day["cash"] == {"count": 1, "amount": 1.5} and day["earlier_unpaid"]["count"] == 1
+
+
+def test_id_card_script_is_served():
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    client = TestClient(fastapi_app)
+    res = client.get("/static/idcard.js")
+    assert res.status_code == 200
+    assert "javascript" in res.headers["content-type"]
+    assert "openIdCard" in res.text

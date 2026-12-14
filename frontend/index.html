@@ -467,6 +467,8 @@
         <div class="upload-hint" id="upload-hint">PDF, Word, PowerPoint, photos</div>
       </div>
 
+      <button type="button" class="btn btn-secondary btn-block" id="btn-idcard" style="margin-top:10px;">🪪 ID card: front + back on one page</button>
+
       <div id="file-list"></div>
 
       <div class="limits-note" id="limits-note">
@@ -626,6 +628,7 @@
 </div><!-- /container -->
 
 <!-- ───── SHOP_CONFIG FALLBACK ───── -->
+<script src="/static/idcard.js"></script>
 <script>
 if (!window.SHOP_CONFIG) {
   window.SHOP_CONFIG = {
@@ -1820,6 +1823,10 @@ if (!window.SHOP_CONFIG) {
   document.getElementById('file-input').addEventListener('change', e => {
     if (e.target.files.length) addFiles(e.target.files);
     e.target.value = '';
+  });
+
+  document.getElementById('btn-idcard').addEventListener('click', () => {
+    openIdCard(file => addFiles([file]));
   });
 
   // Add more button

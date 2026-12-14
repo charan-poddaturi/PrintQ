@@ -3691,3 +3691,44 @@ def test_burst_of_simultaneous_requests_all_succeed():
     took = time.time() - t0
     assert set(codes) == {200}, {c: codes.count(c) for c in set(codes)}
     assert took < 40, f"server stalled: {took:.0f}s for 270 requests"
+
+
+# ---------------------------------------------------------------------------
+# Hands-free: the single "money received" tap also closes a ready order
+# ---------------------------------------------------------------------------
+
+def _agent_status(shop: dict, job_id: int, status: str, **extra):
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": status, **extra}, headers={"X-API-Key": shop["key"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _pay(auth: dict, job_id: int, status="paid", method="cash"):
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/payment",
+                       json={"payment_status": status, "payment_method": method}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_paying_a_ready_order_marks_it_collected():
+    from app.models import CommissionLedger
+    shop = _new_shop("paycollect")
+    auth = _login(shop)
+    job_id, _ = _mp_job(shop)
+    _agent_status(shop, job_id, "ready")
+    _pay(auth, job_id, method="upi")
+    assert _queue_job(auth, job_id)["status"] == "collected"
+    db = _Session()
+    try:
+        row = db.query(CommissionLedger).filter(CommissionLedger.job_id == job_id).one()
+        assert row.payment_method == "upi"
+    finally:
+        db.close()
+
+
+def test_paying_before_the_print_is_ready_does_not_close_the_order():
+    shop = _new_shop("payearly")
+    auth = _login(shop)
+    job_id, _ = _mp_job(shop)
+    _pay(auth, job_id)
+    assert _queue_job(auth, job_id)["status"] == "queued"

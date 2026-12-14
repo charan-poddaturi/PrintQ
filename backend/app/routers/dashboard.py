@@ -373,6 +373,13 @@ def update_job_payment(
         job.upi_utr = str(body["upi_utr"]).strip()[:32]
     job.updated_at = datetime.utcnow()
 
+    # Customers pay when they receive the print, so "money received" on a ready order also closes it.
+    if new_status == "paid" and job.status == "ready":
+        from app.commission import sync_job_commission_on_status_change
+        sync_job_commission_on_status_change(job, "collected", db)
+        job.status = "collected"
+        db.flush()
+
     from app.models import CommissionLedger
     ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == job.id).first()
     if ledger is not None and ledger.status != "settled":

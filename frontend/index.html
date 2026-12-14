@@ -59,6 +59,7 @@
       z-index: 100;
     }
     .header-inner {
+      flex-wrap: wrap;
       max-width: 560px;
       margin: 0 auto;
       padding: 12px 16px;
@@ -436,7 +437,7 @@
     <div class="logo" id="shop-logo-wrap">
       <span id="shop-logo-initials">P</span>
     </div>
-    <div style="flex:1;min-width:0;">
+    <div style="flex:1;min-width:105px;">
       <div class="header-title" id="shop-name-header">PrintQ</div>
       <div class="header-sub">Quick Print Order</div>
     </div>
@@ -629,6 +630,7 @@
 
 <!-- ───── SHOP_CONFIG FALLBACK ───── -->
 <script src="/static/idcard.js"></script>
+<script src="/static/i18n.js"></script>
 <script>
 if (!window.SHOP_CONFIG) {
   window.SHOP_CONFIG = {
@@ -1909,7 +1911,7 @@ if (!window.SHOP_CONFIG) {
             <span class="badge badge-indigo" style="margin-left:auto;">${escHtml(o.status)}</span>
           </div>
           <div style="padding:12px 16px;font-size:13px;display:grid;gap:6px;">
-            <div>Customer: <b>${escHtml(o.customer_name)}</b> • Files: <b>${o.files_count}</b> • Pages: <b>${o.total_pages}</b></div>
+            <div>Customer: <b data-no-i18n>${escHtml(o.customer_name)}</b> • Files: <b>${o.files_count}</b> • Pages: <b>${o.total_pages}</b></div>
             <div>Total: <b>₹${amt}</b></div>
             ${['queued','printing'].includes(o.status)
               ? `<div style="color:var(--indigo-dark);">${waitTxt}</div>`

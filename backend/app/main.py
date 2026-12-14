@@ -235,6 +235,11 @@ async def idcard_js():
     return FileResponse(str(FRONTEND_DIR / "idcard.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/static/i18n.js", include_in_schema=False)
+async def i18n_js():
+    return FileResponse(str(FRONTEND_DIR / "i18n.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "version": "1.0.0"}

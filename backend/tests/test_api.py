@@ -3897,3 +3897,12 @@ def test_id_card_script_is_served():
     assert res.status_code == 200
     assert "javascript" in res.headers["content-type"]
     assert "openIdCard" in res.text
+
+
+def test_language_script_is_served():
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    res = TestClient(fastapi_app).get("/static/i18n.js")
+    assert res.status_code == 200
+    assert "javascript" in res.headers["content-type"]
+    assert "తెలుగు" in res.text and "हिंदी" in res.text

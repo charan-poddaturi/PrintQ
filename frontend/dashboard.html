@@ -385,6 +385,11 @@
 
   <!-- ── Reports Tab ── -->
   <div class="tab-panel" id="tab-reports">
+    <div class="card">
+      <div class="card-title">Today — closing summary</div>
+      <div class="stats-row" id="today-stats"></div>
+      <div id="today-unpaid"></div>
+    </div>
     <div class="stats-row" id="stats-row"></div>
     <div class="card">
       <div class="card-title">Daily Report — Last 30 Days</div>
@@ -392,11 +397,11 @@
         <table>
           <thead>
             <tr>
-              <th>Date</th><th>Jobs</th><th>Pages</th><th>Revenue (Rs.)</th>
+              <th>Date</th><th>Jobs</th><th>Pages</th><th>Revenue (Rs.)</th><th>Cash</th><th>UPI</th><th>Not paid</th>
             </tr>
           </thead>
           <tbody id="reports-tbody">
-            <tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>
+            <tr><td colspan="7"><div class="empty"><span class="spinner"></span></div></td></tr>
           </tbody>
         </table>
       </div>
@@ -1476,9 +1481,45 @@
   /* ══════════════════════════════════
      REPORTS
   ═══════════════════════════════════ */
+  async function fetchToday() {
+    const stats = document.getElementById('today-stats');
+    const list = document.getElementById('today-unpaid');
+    try {
+      const res = await fetch('/api/dashboard/reports/today', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Could not load today\'s summary');
+      const d = await res.json();
+      const rs = v => '₹' + Number(v || 0).toFixed(2);
+      const card = (label, m) => `<div class="stat-card"><div class="stat-val">${rs(m.amount)}</div><div class="stat-label">${label} · ${m.count} order${m.count === 1 ? '' : 's'}</div></div>`;
+      stats.innerHTML = card('💵 Cash received', d.cash) + card('📲 UPI received', d.upi)
+        + (d.other.count ? card('Other', d.other) : '') + card('🔴 Not paid yet', d.unpaid);
+      const rows = d.unpaid.orders.map(o => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--grey-200);">
+          <span><strong>${esc(o.token)}</strong> ${esc(o.customer_name)} · ${rs(o.total_price)} · ${esc(o.status)}</span>
+          <span style="display:flex;gap:6px;">
+            <button class="btn btn-sm btn-secondary" onclick="payFromSummary(${Number(o.id)},'cash')">💵 Cash</button>
+            <button class="btn btn-sm btn-secondary" onclick="payFromSummary(${Number(o.id)},'upi')">📲 UPI</button>
+          </span>
+        </div>`).join('');
+      const earlier = d.earlier_unpaid.count
+        ? `<div style="padding-top:8px;font-size:13px;color:var(--grey-600);">Also not paid from earlier days (last 30): ${d.earlier_unpaid.count} order(s), ${rs(d.earlier_unpaid.amount)}</div>`
+        : '';
+      list.innerHTML = rows + earlier;
+    } catch(e) {
+      stats.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+      list.innerHTML = '';
+    }
+  }
+
+  window.payFromSummary = async function (jobId, method) {
+    await window.patchPayment(jobId, 'paid', method);
+    fetchToday();
+  };
+
   async function fetchReports() {
+    fetchToday();
     const tbody = document.getElementById('reports-tbody');
-    tbody.innerHTML = '<tr><td colspan="4"><div class="empty"><span class="spinner"></span></div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty"><span class="spinner"></span></div></td></tr>';
 
     try {
       const res = await fetch('/api/dashboard/reports/daily?days=30', { headers: authHeaders() });
@@ -1497,7 +1538,7 @@
       `;
 
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="4"><div class="empty">No data yet</div></td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7"><div class="empty">No data yet</div></td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(r => `
@@ -1506,10 +1547,13 @@
           <td>${esc(r.jobs_count ?? r.jobs ?? 0)}</td>
           <td>${esc(r.pages_count ?? r.pages ?? 0)}</td>
           <td>₹${Number(r.revenue || 0).toFixed(2)}</td>
+          <td>₹${Number(r.cash || 0).toFixed(2)}</td>
+          <td>₹${Number(r.upi || 0).toFixed(2)}</td>
+          <td>₹${Number(r.unpaid || 0).toFixed(2)}</td>
         </tr>
       `).join('');
     } catch(e) {
-      tbody.innerHTML = `<tr><td colspan="4"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7"><div class="alert alert-error">${esc(e.message)}</div></td></tr>`;
     }
   }
 

@@ -408,6 +408,59 @@ def update_job_payment(
 
 
 # ---------------------------------------------------------------------------
+# Money reports. A "day" is the Indian day, not the server's UTC day.
+# ---------------------------------------------------------------------------
+
+IST = timedelta(hours=5, minutes=30)
+
+
+def _ist_day(moment: datetime) -> date:
+    return (moment + IST).date()
+
+
+def _money(jobs: list) -> dict:
+    return {"count": len(jobs), "amount": round(sum(j.total_price or 0 for j in jobs), 2)}
+
+
+def _is_owed(job: Job) -> bool:
+    return job.payment_status != "paid" and job.status not in ("cancelled", "failed")
+
+
+@router.get("/reports/today")
+def today_report(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Closing-time summary: money received today (cash / UPI) and what is still owed."""
+    shop = _require_shop(current_user, db)
+    today = _ist_day(datetime.utcnow())
+    start = datetime.combine(today, datetime.min.time()) - IST
+    mine = db.query(Job).filter(Job.shop_id == shop.id, Job.customer_name != "__upload__")
+
+    received = [
+        j for j in mine.filter(Job.payment_status == "paid", func.coalesce(Job.paid_at, Job.created_at) >= start)
+        if j.status != "cancelled"
+    ]
+    owed = [j for j in mine.filter(Job.created_at >= start).order_by(Job.created_at) if _is_owed(j)]
+    earlier = [
+        j for j in mine.filter(Job.payment_status != "paid", Job.created_at < start, Job.created_at >= start - timedelta(days=30))
+        if _is_owed(j)
+    ]
+    return {
+        "date": today.isoformat(),
+        "cash": _money([j for j in received if j.payment_method == "cash"]),
+        "upi": _money([j for j in received if j.payment_method == "upi"]),
+        "other": _money([j for j in received if j.payment_method not in ("cash", "upi")]),
+        "unpaid": {
+            **_money(owed),
+            "orders": [
+                {"id": j.id, "token": j.token, "customer_name": j.customer_name, "total_price": j.total_price,
+                 "status": j.status, "payment_status": j.payment_status}
+                for j in owed
+            ],
+        },
+        "earlier_unpaid": _money(earlier),
+    }
+
+
+# ---------------------------------------------------------------------------
 # GET "/reports/daily"
 # ---------------------------------------------------------------------------
 
@@ -432,22 +485,24 @@ def daily_report(
 
     # Aggregate by date
     daily: dict[str, dict] = {}
+
+    def row(day: date) -> dict:
+        return daily.setdefault(day.isoformat(), {
+            "date": day.isoformat(), "jobs_count": 0, "pages_count": 0, "revenue": 0.0,
+            "cash": 0.0, "upi": 0.0, "unpaid": 0.0, "jobs_by_status": {},
+        })
+
     for job in jobs:
-        d = job.created_at.date().isoformat()
-        if d not in daily:
-            daily[d] = {
-                "date": d,
-                "jobs_count": 0,
-                "pages_count": 0,
-                "revenue": 0.0,
-                "jobs_by_status": {},
-            }
-        daily[d]["jobs_count"] += 1
-        daily[d]["pages_count"] += job.total_pages
-        daily[d]["revenue"] = round(daily[d]["revenue"] + job.total_price, 2)
-        daily[d]["jobs_by_status"][job.status] = (
-            daily[d]["jobs_by_status"].get(job.status, 0) + 1
-        )
+        d = row(_ist_day(job.created_at))
+        d["jobs_count"] += 1
+        d["pages_count"] += job.total_pages
+        d["revenue"] = round(d["revenue"] + job.total_price, 2)
+        d["jobs_by_status"][job.status] = d["jobs_by_status"].get(job.status, 0) + 1
+        if _is_owed(job):
+            d["unpaid"] = round(d["unpaid"] + job.total_price, 2)
+        elif job.payment_status == "paid" and job.status != "cancelled" and job.payment_method in ("cash", "upi"):
+            paid = row(_ist_day(job.paid_at or job.created_at))     # money counts on the day it arrived
+            paid[job.payment_method] = round(paid[job.payment_method] + job.total_price, 2)
 
     return sorted(daily.values(), key=lambda x: x["date"])
 

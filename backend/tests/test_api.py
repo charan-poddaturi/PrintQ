@@ -3826,3 +3826,64 @@ def test_service_worker_is_served_from_the_root():
     r = requests.get(f"{BASE}/sw.js")
     assert r.status_code == 200 and "showNotification" in r.text
     assert r.headers["content-type"].startswith("application/javascript")
+
+
+# ---------------------------------------------------------------------------
+# Day-end summary: cash, UPI, not paid
+# ---------------------------------------------------------------------------
+
+def _today(auth: dict) -> dict:
+    r = requests.get(f"{BASE}/api/dashboard/reports/today", headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_day_end_summary_splits_cash_upi_and_unpaid():
+    shop = _new_shop("dayend")
+    auth = _login(shop)
+    cash_job, _ = _mp_job(shop)
+    upi_job, _ = _mp_job(shop)
+    unpaid_job, _ = _mp_job(shop)
+    cancelled_job, _ = _mp_job(shop)
+    _pay(auth, cash_job, method="cash")
+    _pay(auth, upi_job, method="upi")
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{cancelled_job}/status",
+                          json={"status": "cancelled"}, headers=auth).status_code == 200
+    day = _today(auth)
+    assert day["cash"] == {"count": 1, "amount": 1.5}
+    assert day["upi"] == {"count": 1, "amount": 1.5}
+    assert day["unpaid"]["count"] == 1 and day["unpaid"]["amount"] == 1.5
+    assert [o["id"] for o in day["unpaid"]["orders"]] == [unpaid_job]
+    assert day["earlier_unpaid"] == {"count": 0, "amount": 0}
+
+    # undoing a payment moves the money back to "not paid"
+    _pay(auth, cash_job, status="unpaid", method="cash")
+    day = _today(auth)
+    assert day["cash"]["count"] == 0 and day["unpaid"]["count"] == 2
+
+    row = requests.get(f"{BASE}/api/dashboard/reports/daily", headers=auth).json()[-1]
+    assert row["upi"] == 1.5 and row["cash"] == 0 and row["unpaid"] == 3.0
+    assert requests.get(f"{BASE}/api/dashboard/reports/today").status_code in (401, 403)
+
+
+def test_day_end_summary_counts_money_on_the_day_it_was_received_in_indian_time():
+    from datetime import datetime, timedelta
+    from app.models import Job
+    shop = _new_shop("dayist")
+    auth = _login(shop)
+    old_job, _ = _mp_job(shop)
+    late_job, _ = _mp_job(shop)
+    ist_midnight_utc = datetime.combine((datetime.utcnow() + timedelta(hours=5, minutes=30)).date(),
+                                        datetime.min.time()) - timedelta(hours=5, minutes=30)
+    db = _Session()
+    try:
+        db.get(Job, old_job).created_at = ist_midnight_utc - timedelta(minutes=1)      # yesterday 23:59 IST
+        db.get(Job, late_job).created_at = ist_midnight_utc - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    day = _today(auth)
+    assert day["unpaid"]["count"] == 0 and day["earlier_unpaid"] == {"count": 2, "amount": 3.0}
+    _pay(auth, old_job)                                                                 # paid today
+    day = _today(auth)
+    assert day["cash"] == {"count": 1, "amount": 1.5} and day["earlier_unpaid"]["count"] == 1

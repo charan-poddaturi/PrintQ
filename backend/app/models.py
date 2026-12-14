@@ -117,8 +117,18 @@ class Job(Base):
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
     push_subscription = Column(Text, nullable=True)   # where to buzz the customer when ready
+    paid_at = Column(DateTime, nullable=True)         # when the money was received (set automatically)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+@sa.event.listens_for(Job.payment_status, "set")
+def _stamp_paid_at(job, value, old_value, _initiator):
+    """Every way of marking an order paid (dashboard, UPI alert) records when the money arrived."""
+    if value != "paid":
+        job.paid_at = None
+    elif old_value != "paid":
+        job.paid_at = datetime.utcnow()
 
 
 class JobFile(Base):

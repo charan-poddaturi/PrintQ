@@ -80,7 +80,9 @@ ENABLE_PREDOWNLOAD  = CFG["agent"].get("predownload", "true").strip().lower() in
 QUICK_PRINT_PORT    = int(CFG["agent"].get("quick_print_port", 8766))
 SEPARATOR_PAGE      = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
 AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "false").strip().lower() in ("1", "true", "yes", "on")
-AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
+AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 1800))
+# Customers usually pay after they get the print, so unpaid orders are collected too (they stay under "Unpaid").
+AUTO_COLLECT_UNPAID = CFG["agent"].get("auto_collect_unpaid", "true").strip().lower() in ("1", "true", "yes", "on")
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
 CACHE_DIR           = Path(CFG["agent"].get("cache_dir", "./cache"))
 # Readable copy of every order file ("Charan_2026-12-11_16-32_H-006.pdf") in cache/orders, deleted after 24 h
@@ -303,8 +305,8 @@ def process_auto_collect(conn: sqlite3.Connection):
                 conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
                 conn.commit()
             continue
-        # Safety: never auto-collect an unpaid order so rush unpaid debt stays pinned
-        if (job_data.get("payment_status") or "").lower() != "paid":
+        # A shop that takes money first can keep unpaid orders waiting (auto_collect_unpaid = false).
+        if not AUTO_COLLECT_UNPAID and (job_data.get("payment_status") or "").lower() != "paid":
             continue
         if cur_status in ("ready", "printed"):
             if api_patch(f"/api/jobs/{job_id}/status", {
@@ -1817,11 +1819,14 @@ class PrintEngine:
                     for fid, (ok, prn, _) in list(run.results.items())[:50] if ok and prn
                 ],
             }
+            if new_status == "ready" and failed_count:
+                sync_payload["partial"] = True      # some files missing: no "ready" buzz to the customer
             if not api_patch(f"/api/jobs/{job_id}/status", sync_payload):
                 enqueue_sync(conn, "PATCH", f"/api/jobs/{job_id}/status", sync_payload)
                 log.warning("Could not report status for job %s - queued in pending_sync", token)
             if new_status == "ready":
-                record_ready_job(conn, job_id)
+                if not failed_count:
+                    record_ready_job(conn, job_id)      # half-printed orders wait for the owner
                 try:
                     notify_owner_whatsapp(job)
                 except Exception as exc:
@@ -2420,8 +2425,8 @@ def run_setup_wizard():
     sep_val = "false" if sep_ans in ("n", "no") else "true"
     wa_ans = input("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").strip().lower()
     wa_val = "true" if wa_ans in ("y", "yes") else "false"
-    col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [120]: ").strip()
-    col_val = col_raw if col_raw.lstrip("-").isdigit() else "120"
+    col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [1800 = 30 min]: ").strip()
+    col_val = col_raw if col_raw.lstrip("-").isdigit() else "1800"
 
     sumatra_found = find_sumatra() if IS_WINDOWS else None
     if IS_WINDOWS:

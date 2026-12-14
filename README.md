@@ -17,7 +17,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
   - `python agent.py --test-print "Printer name"` prints one test page through the real print path (`--color` to test colour). Run it once per printer before going live.
   - Keeps a readable copy of every order file in `agent\cache\orders` (`Charan_2026-12-11_16-32_H-006.pdf`: customer name, order time, token). The agent deletes everything in its cache after 24 hours.
   - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
-  - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
+  - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default 30 minutes; paid or not).
   - Manual 1-click `💬 WhatsApp` + optional Dashboard `Auto-WhatsApp` (PC agent auto-launch defaults `false` so WhatsApp never steals focus during billing).
 - **Rush-Proof Counter Payments & Optional Auto-UPI:**
   - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order with 1-click **`✓ Confirm UPI`** & **`💵 Cash`** primary controls, an `🔴 Unpaid (N)` filter chip, and an Unpaid guard before marking `Collected`.

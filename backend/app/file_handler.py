@@ -7,7 +7,7 @@ import textwrap
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps, ImageSequence
 
 try:
     import pypdf
@@ -143,6 +143,17 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
     suffix = p.suffix.lower()
 
     if suffix in SUPPORTED_PDF:
+        try:
+            reader = pypdf.PdfReader(str(p), strict=False)
+            if reader.is_encrypted:
+                raise ValueError("Password-protected PDFs are not supported. Remove the password and re-upload.")
+            num_pages = len(reader.pages)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"Corrupt or unreadable PDF file: {e}") from e
+        if num_pages <= 0:
+            raise ValueError("PDF file contains 0 pages")
         return str(p.resolve())
 
     if suffix in SUPPORTED_LIBRE:
@@ -178,11 +189,31 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
         return _extract_office_xml_fallback(p, pdf_path)
 
     if suffix in SUPPORTED_IMAGE:
-        img = Image.open(input_path)
-        if img.mode != "RGB":
-            img = img.convert("RGB")
         pdf_path = p.parent / (p.stem + ".pdf")
-        img.save(str(pdf_path), "PDF", resolution=100.0)
+        frames: list[Image.Image] = []
+        with Image.open(input_path) as raw_img:
+            for raw_frame in ImageSequence.Iterator(raw_img):
+                frame = ImageOps.exif_transpose(raw_frame.copy())
+                has_alpha = frame.mode in ("RGBA", "LA") or (
+                    frame.mode == "P" and "transparency" in frame.info
+                )
+                if has_alpha:
+                    rgba = frame.convert("RGBA")
+                    white_bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    white_bg.paste(rgba, mask=rgba.split()[-1])
+                    frame = white_bg
+                elif frame.mode != "RGB":
+                    frame = frame.convert("RGB")
+                frames.append(frame)
+        if not frames:
+            raise ValueError("Image file contained 0 readable frames")
+        frames[0].save(
+            str(pdf_path),
+            "PDF",
+            resolution=150.0,
+            save_all=True,
+            append_images=frames[1:],
+        )
         return str(pdf_path.resolve())
 
     if suffix in SUPPORTED_ZIP:
@@ -340,6 +371,123 @@ def impose_nup_pdf(
     with open(out_pdf_path, "wb") as f:
         writer.write(f)
     return out_pdf_path
+
+
+def file_sha256(file_path: str) -> str:
+    """Compute SHA-256 hex digest of a file in streaming chunks."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            blk = f.read(65536)
+            if not blk:
+                break
+            h.update(blk)
+    return h.hexdigest()
+
+
+def prepare_compact_pdf(
+    src_pdf_path: str,
+    out_pdf_path: str,
+    pages_per_sheet: int = 1,
+    page_range: str | None = None,
+    color_mode: str = "bw",
+) -> str:
+    """
+    Produce one compact, print-ready PDF per ordered file:
+      1. Drop unselected pages (per page_range)
+      2. Downscale raster images to <= A4 at 200 dpi (1654x2339) and grayscale when B&W
+      3. Apply N-up imposition server-side when pages_per_sheet > 1
+      4. Compress page content streams & deduplicate objects
+    """
+    from app.pricing import parse_page_range
+
+    reader = pypdf.PdfReader(src_pdf_path)
+    total = len(reader.pages)
+    indices = [p - 1 for p in parse_page_range(page_range, total) if 1 <= p <= total]
+    selected_indices = indices if indices else list(range(total))
+
+    work_writer = pypdf.PdfWriter()
+    for idx in selected_indices:
+        work_writer.add_page(reader.pages[idx])
+
+    max_w, max_h = 1654, 2339
+    is_bw = (color_mode or "bw").strip().lower() == "bw"
+    for page in work_writer.pages:
+        try:
+            for imf in list(page.images):
+                try:
+                    pil = imf.image
+                    pw, ph = pil.size
+                    needs_resize = pw > max_w or ph > max_h
+                    needs_gray = is_bw and pil.mode not in ("1", "L")
+                    big_stream = len(imf.data) > 120_000 and pil.mode not in ("1",)
+                    if not (needs_resize or needs_gray or big_stream):
+                        continue
+                    im2 = pil
+                    if is_bw:
+                        im2 = im2.convert("L")
+                    elif im2.mode not in ("RGB", "L"):
+                        im2 = im2.convert("RGB")
+                    if needs_resize:
+                        im2.thumbnail((max_w, max_h), Image.LANCZOS)
+                    imf.replace(im2, quality=80)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    pps = int(pages_per_sheet or 1)
+    tmp_path = f"{out_pdf_path}.tmp"
+    os.makedirs(os.path.dirname(os.path.abspath(out_pdf_path)), exist_ok=True)
+
+    if pps > 1:
+        inter_path = f"{out_pdf_path}.inter.pdf"
+        try:
+            with open(inter_path, "wb") as f:
+                work_writer.write(f)
+            impose_nup_pdf(inter_path, pps, tmp_path, page_range=None)
+            final_reader = pypdf.PdfReader(tmp_path)
+            final_writer = pypdf.PdfWriter()
+            for pg in final_reader.pages:
+                final_writer.add_page(pg)
+        finally:
+            try:
+                if os.path.exists(inter_path):
+                    os.remove(inter_path)
+            except OSError:
+                pass
+    else:
+        final_writer = work_writer
+
+    for pg in final_writer.pages:
+        try:
+            pg.compress_content_streams()
+        except Exception:
+            pass
+    try:
+        final_writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    except Exception:
+        pass
+
+    with open(tmp_path, "wb") as f:
+        final_writer.write(f)
+    os.replace(tmp_path, out_pdf_path)
+    return out_pdf_path
+
+
+def content_disposition_inline(filename: str) -> str:
+    """Build RFC 5987 Content-Disposition safe for non-ASCII HTTP headers."""
+    import urllib.parse
+
+    clean = pathlib.Path(filename or "document").name
+    dl_name = clean if clean.lower().endswith(".pdf") else f"{clean}.pdf"
+    ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in dl_name)
+    if not ascii_fallback.strip("_."):
+        ascii_fallback = "document.pdf"
+    encoded = urllib.parse.quote(dl_name, safe="")
+    return f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def get_file_url(stored_path: str, base_url: str) -> str:

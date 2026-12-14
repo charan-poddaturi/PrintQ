@@ -4,16 +4,75 @@ import os
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption
+from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption, ShopPrinter
+from app import printers as printer_logic
 from app.schemas import HeartbeatIn
 from app.config import settings
+from app.auth import verify_and_consume_pairing_code
+from app.ratelimit import enforce_rate_limit, get_client_ip
 
 router = APIRouter(prefix="/api/jobs", tags=["agent"])
+
+
+def _get_print_ready_pdf(abs_pdf: str, jf: JobFile) -> tuple[str, str, int]:
+    """Return (compact_pdf_path, sha256_hex, size_bytes) with disk + sidecar digest caching."""
+    from app import file_handler
+
+    pps = int(jf.pages_per_sheet or 1)
+    color = (jf.color_mode or "bw").strip().lower()
+    range_sig = hashlib.sha256(f"{jf.page_range or ''}|{pps}|{color}".encode()).hexdigest()[:10]
+    compact_path = f"{abs_pdf}_print_{pps}_{color}_{range_sig}.pdf"
+    sha_path = f"{compact_path}.sha256"
+
+    if not os.path.exists(compact_path):
+        file_handler.prepare_compact_pdf(
+            abs_pdf,
+            compact_path,
+            pages_per_sheet=pps,
+            page_range=jf.page_range,
+            color_mode=color,
+        )
+
+    size_bytes = os.path.getsize(compact_path)
+    digest = ""
+    if os.path.exists(sha_path):
+        try:
+            raw_meta = open(sha_path, "r", encoding="utf-8").read().strip().split(":")
+            if len(raw_meta) == 2 and int(raw_meta[0]) == size_bytes:
+                digest = raw_meta[1]
+        except Exception:
+            digest = ""
+    if not digest:
+        digest = file_handler.file_sha256(compact_path)
+        try:
+            with open(sha_path, "w", encoding="utf-8") as sf:
+                sf.write(f"{size_bytes}:{digest}")
+        except OSError:
+            pass
+    return compact_path, digest, size_bytes
+
+
+@router.post("/pair")
+def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
+    """Exchange a random one-time shop pairing code for agent credentials."""
+    code = str(body.get("pairing_code") or "").strip()
+    enforce_rate_limit(request, "pair_ip", settings.RATE_LIMIT_PAIR_PER_MIN, window_seconds=60)
+    shop = verify_and_consume_pairing_code(code, db, client_ip=get_client_ip(request))
+    if not shop:
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
+    return {
+        "ok": True,
+        "shop_id": shop.id,
+        "shop_name": shop.name,
+        "shop_slug": shop.slug,
+        "api_key": shop.api_key,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -55,13 +114,28 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
         p.id: p.name
         for p in db.query(PaperOption).filter(PaperOption.shop_id == shop_id).all()
     }
+    override_ids = {jf.printer_id for jf in all_files if jf.printer_id}
+    override_map = {
+        p.id: p
+        for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id, ShopPrinter.id.in_(override_ids)).all()
+    } if override_ids else {}
 
     result = []
     for job in jobs:
         files_list = []
+        up_root = os.path.abspath(settings.UPLOAD_DIR)
         for jf in files_by_job.get(job.id, []):
             binding_name = binding_map.get(jf.binding_option_id, "") if jf.binding_option_id else ""
             paper_name = paper_map.get(jf.paper_option_id, "") if jf.paper_option_id else ""
+            file_sha = None
+            compact_bytes = None
+            if jf.pdf_path and jf.upload_status == "ready":
+                abs_pdf = os.path.join(up_root, jf.pdf_path)
+                if os.path.exists(abs_pdf):
+                    try:
+                        _, file_sha, compact_bytes = _get_print_ready_pdf(abs_pdf, jf)
+                    except Exception:
+                        pass
             files_list.append({
                 "id": jf.id,
                 "original_filename": jf.original_filename,
@@ -74,9 +148,17 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
                 "page_range": jf.page_range,
                 "upload_status": jf.upload_status,
                 "pdf_path": jf.pdf_path,
+                "file_sha256": file_sha,
+                "compact_size_bytes": compact_bytes,
                 "thumbnail_path": jf.thumbnail_path,
                 "price": jf.price,
                 "notes": jf.notes,
+                # Owner chose a specific printer for this file (None = automatic routing)
+                "printer_override": (
+                    {"id": override_map[jf.printer_id].id, "os_name": override_map[jf.printer_id].os_name}
+                    if jf.printer_id in override_map else None
+                ),
+                "printed_on": jf.printed_on,
                 "options": {
                     "color_mode": jf.color_mode,
                     "sides": jf.sides,
@@ -122,10 +204,11 @@ def _job_to_dict(job: Job, db: Session) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("")
-async def list_jobs(
+def list_jobs(
     request: Request,
     status: str = None,
     agent_poll: bool = False,
+    since: str | None = None,
     limit: int = 50,
     offset: int = 0,
     shop: Shop = Depends(get_shop_by_api_key),
@@ -136,6 +219,12 @@ async def list_jobs(
         query = query.filter(Job.status == status)
     if agent_poll and not shop.auto_print:
         query = query.filter(Job.manual_print_approved == True)
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")).replace(tzinfo=None)
+            query = query.filter(Job.updated_at >= since_dt)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid 'since' timestamp")
     order_cols = (
         (func.coalesce(Job.priority, 0).desc(), Job.created_at.asc())
         if (status == "queued" or agent_poll)
@@ -147,7 +236,7 @@ async def list_jobs(
         f"{j.id}:{j.status}:{j.priority or 0}:{j.print_attempt}:{j.updated_at.isoformat() if j.updated_at else ''}"
         for j in jobs
     )
-    etag = f'"{hashlib.sha256(f"{shop.id}:{status}:{agent_poll}:{sig_src}".encode()).hexdigest()[:16]}"'
+    etag = f'"{hashlib.sha256(f"{shop.id}:{status}:{agent_poll}:{since}:{sig_src}".encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
 
@@ -160,7 +249,7 @@ async def list_jobs(
 # ---------------------------------------------------------------------------
 
 @router.get("/{job_id}")
-async def get_job(
+def get_job(
     job_id: int,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
@@ -183,7 +272,7 @@ VALID_STATUSES = {
 
 
 @router.patch("/{job_id}/status")
-async def update_job_status(
+def update_job_status(
     job_id: int,
     body: dict,
     shop: Shop = Depends(get_shop_by_api_key),
@@ -200,12 +289,29 @@ async def update_job_status(
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
 
+    from app.commission import sync_job_commission_on_status_change
+    sync_job_commission_on_status_change(job, new_status, db)
+
     old_status = job.status
     job.status = new_status
     job.updated_at = datetime.utcnow()
 
     error_message = body.get("error_message")
     agent_note    = body.get("agent_note")
+
+    # Newer agents say which printer printed each file: [{file_id, printer}]. Only files that belong
+    # to THIS job (and therefore this shop) are updated; anything else is ignored, never an error.
+    printed = body.get("files_printed")
+    if isinstance(printed, list) and printed:
+        job_files = {jf.id: jf for jf in db.query(JobFile).filter(JobFile.job_id == job.id).all()}
+        for entry in printed[:50]:
+            if not isinstance(entry, dict):
+                continue
+            fid = entry.get("file_id")
+            jf = job_files.get(fid) if isinstance(fid, int) and not isinstance(fid, bool) else None
+            name = printer_logic.clean_text(entry.get("printer"), printer_logic.MAX_NAME_LEN)
+            if jf is not None and name:
+                jf.printed_on = name
 
     audit = AuditLog(
         shop_id=shop.id,
@@ -229,53 +335,111 @@ async def update_job_status(
 # ---------------------------------------------------------------------------
 
 @router.post("/heartbeat")
-async def heartbeat(
+def heartbeat(
     body: HeartbeatIn,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
 ):
-    hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+    shop_id = shop.id
     printer_names_str = json.dumps(body.printer_names) if body.printer_names else "[]"
     health_str = json.dumps(body.printer_health) if body.printer_health is not None else None
+    waiting_given = isinstance(body.waiting, list)
+    waiting_str = json.dumps(printer_logic.clean_waiting(body.waiting)) if waiting_given else None
+    if waiting_given and waiting_str == "[]":
+        waiting_str = None
 
-    if hb:
-        hb.last_seen = datetime.utcnow()
-        hb.version = body.version
-        hb.printer_names = printer_names_str
-        hb.paused = bool(body.paused)
-        hb.paused_reason = body.paused_reason if body.paused else None
-        if health_str is not None:
-            hb.printer_health = health_str
-    else:
-        hb = AgentHeartbeat(
-            shop_id=shop.id,
-            last_seen=datetime.utcnow(),
-            version=body.version,
-            printer_names=printer_names_str,
-            paused=bool(body.paused),
-            paused_reason=body.paused_reason if body.paused else None,
-            printer_health=health_str,
-        )
-        db.add(hb)
+    # Two heartbeats of a brand-new shop can arrive together (agent started twice). The second insert
+    # hits the unique(shop_id) constraint: roll back and update the row the first one created.
+    for attempt in range(3):
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop_id).first()
+        if hb:
+            hb.last_seen = datetime.utcnow()
+            hb.version = body.version
+            hb.printer_names = printer_names_str
+            hb.paused = bool(body.paused)
+            hb.paused_reason = body.paused_reason if body.paused else None
+            if health_str is not None:
+                hb.printer_health = health_str
+            if waiting_given:
+                hb.waiting_jobs = waiting_str
+        else:
+            db.add(AgentHeartbeat(
+                shop_id=shop_id,
+                last_seen=datetime.utcnow(),
+                version=body.version,
+                printer_names=printer_names_str,
+                paused=bool(body.paused),
+                paused_reason=body.paused_reason if body.paused else None,
+                printer_health=health_str,
+                waiting_jobs=waiting_str,
+            ))
+        try:
+            db.commit()
+            break
+        except IntegrityError:
+            db.rollback()
+            if attempt == 2:
+                raise
 
-    db.commit()
+    # Printer list (new agents). Safe by design: never raises, so the heartbeat itself always succeeds.
+    printer_logic.upsert_from_heartbeat(db, shop_id, body.printers)
 
     pending_count = (
         db.query(Job)
-        .filter(Job.shop_id == shop.id, Job.status == "queued")
+        .filter(Job.shop_id == shop_id, Job.status == "queued")
         .count()
     )
-    return {"ok": True, "pending_jobs": pending_count}
+    return {
+        "ok": True,
+        "pending_jobs": pending_count,
+        "printers_config": printer_logic.printers_config(db, shop_id),
+        "enable_agent_predownload": bool(settings.ENABLE_AGENT_PREDOWNLOAD),
+    }
 
 
 # ---------------------------------------------------------------------------
-# GET "/{job_id}/files/{file_id}/pdf" — stream PDF
+# GET "/{job_id}/files/{file_id}/pdf" — stream compact PDF with HTTP Range & SHA-256
 # ---------------------------------------------------------------------------
+
+def _parse_range_header(range_hdr: str, total_size: int) -> tuple[int, int] | None:
+    """Parse single-span HTTP Range header; return (start, end) inclusive or None if invalid."""
+    spec = range_hdr.strip()
+    if not spec.lower().startswith("bytes="):
+        return None
+    span = spec[6:].strip()
+    if "," in span or "-" not in span:
+        return None
+    left, right = span.split("-", 1)
+    if left == "":
+        if not right.isdigit():
+            return None
+        suffix = int(right)
+        if suffix <= 0 or total_size <= 0:
+            return None
+        start = max(0, total_size - suffix)
+        end = total_size - 1
+        return (start, end)
+    if not left.isdigit():
+        return None
+    start = int(left)
+    if start >= total_size:
+        return None
+    if right == "":
+        end = total_size - 1
+    elif right.isdigit():
+        end = min(int(right), total_size - 1)
+    else:
+        return None
+    if end < start:
+        return None
+    return (start, end)
+
 
 @router.get("/{job_id}/files/{file_id}/pdf")
-async def stream_pdf(
+def stream_pdf(
     job_id: int,
-    file_id: int,
+    file_id: str,
+    request: Request,
     shop: Shop = Depends(get_shop_by_api_key),
     db: Session = Depends(get_db),
 ):
@@ -283,7 +447,10 @@ async def stream_pdf(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    jf = db.query(JobFile).filter(JobFile.id == file_id, JobFile.job_id == job.id).first()
+    q = db.query(JobFile).filter(JobFile.job_id == job.id)
+    jf = q.filter(JobFile.public_id == file_id).first()
+    if not jf and file_id.isdigit():
+        jf = q.filter(JobFile.id == int(file_id)).first()
     if not jf:
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -294,25 +461,50 @@ async def stream_pdf(
     if not os.path.exists(abs_pdf):
         raise HTTPException(status_code=404, detail="PDF file missing on disk")
 
-    stream_path = abs_pdf
-    pps = int(jf.pages_per_sheet or 1)
-    if pps > 1:
-        from app import file_handler
-        range_sig = hashlib.sha256(str(jf.page_range or "").encode()).hexdigest()[:8]
-        nup_path = f"{abs_pdf}_nup{pps}_{range_sig}.pdf"
-        if not os.path.exists(nup_path):
-            file_handler.impose_nup_pdf(abs_pdf, pps, nup_path, page_range=jf.page_range)
-        stream_path = nup_path
+    from app import file_handler
 
-    def iter_file():
-        with open(stream_path, "rb") as f:
-            while chunk := f.read(65536):
-                yield chunk
+    stream_path, file_digest, total_size = _get_print_ready_pdf(abs_pdf, jf)
+    common_headers = {
+        "Content-Disposition": file_handler.content_disposition_inline(jf.original_filename),
+        "Accept-Ranges": "bytes",
+        "X-File-SHA256": file_digest,
+    }
 
-    return StreamingResponse(
-        iter_file(),
+    range_hdr = request.headers.get("range")
+    if range_hdr:
+        parsed = _parse_range_header(range_hdr, total_size)
+        if parsed is None:
+            return Response(
+                status_code=416,
+                headers={"Content-Range": f"bytes */{total_size}", **common_headers},
+            )
+        start, end = parsed
+        length = end - start + 1
+
+        def _iter_range():
+            remaining = length
+            with open(stream_path, "rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            _iter_range(),
+            status_code=206,
+            media_type="application/pdf",
+            headers={
+                **common_headers,
+                "Content-Range": f"bytes {start}-{end}/{total_size}",
+                "Content-Length": str(length),
+            },
+        )
+
+    return FileResponse(
+        stream_path,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'inline; filename="{jf.original_filename}.pdf"'
-        },
+        headers=common_headers,
     )

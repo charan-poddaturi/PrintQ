@@ -11,7 +11,6 @@ pyinstaller ^
   --onefile ^
   --name "PrintQAgent" ^
   --icon NONE ^
-  --add-data "config.ini;." ^
   --hidden-import "win32api" ^
   --hidden-import "win32print" ^
   agent.py
@@ -21,7 +20,6 @@ pyinstaller ^
   --noconsole ^
   --name "PrintQAgentBackground" ^
   --icon NONE ^
-  --add-data "config.ini;." ^
   --hidden-import "win32api" ^
   --hidden-import "win32print" ^
   agent.py

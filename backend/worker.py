@@ -21,7 +21,7 @@ from sqlalchemy import text
 
 from app.cleanup import cleanup_old_files
 from app.config import settings
-from app.database import Base, SessionLocal, engine
+from app.database import SessionLocal
 from app.models import JobFile
 from app.tasks import process_job_file
 
@@ -151,16 +151,28 @@ def reclaim_stale_processing_files(stale_seconds: int = 300, max_attempts: int =
         db.close()
 
 
-def run_worker(poll_seconds: float = 1.0):
+def next_idle_sleep(
+    current_sleep: float,
+    had_work: bool,
+    min_seconds: float = 1.0,
+    max_seconds: float = 5.0,
+) -> float:
+    """Exponential idle backoff (1s -> 5s) when queue is empty; reset when work arrives."""
+    if had_work:
+        return min_seconds
+    return min(max_seconds, max(min_seconds, round(current_sleep * 1.5, 2)))
+
+
+def run_worker(poll_seconds: float = 1.0, max_poll_seconds: float = 5.0):
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
-    Base.metadata.create_all(bind=engine)
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
 
     last_cleanup = 0.0
     last_reap = 0.0
+    idle_sleep = poll_seconds
     while not _STOP:
         try:
             now = time.time()
@@ -173,6 +185,7 @@ def run_worker(poll_seconds: float = 1.0):
 
             jf_id = claim_next_pending_job_file_id()
             if jf_id is not None:
+                idle_sleep = next_idle_sleep(idle_sleep, had_work=True, min_seconds=poll_seconds, max_seconds=max_poll_seconds)
                 logger.info("Converting JobFile id=%d", jf_id)
                 try:
                     process_job_file(jf_id)
@@ -182,7 +195,8 @@ def run_worker(poll_seconds: float = 1.0):
         except Exception as exc:
             logger.error("Worker loop error: %s", exc, exc_info=True)
 
-        time.sleep(poll_seconds)
+        time.sleep(idle_sleep)
+        idle_sleep = next_idle_sleep(idle_sleep, had_work=False, min_seconds=poll_seconds, max_seconds=max_poll_seconds)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ Uses a live uvicorn server started in a background thread.
 Run: pytest tests/test_api.py -v
 """
 import asyncio
+import json
 import os
 import secrets
 import shutil
@@ -77,7 +78,40 @@ def _seed():
     db.close()
 
 
-# ---------------------------------------------------------------------------
+def _up_pdf(pages: int = 1, slug: str = "test-shop", base: str = BASE, client=None) -> dict:
+    """Upload a real blank PDF and return a ready file option payload referencing its server-assigned job_file_id."""
+    import io
+    import pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(max(1, pages)):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    files_arg = {"file": (f"doc_{pages}p.pdf", buf.getvalue(), "application/pdf")}
+    if client is not None:
+        up = client.post(f"/s/{slug}/upload-file", files=files_arg)
+    else:
+        up = requests.post(f"{base}/s/{slug}/upload-file", files=files_arg, timeout=15)
+    assert up.status_code == 200, up.text
+    jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+    for _ in range(40):
+        if client is not None:
+            st = client.get(f"/s/{slug}/files/{jf_id}", params={"secret": sec}).json()
+        else:
+            st = requests.get(f"{base}/s/{slug}/files/{jf_id}", params={"secret": sec}, timeout=10).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.08)
+    assert st["upload_status"] == "ready", st
+    return {
+        "job_file_id": jf_id,
+        "upload_secret": sec,
+        "color_mode": "bw",
+        "sides": "single",
+        "paper_size": "A4",
+        "copies": 1,
+    }
 # Start uvicorn in a daemon thread
 # ---------------------------------------------------------------------------
 def _start_server():
@@ -182,8 +216,7 @@ def test_create_job():
         "customer_name": "Test Customer",
         "customer_phone": "9876543210",
         "payment_method": "counter",
-        "files": [{"page_count":10,"color_mode":"bw","sides":"single",
-                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+        "files": [_up_pdf(10)],
     })
     assert r.status_code == 200
     d = r.json()
@@ -198,8 +231,7 @@ def test_job_status_after_create():
         "customer_name": "Status Tester",
         "customer_phone": "9876543211",
         "payment_method": "counter",
-        "files": [{"page_count":5,"color_mode":"bw","sides":"single",
-                   "paper_size":"A4","copies":1,"pages_per_sheet":1}]
+        "files": [_up_pdf(5)],
     })
     token = r.json()["token"]
     r2 = requests.get(f"{BASE}/s/test-shop/jobs/{token}/status")
@@ -263,11 +295,12 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     )
     assert up.status_code == 200
     jf_id = up.json()["job_file_id"]
+    jf_sec = up.json()["upload_secret"]
 
     # 2. Poll file processing until ready (background task converts PNG -> 1-page PDF)
     file_info = None
     for _ in range(20):
-        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}")
+        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": jf_sec})
         assert st.status_code == 200
         file_info = st.json()
         if file_info["upload_status"] == "ready":
@@ -279,7 +312,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     # 3. Price preview using job_file_id (color double A4 -> Rs.15)
     prev = requests.post(
         f"{BASE}/s/test-shop/price-preview",
-        json={"files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}]},
+        json={"files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}]},
     )
     assert prev.status_code == 200
     assert prev.json()["total_price"] == pytest.approx(30.0)
@@ -291,7 +324,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
             "customer_name": "E2E User",
             "customer_phone": "9988776655",
             "payment_method": "counter",
-            "files": [{"job_file_id": jf_id, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
+            "files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "color", "sides": "double", "paper_size": "A4", "copies": 2}],
         },
     )
     assert created.status_code == 200
@@ -363,21 +396,31 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     #    and client cannot spoof smaller price when job_file_id has detected pages
     spoof = requests.post(
         f"{BASE}/s/test-shop/price-preview",
-        json={"files": [{"job_file_id": jf_id, "page_count": 999, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+        json={"files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "page_count": 999, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
     )
     assert spoof.status_code == 200
     assert spoof.json()["total_price"] == pytest.approx(1.5)
 
-    # 9. Dashboard commission summary + reprint + auto_print gating
-    comm = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
-    assert comm.status_code == 200
-    assert comm.json()["total_gross"] >= 30.0
-    assert comm.json()["net_payout"] == pytest.approx(comm.json()["total_gross"] - comm.json()["total_commission"], abs=0.02)
+    # 9. Reprint before collection keeps commission 0 until collected, then records collected commission
+    comm_before_collect = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
+    assert comm_before_collect.status_code == 200
+    assert all(e["job_id"] != c_data["job_id"] for e in comm_before_collect.json()["entries"])
 
     reprint = requests.post(f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/reprint", headers=dash_h)
     assert reprint.status_code == 200
     assert reprint.json()["print_attempt"] == 2
     assert reprint.json()["status"] == "queued"
+
+    collect_res = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{c_data['job_id']}/status",
+        headers=dash_h,
+        json={"status": "collected"},
+    )
+    assert collect_res.status_code == 200
+    comm = requests.get(f"{BASE}/api/dashboard/commission", headers=dash_h)
+    assert comm.status_code == 200
+    assert comm.json()["total_gross"] >= 30.0
+    assert comm.json()["net_payout"] == pytest.approx(comm.json()["total_gross"] - comm.json()["total_commission"], abs=0.02)
 
     # Toggle auto_print off -> agent_poll only returns manual_print_approved jobs
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=dash_h, json={"auto_print": False})
@@ -387,7 +430,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
             "customer_name": "Manual Gate",
             "customer_phone": "9000011111",
             "payment_method": "counter",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2)],
         },
     ).json()
     polled = requests.get(f"{BASE}/api/jobs", params={"status": "queued", "agent_poll": "true"}, headers={"X-Api-Key": TEST_API_KEY}).json()
@@ -426,9 +469,10 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     comp_r = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 2})
     assert comp_r.status_code == 200
     zip_jf_id = comp_r.json()["job_file_id"]
+    zip_jf_sec = comp_r.json()["upload_secret"]
 
     for _ in range(25):
-        st = requests.get(f"{BASE}/s/test-shop/files/{zip_jf_id}").json()
+        st = requests.get(f"{BASE}/s/test-shop/files/{zip_jf_id}", params={"secret": zip_jf_sec}).json()
         if st["upload_status"] == "ready":
             break
         time.sleep(0.25)
@@ -478,6 +522,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"min_order": 0.0})
 
     # 4. Closed shop rejects orders (403)
+    f_closed = _up_pdf(1)
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"open": False})
     closed_job = requests.post(
         f"{BASE}/s/test-shop/jobs",
@@ -485,7 +530,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
             "customer_name": "Late User",
             "customer_phone": "9111122222",
             "payment_method": "counter",
-            "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [f_closed],
         },
     )
     assert closed_job.status_code == 403
@@ -506,7 +551,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
             "customer_name": "Alice Consumer",
             "customer_phone": "9812345678",
             "payment_method": "counter",
-            "files": [{"page_count": 2, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+            "files": [_up_pdf(2, slug="fresh-xerox")],
         },
     ).json()
 
@@ -563,7 +608,12 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     assert r_gz.status_code == 200
     assert r_gz.headers.get("Content-Encoding") == "gzip"
 
-    # 9. Admin monthly commission settlement marks pending entries as settled
+    # 9. Admin monthly commission settlement marks pending collected entries as settled
+    assert requests.patch(
+        f"{BASE}/api/dashboard/jobs/{test_job['job_id']}/status",
+        headers=fresh_h,
+        json={"status": "collected"},
+    ).status_code == 200
     settle_res = requests.post(f"{BASE}/api/admin/shops/{new_shop_id}/settle-commission", headers=admin_h)
     assert settle_res.status_code == 200
     assert settle_res.json()["ok"] is True
@@ -581,47 +631,30 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
         files={"file": ("notes.txt", b"Hello PrintQ\nLine 2\nLine 3", "text/plain")},
     )
     assert r_txt.status_code == 200
-    txt_id = r_txt.json()["job_file_id"]
+    txt_id, txt_sec = r_txt.json()["job_file_id"], r_txt.json()["upload_secret"]
 
-    # Minimal valid .docx (OOXML)
-    docx_buf = io.BytesIO()
-    with zipfile.ZipFile(docx_buf, "w") as dz:
-        dz.writestr(
-            "word/document.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            '<w:body><w:p><w:r><w:t>PrintQ Sample Word Document</w:t></w:r></w:p></w:body>'
-            '</w:document>',
-        )
+    # Valid .docx built via python-docx (compatible with both LibreOffice and fallback)
+    docx_bytes = _make_minimal_docx_bytes(["PrintQ Sample Word Document", "Second line of sample assignment"])
     r_docx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
-        files={"file": ("assignment.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        files={"file": ("assignment.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
     )
     assert r_docx.status_code == 200
-    docx_id = r_docx.json()["job_file_id"]
+    docx_id, docx_sec = r_docx.json()["job_file_id"], r_docx.json()["upload_secret"]
 
-    # Minimal valid .pptx (OOXML)
-    pptx_buf = io.BytesIO()
-    with zipfile.ZipFile(pptx_buf, "w") as pz:
-        pz.writestr(
-            "ppt/slides/slide1.xml",
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
-            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-            '<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>PrintQ Slide 1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>'
-            '</p:sld>',
-        )
+    # Valid .pptx built via python-pptx (compatible with both LibreOffice and fallback)
+    pptx_bytes = _make_minimal_pptx_bytes(["PrintQ Slide 1"])
     r_pptx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
-        files={"file": ("deck.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
+        files={"file": ("deck.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
     )
     assert r_pptx.status_code == 200
-    pptx_id = r_pptx.json()["job_file_id"]
+    pptx_id, pptx_sec = r_pptx.json()["job_file_id"], r_pptx.json()["upload_secret"]
 
-    for doc_id in (txt_id, docx_id, pptx_id):
+    for doc_id, doc_sec in ((txt_id, txt_sec), (docx_id, docx_sec), (pptx_id, pptx_sec)):
         info = None
         for _ in range(30):
-            res = requests.get(f"{BASE}/s/test-shop/files/{doc_id}")
+            res = requests.get(f"{BASE}/s/test-shop/files/{doc_id}", params={"secret": doc_sec})
             assert res.status_code == 200
             info = res.json()
             if info["upload_status"] == "ready":
@@ -645,7 +678,7 @@ def test_priority_queue_ordering():
                 "customer_name": name,
                 "customer_phone": "9000011111",
                 "payment_method": "counter",
-                "files": [{"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(1)],
             },
         )
         assert r.status_code == 200
@@ -732,7 +765,7 @@ def test_counter_payment_and_upi_webhook():
                 "customer_name": name,
                 "customer_phone": phone,
                 "payment_method": "counter",
-                "files": [{"page_count": pages, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+                "files": [_up_pdf(pages)],
             },
         )
         assert r.status_code == 200
@@ -924,3 +957,2737 @@ def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q_data = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
     assert any(st["token"] == "R-001" for st in q_data.get("stalled_jobs", []))
+
+
+def test_s1_reject_demo_payment_verify(monkeypatch):
+    """0b: Razorpay is removed; create-order/verify/webhook return 404 while counter & shop-UPI work."""
+    from app.models import Job
+    from app.config import settings
+
+    # Removed Razorpay config keys must not exist on Settings
+    assert not hasattr(settings, "RAZORPAY_KEY_ID")
+    assert not hasattr(settings, "RAZORPAY_KEY_SECRET")
+    assert not hasattr(settings, "RAZORPAY_WEBHOOK_SECRET")
+
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Pay Victim",
+            "customer_phone": "9000000001",
+            "files": [_up_pdf(3)],
+        },
+    )
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+
+    # All removed Razorpay routes return 404 and never mark jobs paid
+    for path, payload in [
+        ("/api/payments/create-order", {"job_id": jid, "shop_slug": "test-shop"}),
+        ("/api/payments/verify", {"razorpay_order_id": f"order_DEMO_{jid}", "job_id": jid}),
+        ("/api/payments/webhook", {"event": "payment.captured"}),
+    ]:
+        res = requests.post(f"{BASE}{path}", json=payload)
+        assert res.status_code == 404, (path, res.status_code, res.text)
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+
+    # Pay-at-counter & shop-UPI intent remain active
+    pi = requests.post(
+        f"{BASE}/s/test-shop/jobs/{r.json()['token']}/pay-intent",
+        json={"method": "upi", "phone": "9000000001"},
+    )
+    assert pi.status_code == 200
+    assert pi.json()["payment_status"] == "verifying"
+
+
+def test_s2_file_ownership_and_secret():
+    """S2: Files use UUID + upload_secret; unauthenticated status reads fail and attached files cannot be stolen."""
+    import io, pypdf
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("secret_aadhaar.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert up.status_code == 200
+    up_data = up.json()
+    jf_id = up_data["job_file_id"]
+    secret = up_data.get("upload_secret")
+    assert isinstance(jf_id, str) and len(jf_id) >= 16, "job_file_id must be unguessable UUID"
+    assert secret and len(secret) >= 16
+
+    # Without secret -> 401/403/404
+    r_anon = requests.get(f"{BASE}/s/test-shop/files/{jf_id}")
+    assert r_anon.status_code in (401, 403, 404)
+
+    # With valid secret -> succeeds and reveals status
+    for _ in range(25):
+        r_ok = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": secret})
+        assert r_ok.status_code == 200
+        if r_ok.json()["upload_status"] == "ready":
+            break
+        time.sleep(0.2)
+    assert r_ok.json()["upload_status"] == "ready"
+
+    # Victim creates order using secret
+    v_order = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Victim Owner",
+            "customer_phone": "9000000002",
+            "files": [{"job_file_id": jf_id, "upload_secret": secret}],
+        },
+    )
+    assert v_order.status_code == 200
+    v_job_id = v_order.json()["job_id"]
+
+    # Attacker tries to steal the already-attached file -> 4xx, victim keeps file
+    a_order = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Attacker",
+            "customer_phone": "9000000003",
+            "files": [{"job_file_id": jf_id, "upload_secret": secret}],
+        },
+    )
+    assert 400 <= a_order.status_code < 500
+
+    from app.models import JobFile
+    with _Session() as db:
+        assert db.query(JobFile).filter(JobFile.job_id == v_job_id).count() == 1
+
+
+def test_s3_admin_xss_escaping_and_csp():
+    """S3: Admin UI escapes all interpolated shop names, removes interpolated onclick/onkeydown handlers, and sets CSP."""
+    import pathlib
+    r = requests.get(f"{BASE}/admin")
+    assert r.status_code == 200
+    csp = r.headers.get("Content-Security-Policy", "")
+    assert "object-src 'none'" in csp and "script-src 'self'" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
+
+    front_dir = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    admin_src = (front_dir / "admin.html").read_text(encoding="utf-8")
+    js_path = front_dir / "admin.js"
+    combined = admin_src + ("\n" + js_path.read_text(encoding="utf-8") if js_path.exists() else "")
+
+    assert "function esc(" in combined
+    assert "<b>${s.name}</b>" not in combined
+    assert "<b>${s.shop_name}</b>" not in combined
+    assert "saveShopTerms(${s.id},'" not in combined
+    assert "settleCommission(${s.shop_id}" not in combined
+
+
+def test_s4_exact_10_digit_phone_check():
+    """S4: pay-intent and my-orders must require exact 10-digit phone equality (no 1-digit or 4-digit suffix bypass)."""
+    from app.models import Job
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Phone Guard",
+            "customer_phone": "9876543217",
+            "files": [_up_pdf(2)],
+        },
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    jid = r.json()["job_id"]
+
+    # 1. Single-digit and 4-digit suffix must fail pay-intent
+    for bad in ("7", "3217", "543217"):
+        res = requests.post(
+            f"{BASE}/s/test-shop/jobs/{tok}/pay-intent",
+            json={"method": "upi", "utr": "1234", "phone": bad},
+        )
+        assert 400 <= res.status_code < 500, f"short phone {bad!r} should be rejected, got {res.status_code}"
+
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == jid).first().payment_status == "unpaid"
+
+    # 2. my-orders must not match a 4-digit suffix
+    res_my_short = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "3217"}]},
+    )
+    assert res_my_short.status_code == 200
+    assert res_my_short.json()["orders"] == []
+
+    # 3. Full 10-digit (and +91 prefixed) phone must succeed
+    res_my_ok = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "+919876543217"}]},
+    )
+    assert res_my_ok.status_code == 200
+    assert len(res_my_ok.json()["orders"]) == 1
+
+    res_pay_ok = requests.post(
+        f"{BASE}/s/test-shop/jobs/{tok}/pay-intent",
+        json={"method": "upi", "utr": "5678", "phone": "9876543217"},
+    )
+    assert res_pay_ok.status_code == 200
+    assert res_pay_ok.json()["payment_status"] == "verifying"
+
+
+def test_s5_production_config_guards(tmp_path, monkeypatch):
+    """S5: seed.py refuses demo seeding unless ENABLE_SEED=true; prod startup refuses default secrets; Docker/Render hardened."""
+    import pathlib, subprocess
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    backend_dir = repo_root / "backend"
+
+    # 1. Calling seed.py with NO APP_ENV and NO ENABLE_SEED must NOT create demo admin/staff users
+    clean_db = tmp_path / "unset_env.db"
+    env = {k: v for k, v in os.environ.items() if k not in ("APP_ENV", "ENABLE_SEED")}
+    env["DATABASE_URL"] = f"sqlite:///{clean_db}"
+    res = subprocess.run([sys.executable, "seed.py"], cwd=str(backend_dir), env=env, capture_output=True, text=True)
+    assert res.returncode == 0
+    e2 = create_engine(f"sqlite:///{clean_db}")
+    S2 = sessionmaker(bind=e2)
+    with S2() as db2:
+        assert db2.query(User).filter(User.email == "admin@printq.local").first() is None
+        assert db2.query(Shop).filter(Shop.slug == "test-shop").first() is None
+
+    # 2. Production startup guard refuses default SECRET_KEY or default printq_strong_password
+    from app.config import settings
+    from app.main import validate_runtime_security
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "SECRET_KEY", "change-me-in-production")
+    with pytest.raises(RuntimeError):
+        validate_runtime_security()
+
+    monkeypatch.setattr(settings, "SECRET_KEY", "a-strong-random-32-char-secret-key!!")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://printq:printq_strong_password@db:5432/printq")
+    with pytest.raises(RuntimeError):
+        validate_runtime_security()
+
+    # 3. render.yaml, docker-compose.yml, backend/Dockerfile have secure production defaults
+    render_txt = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    assert "ENABLE_SEED" in render_txt and 'value: "false"' in render_txt
+    assert "APP_ENV" in render_txt and "production" in render_txt
+    assert "python seed.py" not in render_txt
+
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "printq_strong_password" not in compose_txt
+    assert "change-me-in-production" not in compose_txt
+
+    dockerfile_txt = (backend_dir / "Dockerfile").read_text(encoding="utf-8")
+    assert "USER " in dockerfile_txt and "USER root" not in dockerfile_txt.splitlines()[-1]
+
+
+def test_s6_upi_webhook_rejects_debit_sms():
+    """S6: UPI webhook must ignore debit/sent messages and raw texts without credit indicators."""
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Debit Victim",
+            "customer_phone": "9876543218",
+            "files": [_up_pdf(4)],
+        },
+    )
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    amt = f"{r.json()['total_price']:.2f}"
+
+    for msg in (
+        f"Your A/C X123 debited by Rs {amt} via UPI Ref 999888777666 PrintQ-{tok}",
+        f"Sent Rs {amt} from A/C X123 UTR 999888777667",
+        f"Balance alert Rs {amt} Ref 999888777668 PrintQ-{tok}",
+    ):
+        res = requests.post(
+            f"{BASE}/api/upi-webhook/test-shop",
+            headers={"X-API-Key": TEST_API_KEY},
+            json={"raw_text": msg},
+        )
+        assert res.status_code == 200
+        assert res.json().get("matched") is False, f"non-credit SMS unexpectedly matched: {msg}"
+        assert requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status").json()["payment_status"] == "unpaid"
+
+    # Real credit SMS still matches cleanly
+    res_ok = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        headers={"X-API-Key": TEST_API_KEY},
+        json={"raw_text": f"A/C X123 credited by Rs {amt} UTR 999888777669 PrintQ-{tok}"},
+    )
+    assert res_ok.status_code == 200
+    assert res_ok.json().get("matched") is True
+    assert requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status").json()["payment_status"] == "paid"
+
+
+def test_s7_rate_limits_and_page_caps(monkeypatch):
+    """S7: public endpoints enforce per-IP rate limits (429), max pages per file, and max files per order."""
+    import io, pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    # 1. Too many files per order (> 20) -> 4xx
+    r_many = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Too Many",
+            "customer_phone": "9876543219",
+            "files": [
+                {"page_count": 1, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}
+                for _ in range(21)
+            ],
+        },
+    )
+    assert 400 <= r_many.status_code < 500
+
+    # 2. Exceeding MAX_PAGES_PER_FILE marks uploaded file error and rejects job creation
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(6):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_6p = buf.getvalue()
+
+    monkeypatch.setattr(settings, "MAX_PAGES_PER_FILE", 5)
+    client = TestClient(fastapi_app)
+    up = client.post(
+        "/s/test-shop/upload-file",
+        files={"file": ("too_long.pdf", pdf_6p, "application/pdf")},
+    )
+    assert up.status_code == 200
+    jf_id = up.json()["job_file_id"]
+    sec = up.json()["upload_secret"]
+    for _ in range(25):
+        st = client.get(f"/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+        if st["upload_status"] not in ("pending", "processing"):
+            break
+        time.sleep(0.1)
+    assert st["upload_status"] == "error"
+
+    r_big_job = client.post(
+        "/s/test-shop/jobs",
+        json={
+            "customer_name": "Big Pages",
+            "customer_phone": "9876543219",
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert 400 <= r_big_job.status_code < 500
+
+    # 3. Per-IP rate limits return 429 after quota is exceeded
+    monkeypatch.setattr(settings, "RATE_LIMIT_MY_ORDERS_PER_MIN", 3)
+    statuses = [
+        client.post("/s/test-shop/my-orders", json={"orders": []}).status_code
+        for _ in range(5)
+    ]
+    assert 429 in statuses, f"Expected 429 rate-limit response, got {statuses}"
+
+
+def test_r1_pricing_and_option_validation():
+    """R1: copies=0/-5/1000, invalid pps, invalid page_range selecting 0 pages -> 422; attached file ignores client page_count."""
+    import io, pypdf
+
+    # 1. Invalid copies and pages_per_sheet must fail with 422
+    for bad_opts in (
+        {"copies": 0},
+        {"copies": -5},
+        {"copies": 501},
+        {"pages_per_sheet": 0},
+        {"pages_per_sheet": -2},
+        {"pages_per_sheet": 3},
+        {"color_mode": "neon"},
+        {"sides": "triple"},
+        {"page_range": "abc"},
+    ):
+        payload = {"page_count": 3, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}
+        payload.update(bad_opts)
+        r_bad = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={"customer_name": "Bad Opts", "customer_phone": "9876543220", "files": [payload]},
+        )
+        assert r_bad.status_code == 422, f"{bad_opts} should return 422, got {r_bad.status_code}"
+
+    # 2. Valid 3-page PDF uploaded; page_range selecting 0 pages ('999') returns 422; valid range uses server page_count not client page_count=1
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    for _ in range(3):
+        w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("three.pdf", buf.getvalue(), "application/pdf")}).json()
+    jf_id, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["page_count"] == 3
+
+    r_zero_sel = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Zero Pages",
+            "customer_phone": "9876543220",
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "page_range": "99"}],
+        },
+    )
+    assert r_zero_sel.status_code == 422
+
+    # Tampered client page_count=1 must still charge for 3 server pages (3 * 1.50 = 4.50)
+    r_ok = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Server Count",
+            "customer_phone": "9876543220",
+            "files": [{"job_file_id": jf_id, "upload_secret": sec, "page_count": 1, "page_range": " 1 - 3 "}],
+        },
+    )
+    assert r_ok.status_code == 200
+    assert abs(r_ok.json()["total_price"] - 4.50) < 0.01
+    from app.models import Job
+    with _Session() as db:
+        assert db.query(Job).filter(Job.id == r_ok.json()["job_id"]).first().total_pages == 3
+
+
+def test_r2_corrupt_encrypted_unready_files_rejected(monkeypatch):
+    """R2: Corrupt, encrypted, or still-pending JobFiles must not succeed silently or attach to an order."""
+    import io, pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    # 1. Corrupt PDF -> upload_status == "error", create_job rejected
+    up_bad = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("corrupt.pdf", b"not-a-pdf-at-all", "application/pdf")},
+    )
+    assert up_bad.status_code == 200
+    bad_id, bad_sec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
+    for _ in range(60):
+        st_bad = requests.get(f"{BASE}/s/test-shop/files/{bad_id}", params={"secret": bad_sec}).json()
+        if st_bad["upload_status"] not in ("pending", "processing"):
+            break
+        time.sleep(0.15)
+    assert st_bad["upload_status"] == "error", f"corrupt PDF must end in error, got {st_bad}"
+    r_bad_job = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "Bad PDF", "customer_phone": "9876543221", "files": [{"job_file_id": bad_id, "upload_secret": bad_sec}]},
+    )
+    assert r_bad_job.status_code == 422
+
+    # 2. Password-encrypted PDF -> upload_status == "error"
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.encrypt("ownerpass")
+    w.write(buf)
+    up_enc = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("locked.pdf", buf.getvalue(), "application/pdf")},
+    ).json()
+    for _ in range(60):
+        st_enc = requests.get(f"{BASE}/s/test-shop/files/{up_enc['job_file_id']}", params={"secret": up_enc["upload_secret"]}).json()
+        if st_enc["upload_status"] not in ("pending", "processing"):
+            break
+        time.sleep(0.15)
+    assert st_enc["upload_status"] == "error", f"encrypted PDF must end in error, got {st_enc}"
+
+    # 3. Worker mode pending file cannot be submitted until worker finishes conversion
+    monkeypatch.setattr(settings, "CONVERSION_MODE", "worker")
+    client = TestClient(fastapi_app)
+    buf2 = io.BytesIO()
+    w2 = pypdf.PdfWriter()
+    for _ in range(5):
+        w2.add_blank_page(595, 842)
+    w2.write(buf2)
+    up_pend = client.post(
+        "/s/test-shop/upload-file",
+        files={"file": ("pending_80p.pdf", buf2.getvalue(), "application/pdf")},
+    ).json()
+    r_pend = client.post(
+        "/s/test-shop/jobs",
+        json={"customer_name": "Unready", "customer_phone": "9876543221", "files": [{"job_file_id": up_pend["job_file_id"], "upload_secret": up_pend["upload_secret"]}]},
+    )
+    assert r_pend.status_code == 422
+
+
+def test_r3_no_upload_ghost_jobs_and_atomic_tokens():
+    """R3: uploads create no __upload__ ghost Job rows, concurrent orders get unique tokens, and token lookup prefers newest."""
+    import io, pypdf
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta
+    from app.models import Job, JobFile
+
+    # 1. Uploading a file creates JobFile(job_id=None) and NO Job(customer_name='__upload__')
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("no_ghost.pdf", buf.getvalue(), "application/pdf")},
+    )
+    assert up.status_code == 200
+    jf_pub = up.json()["job_file_id"]
+
+    with _Session() as db:
+        ghosts = db.query(Job).filter(Job.customer_name == "__upload__").count()
+        assert ghosts == 0, f"Found {ghosts} __upload__ ghost jobs in DB"
+        jf = db.query(JobFile).filter(JobFile.public_id == jf_pub).first()
+        assert jf is not None and jf.job_id is None
+
+    # 2. Concurrent order creation generates strictly unique tokens
+    def place_one(i: int):
+        return requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": f"Conc {i}",
+                "customer_phone": "9876543222",
+                "files": [_up_pdf(1)],
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        resps = list(pool.map(place_one, range(8)))
+    assert all(r.status_code == 200 for r in resps), [r.status_code for r in resps]
+    tokens = [r.json()["token"] for r in resps]
+    assert len(set(tokens)) == 8, f"Duplicate concurrent tokens produced: {tokens}"
+
+    # 3. Same token on two different dates -> status returns the newest job
+    with _Session() as db:
+        s = db.query(Shop).first()
+        old_j = Job(
+            shop_id=s.id, token="Z-777", token_date="2020-01-01",
+            customer_name="Old Cust", customer_phone="9876543222", status="collected",
+            created_at=datetime.utcnow() - timedelta(days=5),
+        )
+        new_j = Job(
+            shop_id=s.id, token="Z-777", token_date="2026-12-01",
+            customer_name="New Cust", customer_phone="9876543222", status="ready",
+            created_at=datetime.utcnow(),
+        )
+        db.add_all([old_j, new_j])
+        db.commit()
+
+    st = requests.get(f"{BASE}/s/test-shop/jobs/Z-777/status").json()
+    assert st["status"] == "ready", f"Expected newest job ('ready'), got {st['status']}"
+
+
+def test_r4_no_create_all_outside_tests_and_compose_migrate():
+    """R4: No create_all() calls in backend runtime/seed/worker; docker-compose runs dedicated migrate service."""
+    import pathlib
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    backend_dir = repo_root / "backend"
+    bad_hits = []
+    for py_file in backend_dir.rglob("*.py"):
+        rel = py_file.relative_to(backend_dir)
+        parts = set(rel.parts)
+        if ".venv" in parts or "venv" in parts or "tests" in parts or "alembic" in parts:
+            continue
+        txt = py_file.read_text(encoding="utf-8", errors="ignore")
+        if "create_all(" in txt:
+            bad_hits.append(str(rel))
+    assert not bad_hits, f"Found disallowed create_all() outside tests/alembic: {bad_hits}"
+
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "migrate:" in compose_txt
+    assert "alembic upgrade head" in compose_txt
+    assert "service_completed_successfully" in compose_txt
+
+
+def test_r5_docker_render_include_frontend():
+    """R5: Docker Compose and Render build from repo root context so frontend/ is included in the image."""
+    import pathlib
+
+    repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+    render_txt = (repo_root / "render.yaml").read_text(encoding="utf-8")
+    compose_txt = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile_txt = (repo_root / "backend" / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "dockerContext: ." in render_txt
+    assert "build: ./backend" not in compose_txt
+    assert "dockerfile: backend/Dockerfile" in compose_txt
+    assert "frontend/" in dockerfile_txt
+
+
+def test_r6_non_ascii_filename_downloads():
+    """R6: Uploading and downloading files with non-ASCII / smart-quote filenames must not throw 500 UnicodeEncodeError."""
+    import io, pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    agent_h = {"X-Api-Key": TEST_API_KEY}
+
+    for fname in ("నోట్స్.pdf", "Ravi’s notes.pdf"):
+        up = requests.post(
+            f"{BASE}/s/test-shop/upload-file",
+            files={"file": (fname, pdf_bytes, "application/pdf")},
+        )
+        assert up.status_code == 200, up.text
+        jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+        for _ in range(25):
+            st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+            if st["upload_status"] == "ready":
+                break
+            time.sleep(0.15)
+        assert st["upload_status"] == "ready"
+
+        job_res = requests.post(
+            f"{BASE}/s/test-shop/jobs",
+            json={
+                "customer_name": "Unicode User",
+                "customer_phone": "9876543225",
+                "files": [{"job_file_id": jf_id, "upload_secret": sec}],
+            },
+        )
+        assert job_res.status_code == 200
+        jid = job_res.json()["job_id"]
+
+        r_agent = requests.get(f"{BASE}/api/jobs/{jid}/files/{jf_id}/pdf", headers=agent_h)
+        assert r_agent.status_code == 200, f"agent download failed for {fname!r}: {r_agent.status_code}"
+        assert r_agent.content.startswith(b"%PDF")
+
+        r_dash = requests.get(f"{BASE}/api/dashboard/jobs/{jid}/files/{jf_id}/pdf", headers=dash_h)
+        assert r_dash.status_code == 200, f"dashboard download failed for {fname!r}: {r_dash.status_code}"
+        assert r_dash.content.startswith(b"%PDF")
+
+
+def test_r8_image_exif_alpha_and_multiframe_tiff(tmp_path):
+    """R8: Transparent PNG flattens onto white, multi-frame TIFF preserves all pages, EXIF orientation 6 becomes portrait."""
+    import pypdf
+    from PIL import Image
+    from app import file_handler
+
+    # 1. Transparent RGBA PNG (transparent corner at 5,5, black line in center) -> white corner in PDF
+    png_path = tmp_path / "sig.png"
+    rgba = Image.new("RGBA", (200, 100), (0, 0, 0, 0))
+    rgba.save(png_path)
+    png_pdf = file_handler.convert_to_pdf(str(png_path), str(tmp_path))
+    p_reader = pypdf.PdfReader(png_pdf)
+    assert len(p_reader.pages) == 1
+    embedded = p_reader.pages[0].images[0].image
+    assert embedded.convert("L").getpixel((5, 5)) >= 240, "transparent corner turned black instead of white"
+
+    # 2. Multi-frame 5-page TIFF -> 5-page PDF
+    tiff_path = tmp_path / "scan.tiff"
+    frames = [Image.new("RGB", (120, 160), (255 - i * 30, 200, 200)) for i in range(5)]
+    frames[0].save(tiff_path, save_all=True, append_images=frames[1:])
+    tiff_pdf = file_handler.convert_to_pdf(str(tiff_path), str(tmp_path))
+    assert file_handler.count_pages(tiff_pdf) == 5
+
+    # 3. EXIF Orientation=6 (stored 200x100 landscape -> portrait 100x200 after transpose)
+    exif_path = tmp_path / "portrait_exif.jpg"
+    im = Image.new("RGB", (200, 100), (200, 220, 240))
+    exif = im.getexif()
+    exif[274] = 6
+    im.save(exif_path, exif=exif)
+    exif_pdf = file_handler.convert_to_pdf(str(exif_path), str(tmp_path))
+    box = pypdf.PdfReader(exif_pdf).pages[0].mediabox
+    assert float(box.height) > float(box.width), f"EXIF orientation 6 stayed landscape: {box.width}x{box.height}"
+
+
+def test_r9_chunk_upload_preserves_session_on_missing_chunk():
+    """R9: /upload-chunk/{id}/complete with missing chunk returns 400 + missing_chunks and keeps session alive for retry."""
+    import io, pypdf
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    pdf_bytes = buf.getvalue()
+    part_len = len(pdf_bytes) // 3
+    chunks = [pdf_bytes[:part_len], pdf_bytes[part_len:2 * part_len], pdf_bytes[2 * part_len:]]
+
+    init = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/init",
+        json={"filename": "resumable.pdf", "total_size": len(pdf_bytes)},
+    )
+    assert init.status_code == 200
+    uid = init.json()["upload_id"]
+
+    # Upload chunks 0 and 2, intentionally skipping 1
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=chunks[0]).status_code == 200
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/2", data=chunks[2]).status_code == 200
+
+    r_miss = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 3})
+    assert r_miss.status_code == 400
+    assert r_miss.json().get("missing_chunks") == [1], r_miss.text
+
+    # Now upload only missing chunk 1 and retry /complete without re-sending 0 or 2
+    assert requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/1", data=chunks[1]).status_code == 200
+    r_ok = requests.post(f"{BASE}/s/test-shop/upload-chunk/{uid}/complete", json={"total_chunks": 3})
+    assert r_ok.status_code == 200, f"Retry /complete failed after session wiped: {r_ok.text}"
+    assert "job_file_id" in r_ok.json() and "upload_secret" in r_ok.json()
+
+
+def test_r10_frontend_never_fakes_done_on_poll_timeout():
+    """R10: frontend/index.html pollUploadedFile must not auto-complete unready files after 40 retries."""
+    import pathlib, re
+
+    front_html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"async function pollUploadedFile\b[\s\S]*?\n  \}", front_html)
+    assert m, "pollUploadedFile function missing"
+    poll_fn = m.group(0)
+    assert "attempts < 40" not in poll_fn, "40-attempt fallback still present"
+    # Outside the explicit 'ready' branch, pollUploadedFile must NEVER mark status='done'
+    after_ready = poll_fn.split("upload_status === 'error'")[-1]
+    assert "status = 'done'" not in after_ready and 'status="done"' not in after_ready
+    assert "f.pageCount || 1" not in after_ready
+    assert "uploadedFiles.every(f => f.status === 'done' && (f.pageCount || 0) > 0)" in front_html
+
+
+def _make_minimal_docx_bytes(paragraphs: list[str]) -> bytes:
+    import io
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    for p in paragraphs:
+        doc.add_paragraph(p)
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _make_minimal_pptx_bytes(slide_texts: list[str]) -> bytes:
+    import io
+    from pptx import Presentation
+
+    buf = io.BytesIO()
+    prs = Presentation()
+    blank_layout = prs.slide_layouts[6] if len(prs.slide_layouts) > 6 else prs.slide_layouts[0]
+    for txt in slide_texts:
+        slide = prs.slides.add_slide(blank_layout)
+        tx = slide.shapes.add_textbox(0, 0, prs.slide_width, prs.slide_height)
+        tx.text_frame.text = txt
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def test_r11_docx_and_pptx_conversion(monkeypatch, tmp_path):
+    """R11: Valid .docx and .pptx files built with python-docx/python-pptx convert both with LibreOffice (if installed) and without LibreOffice fallback; corrupt .docx -> error."""
+    import pypdf
+    from app import file_handler
+
+    docx_bytes = _make_minimal_docx_bytes([f"Line {i}: PrintQ OOXML check" for i in range(1, 80)])
+    pptx_bytes = _make_minimal_pptx_bytes(["Slide One Title", "Slide Two Content"])
+
+    for fname, raw, mime in (
+        ("notes.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("slides.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    ):
+        up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": (fname, raw, mime)})
+        assert up.status_code == 200, up.text
+        jf_id, sec = up.json()["job_file_id"], up.json()["upload_secret"]
+        for _ in range(40):
+            st = requests.get(f"{BASE}/s/test-shop/files/{jf_id}", params={"secret": sec}).json()
+            if st["upload_status"] in ("ready", "error"):
+                break
+            time.sleep(0.25)
+        assert st["upload_status"] == "ready", f"{fname} conversion failed: {st}"
+        min_pages = 2 if (fname.endswith(".docx") or file_handler._find_libreoffice()) else 1
+        assert st["page_count"] >= min_pages, f"{fname} expected >={min_pages} pages, got {st}"
+
+    # Explicitly exercise fallback path even when LibreOffice IS installed
+    monkeypatch.setattr(file_handler, "_find_libreoffice", lambda: None)
+    fb_docx = tmp_path / "fb_notes.docx"
+    fb_docx.write_bytes(docx_bytes)
+    fb_pdf = file_handler.convert_to_pdf(str(fb_docx), str(tmp_path))
+    assert len(pypdf.PdfReader(fb_pdf).pages) >= 2
+    fb_pptx = tmp_path / "fb_slides.pptx"
+    fb_pptx.write_bytes(pptx_bytes)
+    fb_pptx_pdf = file_handler.convert_to_pdf(str(fb_pptx), str(tmp_path))
+    assert len(pypdf.PdfReader(fb_pptx_pdf).pages) >= 1
+
+    # Corrupt .docx must land in error, not ready
+    up_bad = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("broken.docx", b"not-a-zip-file", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert up_bad.status_code == 200
+    bid, bsec = up_bad.json()["job_file_id"], up_bad.json()["upload_secret"]
+    for _ in range(25):
+        st_b = requests.get(f"{BASE}/s/test-shop/files/{bid}", params={"secret": bsec}).json()
+        if st_b["upload_status"] in ("ready", "error"):
+            break
+        time.sleep(0.15)
+    assert st_b["upload_status"] == "error"
+
+
+def test_r12_ci_workflow_exists():
+    """R12: Repository has GitHub Actions test workflow running pytest with libreoffice + poppler + alembic checks."""
+    import pathlib
+
+    wf = pathlib.Path(__file__).resolve().parent.parent.parent / ".github" / "workflows" / "test.yml"
+    assert wf.exists(), ".github/workflows/test.yml missing"
+    txt = wf.read_text(encoding="utf-8")
+    assert "libreoffice" in txt and "poppler-utils" in txt
+    assert "alembic check" in txt and "pytest" in txt
+
+
+def test_p1_hot_query_indexes_used():
+    """P1: Worker pending claim, newest-first token lookup, and hourly cleanup use indexed lookups without full scans or temp sorts."""
+    from sqlalchemy import text
+
+    with _engine.connect() as conn:
+        plan_worker = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM job_files WHERE upload_status='pending' ORDER BY id ASC LIMIT 1"
+        )).fetchall())
+        assert "SCAN job_files" not in plan_worker and "INDEX" in plan_worker, plan_worker
+
+        plan_token = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE shop_id=1 AND token='A-001' ORDER BY created_at DESC, id DESC"
+        )).fetchall())
+        assert "USE TEMP B-TREE" not in plan_token and "INDEX" in plan_token, plan_token
+
+        plan_cleanup = str(conn.execute(text(
+            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE created_at < '2020-01-01'"
+        )).fetchall())
+        assert "SCAN jobs" not in plan_cleanup and "INDEX" in plan_cleanup, plan_cleanup
+
+
+def test_p2_worker_idle_backoff():
+    """P2: Worker backs off idle polling from 1s up to 5s and resets immediately when work arrives."""
+    import worker
+
+    s = 1.0
+    sleeps = []
+    for _ in range(8):
+        s = worker.next_idle_sleep(s, had_work=False)
+        sleeps.append(s)
+    assert sleeps[0] > 1.0 and sleeps[-1] == 5.0
+    assert worker.next_idle_sleep(s, had_work=True) == 1.0
+
+
+def test_p3_etag_304_and_static_cache_and_visibility_backoff():
+    """P3: Public status & dashboard queue emit ETags returning 304 on unchanged polls; static admin.js sets Cache-Control; frontends pause polls when tab hidden."""
+    import pathlib
+
+    r_job = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "ETag User",
+            "customer_phone": "9876543229",
+            "files": [_up_pdf(1)],
+        },
+    )
+    tok = r_job.json()["token"]
+
+    st1 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status")
+    assert st1.status_code == 200
+    assert "private" in st1.headers.get("Cache-Control", "") and "no-store" in st1.headers.get("Cache-Control", "")
+    etag = st1.headers.get("ETag")
+    assert etag, "GET /jobs/{token}/status must return ETag header"
+    st2 = requests.get(f"{BASE}/s/test-shop/jobs/{tok}/status", headers={"If-None-Match": etag})
+    assert st2.status_code == 304
+    assert "private" in st2.headers.get("Cache-Control", "") and "no-store" in st2.headers.get("Cache-Control", "")
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    q1 = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
+    assert q1.status_code == 200
+    assert "private" in q1.headers.get("Cache-Control", "") and "no-store" in q1.headers.get("Cache-Control", "")
+    q_etag = q1.headers.get("ETag")
+    assert q_etag, "GET /api/dashboard/queue must return ETag header"
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**h, "If-None-Match": q_etag})
+    assert q2.status_code == 304
+    assert "private" in q2.headers.get("Cache-Control", "") and "no-store" in q2.headers.get("Cache-Control", "")
+
+    import re
+    adm = requests.get(f"{BASE}/admin")
+    assert "no-cache" in adm.headers.get("Cache-Control", "")
+    m = re.search(r'/static/admin\.js\?v=[0-9a-f]+', adm.text)
+    assert m, "admin HTML must embed hashed /static/admin.js?v=..."
+    js_ver = requests.get(f"{BASE}{m.group(0)}")
+    assert js_ver.status_code == 200 and "immutable" in js_ver.headers.get("Cache-Control", "")
+    js_unver = requests.get(f"{BASE}/static/admin.js")
+    assert js_unver.status_code == 200 and "no-cache" in js_unver.headers.get("Cache-Control", "")
+
+    for html_path in ("/", "/dashboard"):
+        r_html = requests.get(f"{BASE}{html_path}")
+        assert r_html.status_code == 200 and "no-cache" in r_html.headers.get("Cache-Control", "")
+
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    assert "visibilitychange" in (front / "index.html").read_text(encoding="utf-8")
+    assert "visibilitychange" in (front / "dashboard.html").read_text(encoding="utf-8")
+
+
+def test_item4_proxy_ip_csrf_cookie_and_unattached_thumbnail(monkeypatch):
+    """Item 4+5: XFF spoofing blocked, admin uses HttpOnly SameSite cookie + CSRF header, and unattached thumbnails work."""
+    import io, pathlib, pypdf
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+    from app.ratelimit import get_client_ip
+
+    # 1. Rate-limiter IP spoofing check
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "TRUST_PROXY_HEADERS", True)
+    req_public_spoof = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.10"),
+        headers={"x-forwarded-for": "9.9.9.9"},
+    )
+    assert get_client_ip(req_public_spoof) == "198.51.100.10"
+
+    req_behind_docker_proxy = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.2"),
+        headers={"x-forwarded-for": "9.9.9.9, 203.0.113.5"},
+    )
+    assert get_client_ip(req_behind_docker_proxy) == "203.0.113.5"
+
+    req_behind_render_cgnat = SimpleNamespace(
+        client=SimpleNamespace(host="100.64.1.5"),
+        headers={"x-forwarded-for": "1.1.1.1, 192.0.2.44"},
+    )
+    assert get_client_ip(req_behind_render_cgnat) == "192.0.2.44"
+
+    # 2. Admin HttpOnly SameSite cookie auth + CSRF header + zero localStorage token
+    client = TestClient(fastapi_app)
+    r_login = client.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert r_login.status_code == 200
+    set_cookie = r_login.headers.get("set-cookie", "").lower()
+    assert "httponly" in set_cookie and "samesite=lax" in set_cookie
+    assert client.get("/api/admin/shops").status_code == 200
+    # Cookie mutation without X-Requested-With rejected (403); with X-Requested-With allowed (non-403)
+    assert client.post("/api/admin/shops/999999/settle-commission").status_code == 403
+    assert client.post("/api/admin/shops/999999/settle-commission", headers={"X-Requested-With": "PrintQ"}).status_code == 404
+    client.post("/api/admin/logout")
+    assert client.get("/api/admin/shops").status_code == 401
+
+    admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert "localStorage.setItem" not in admin_js
+
+    # 3. Unattached uploaded file thumbnail works BEFORE job creation
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("pre_thumb.pdf", buf.getvalue(), "application/pdf")}).json()
+    jid, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        st = requests.get(f"{BASE}/s/test-shop/files/{jid}", params={"secret": sec}).json()
+        if st["upload_status"] in ("ready", "error"):
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["thumbnail_url"]
+    th = requests.get(f"{BASE}{st['thumbnail_url']}")
+    assert th.status_code == 200 and th.content.startswith(b"\x89PNG")
+
+
+def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
+    """0c: Commission totals equal collected jobs only, ignore retries/replays, and lock settled periods."""
+    from app.models import Job, CommissionLedger, Settlement
+
+    admin_login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "admin@printq.local", "password": "admin123"},
+    )
+    assert admin_login.status_code == 200
+    admin_h = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    # Isolated shop at 10% commission so arithmetic is exact
+    created_shop = requests.post(
+        f"{BASE}/api/admin/shops",
+        headers=admin_h,
+        json={"name": "Comm Proof Shop", "owner_email": "comm-proof@printq.local", "commission_pct": 10.0},
+    )
+    assert created_shop.status_code == 200
+    sdata = created_shop.json()
+    sid, slug = sdata["id"], sdata["slug"]
+    api_key = sdata["api_key"]
+    shop_login = requests.post(
+        f"{BASE}/api/dashboard/auth/login",
+        json={"email": "comm-proof@printq.local", "password": sdata["temp_password"]},
+    )
+    assert shop_login.status_code == 200
+    shop_h = {"Authorization": f"Bearer {shop_login.json()['access_token']}"}
+
+    def _mk_job(pages: int, name: str):
+        r = requests.post(
+            f"{BASE}/s/{slug}/jobs",
+            json={
+                "customer_name": name,
+                "customer_phone": "9888877777",
+                "files": [_up_pdf(pages, slug=slug)],
+            },
+        )
+        assert r.status_code == 200
+        return r.json()
+
+    j1 = _mk_job(10, "Collected One")   # ₹15.0 -> ₹1.50 commission
+    j2 = _mk_job(20, "Queued Two")      # ₹30.0 -> never collected
+    j3 = _mk_job(20, "Cancelled Three") # ₹30.0 -> cancelled
+
+    # Move j2 to ready and j3 to cancelled; neither should add commission
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j2['job_id']}/status", headers=shop_h, json={"status": "ready"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j3['job_id']}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 200
+
+    dash0 = requests.get(f"{BASE}/api/dashboard/commission", headers=shop_h).json()
+    assert dash0["total_gross"] == pytest.approx(0.0)
+    assert dash0["total_commission"] == pytest.approx(0.0)
+
+    # Transition j1 -> collected, then replay/retry across all endpoints 5 times
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/jobs/{j1['job_id']}/status", headers={"X-Api-Key": api_key}, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/payment", headers=shop_h, json={"payment_status": "paid", "payment_method": "upi"}).status_code == 200
+
+    dash1 = requests.get(f"{BASE}/api/dashboard/commission", headers=shop_h).json()
+    admin1 = [s for s in requests.get(f"{BASE}/api/admin/commission", headers=admin_h).json()["per_shop"] if s["shop_id"] == sid][0]
+    assert dash1["total_gross"] == pytest.approx(15.0)
+    assert dash1["total_commission"] == pytest.approx(1.5)
+    assert dash1["total_commission_pending"] == pytest.approx(1.5)
+    assert admin1["gmv"] == pytest.approx(15.0)
+    assert admin1["commission"] == pytest.approx(1.5)
+    assert admin1["pending"] == pytest.approx(1.5)
+
+    with _Session() as db:
+        rows = db.query(CommissionLedger).filter(CommissionLedger.shop_id == sid).all()
+        assert len(rows) == 1
+        collected_sum = sum(
+            j.commission_amount or 0.0
+            for j in db.query(Job).filter(Job.shop_id == sid, Job.status == "collected").all()
+        )
+        assert dash1["total_commission"] == pytest.approx(round(collected_sum, 2))
+
+    # Settle period once, then retry settle-commission (idempotent)
+    settle1 = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h)
+    assert settle1.status_code == 200
+    assert settle1.json()["settled_amount"] == pytest.approx(1.5)
+    assert settle1.json()["entries_settled"] == 1
+
+    settle2 = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h)
+    assert settle2.status_code == 200
+    assert settle2.json()["settled_amount"] == pytest.approx(0.0)
+    assert settle2.json()["entries_settled"] == 0
+
+    # After settlement: change shop commission %, replay collected, cancel blocked (409), reprint allowed (200) without altering settled commission
+    assert requests.patch(f"{BASE}/api/admin/shops/{sid}", headers=admin_h, json={"commission_pct": 25.0}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 409
+    assert requests.post(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/reprint", headers=shop_h).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{j1['job_id']}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+
+    with _Session() as db:
+        settlements = db.query(Settlement).filter(Settlement.shop_id == sid).all()
+        assert len(settlements) == 1
+        assert settlements[0].total_commission == pytest.approx(1.5)
+        ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == j1["job_id"]).first()
+        assert ledger.status == "settled"
+        assert ledger.commission_amount == pytest.approx(1.5)
+        assert ledger.commission_pct == pytest.approx(10.0)
+
+
+def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
+    """2a: Server produces compact print-ready PDFs (downscaled/pruned/N-up), serves 206 Range + X-File-SHA256, supports ?since=, and exchanges pairing codes."""
+    import hashlib
+    import io
+    import pypdf
+    from PIL import Image
+
+    # Build a 4-page PDF with oversized color raster images (>2000px) to verify downscaling & page-range pruning
+    big_raw = os.urandom(1800 * 1800 * 3)
+    im = Image.frombytes("RGB", (1800, 1800), big_raw)
+    big_writer = pypdf.PdfWriter()
+    for _ in range(4):
+        b = io.BytesIO()
+        im.save(b, format="PDF", resolution=300.0)
+        r = pypdf.PdfReader(io.BytesIO(b.getvalue()))
+        big_writer.add_page(r.pages[0])
+    src_buf = io.BytesIO()
+    big_writer.write(src_buf)
+    orig_bytes = src_buf.getvalue()
+
+    up = requests.post(
+        f"{BASE}/s/test-shop/upload-file",
+        files={"file": ("scan_4p.pdf", orig_bytes, "application/pdf")},
+    ).json()
+    fid, sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(40):
+        st = requests.get(f"{BASE}/s/test-shop/files/{fid}", params={"secret": sec}).json()
+        if st["upload_status"] == "ready":
+            break
+        time.sleep(0.15)
+    assert st["upload_status"] == "ready" and st["page_count"] == 4
+
+    # Request only pages 2-3 as B&W 2-up
+    ord_r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "RangeTester",
+            "customer_phone": "9876509999",
+            "files": [{
+                "job_file_id": fid,
+                "upload_secret": sec,
+                "color_mode": "bw",
+                "sides": "single",
+                "paper_size": "A4",
+                "pages_per_sheet": 2,
+                "page_range": "2-3",
+                "copies": 1,
+            }],
+        },
+    )
+    assert ord_r.status_code == 200
+    jid = ord_r.json()["job_id"]
+
+    # GET /api/jobs exposes file_sha256, compact_size_bytes, and honors ?since=
+    jobs_res = requests.get(f"{BASE}/api/jobs", params={"status": "queued"}, headers={"X-Api-Key": TEST_API_KEY})
+    assert jobs_res.status_code == 200
+    matched = [j for j in jobs_res.json() if j["id"] == jid][0]
+    expected_sha = matched["files"][0]["file_sha256"]
+    assert expected_sha and len(expected_sha) == 64
+
+    future_since = "2099-01-01T00:00:00"
+    empty_since = requests.get(
+        f"{BASE}/api/jobs",
+        params={"status": "queued", "since": future_since},
+        headers={"X-Api-Key": TEST_API_KEY},
+    )
+    assert empty_since.status_code == 200
+    assert empty_since.json() == []
+
+    # Full download is much smaller than original 4-page color PDF and imposes 2 pages -> 1 N-up sheet
+    full = requests.get(f"{BASE}/api/jobs/{jid}/files/{fid}/pdf", headers={"X-Api-Key": TEST_API_KEY})
+    assert full.status_code == 200
+    assert full.headers.get("Accept-Ranges") == "bytes"
+    assert full.headers.get("X-File-SHA256") == expected_sha
+    assert hashlib.sha256(full.content).hexdigest() == expected_sha
+    assert len(full.content) < len(orig_bytes) * 0.6
+    out_reader = pypdf.PdfReader(io.BytesIO(full.content))
+    assert len(out_reader.pages) == 1
+
+    # Partial HTTP Range 206 resume splits cleanly & reassembles identically
+    cut = len(full.content) // 2
+    p1 = requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes=0-{cut - 1}"},
+    )
+    p2 = requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes={cut}-"},
+    )
+    assert p1.status_code == 206 and p2.status_code == 206
+    assert (p1.content + p2.content) == full.content
+    assert hashlib.sha256(p1.content + p2.content).hexdigest() == expected_sha
+    assert requests.get(
+        f"{BASE}/api/jobs/{jid}/files/{fid}/pdf",
+        headers={"X-Api-Key": TEST_API_KEY, "Range": f"bytes={len(full.content) + 10}-"},
+    ).status_code == 416
+
+    # Pairing code lookup & exchange (on-demand one-time code)
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    qr_d = requests.get(f"{BASE}/api/dashboard/shop/qr-data", headers=dash_h).json()
+    assert "pairing_code" not in qr_d
+    pair_resp = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()
+    pair_code = pair_resp["pairing_code"]
+    assert pair_code.startswith("PQ-")
+    paired = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": pair_code})
+    assert paired.status_code == 200
+    assert paired.json()["api_key"] == TEST_API_KEY
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCODEX"}).status_code == 401
+
+
+def test_2b_caddy_http3_compression_timeouts():
+    """2b: Caddyfile enables HTTP/3, zstd/gzip, and long slow-upload timeouts; compose exposes 443/udp."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    caddy = (root / "Caddyfile").read_text(encoding="utf-8")
+    assert "protocols h1 h2 h3" in caddy
+    assert "encode zstd gzip" in caddy
+    assert "read_body 600s" in caddy
+    assert "read_timeout 300s" in caddy
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "443:443/udp" in compose
+    assert "ENABLE_CHUNKED_UPLOAD" in compose
+    assert "ENABLE_OFFLINE_QUEUE" in compose
+    assert "ENABLE_AGENT_PREDOWNLOAD" in compose
+
+
+def test_3a_idempotency_nat_rate_limits_and_chunk_resume(monkeypatch):
+    """3a: Idempotency-Key deduplicates retries (409 on payload mismatch), NAT-safe rate limits allow 50 customers behind one IP, and chunk status/checksum resume works."""
+    import hashlib
+    import io
+    import pypdf
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+    from app.models import Job
+
+    # 1. Retrying POST /jobs 3 times with the same Idempotency-Key returns exact same token & job_id
+    idem_h = {"Idempotency-Key": f"idem-job-{int(time.time() * 1000)}"}
+    payload = {
+        "customer_name": "Idem User",
+        "customer_phone": "9876543210",
+        "files": [_up_pdf(3)],
+    }
+    r1 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    r2 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    r3 = requests.post(f"{BASE}/s/test-shop/jobs", json=payload, headers=idem_h)
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+    assert r1.json()["token"] == r2.json()["token"] == r3.json()["token"]
+    assert r1.json()["job_id"] == r2.json()["job_id"] == r3.json()["job_id"]
+    assert r2.headers.get("Idempotency-Replayed") == "true"
+
+    # Different body with same Idempotency-Key -> 409 Conflict
+    r_bad = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={**payload, "customer_name": "Changed"},
+        headers=idem_h,
+    )
+    assert r_bad.status_code == 409
+
+    # 2. Chunked upload status + per-chunk SHA-256 + final checksum verification
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    b = io.BytesIO()
+    w.write(b)
+    pdf_bytes = b.getvalue()
+    full_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    mid = len(pdf_bytes) // 2
+
+    init_r = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/init",
+        json={"filename": "resume.pdf", "total_size": len(pdf_bytes), "file_sha256": full_sha},
+    )
+    assert init_r.status_code == 200
+    uid = init_r.json()["upload_id"]
+
+    # Bad chunk checksum rejected cleanly (400)
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/0",
+        data=pdf_bytes[:mid],
+        headers={"X-Chunk-SHA256": "0" * 64},
+    ).status_code == 400
+
+    c0_sha = hashlib.sha256(pdf_bytes[:mid]).hexdigest()
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/0",
+        data=pdf_bytes[:mid],
+        headers={"X-Chunk-SHA256": c0_sha},
+    ).status_code == 200
+
+    # Reload / network switch recovery checks GET /status -> shows chunk 0 done
+    st_r = requests.get(f"{BASE}/s/test-shop/upload-chunk/{uid}/status")
+    assert st_r.status_code == 200
+    assert st_r.json()["uploaded_chunks"] == [0]
+
+    # Finish remaining chunk 1 and complete
+    c1_sha = hashlib.sha256(pdf_bytes[mid:]).hexdigest()
+    assert requests.put(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/1",
+        data=pdf_bytes[mid:],
+        headers={"X-Chunk-SHA256": c1_sha},
+    ).status_code == 200
+    comp_r = requests.post(
+        f"{BASE}/s/test-shop/upload-chunk/{uid}/complete",
+        json={"total_chunks": 2, "file_sha256": full_sha},
+        headers={"Idempotency-Key": f"chunk-done-{uid}"},
+    )
+    assert comp_r.status_code == 200
+    assert comp_r.json()["job_file_id"]
+
+    # 3. 50 distinct customers behind 1 shared IP all order without HTTP 429
+    client = TestClient(fastapi_app)
+    monkeypatch.setattr(settings, "RATE_LIMIT_JOBS_PER_MIN", 10)
+    statuses_50 = []
+    for k in range(50):
+        res_k = client.post(
+            "/s/test-shop/jobs",
+            json={
+                "customer_name": f"NAT {k}",
+                "customer_phone": f"980000{k:04d}",
+                "files": [_up_pdf(1, client=client)],
+            },
+        )
+        statuses_50.append(res_k.status_code)
+    assert all(s == 200 for s in statuses_50), f"Unexpected status behind NAT IP: {set(statuses_50)}"
+
+    # Shop config exposes kill switches
+    cfg = requests.get(f"{BASE}/s/test-shop/config").json()
+    assert cfg["enable_chunked_upload"] is True
+    assert cfg["enable_offline_queue"] is True
+
+
+def test_3b_frontend_size_no_external_cdn_and_resumable_features():
+    """3b: Customer page stays <= 150 KB with 0 external CDNs/fonts and supports photo downscale, adaptive resumable chunks, Idempotency-Key, and UPI state restore."""
+    import pathlib
+
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert len(html.encode("utf-8")) <= 150 * 1024
+    for ext in ("fonts.googleapis.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com"):
+        assert ext not in html
+    for marker in (
+        "downscalePhotoIfNeeded",
+        "preferredChunkSize",
+        "upload-chunk/",
+        "X-Chunk-SHA256",
+        "Idempotency-Key",
+        "saveActiveOrder",
+        "retryFileUpload",
+    ):
+        assert marker in html, marker
+
+
+def test_4_dashboard_offline_queue_link_status_and_pairing():
+    """4: Dashboard mutations honor Idempotency-Key replays, UI ships offline action outbox + link status dot + Quick Print/pairing code."""
+    import pathlib
+
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
+    assert q.status_code == 200
+    assert q.json()["enable_offline_queue"] is True
+
+    # Create job and replay dashboard offline payment + status actions with Idempotency-Key
+    jr = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "Dash Offline",
+            "customer_phone": "9876543299",
+            "files": [_up_pdf(2)],
+        },
+    ).json()
+    jid = jr["job_id"]
+    idem_pay = {"Idempotency-Key": f"dash-pay-{jid}"}
+    p1 = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{jid}/payment",
+        headers={**h, **idem_pay},
+        json={"payment_status": "paid", "payment_method": "upi"},
+    )
+    p2 = requests.patch(
+        f"{BASE}/api/dashboard/jobs/{jid}/payment",
+        headers={**h, **idem_pay},
+        json={"payment_status": "paid", "payment_method": "upi"},
+    )
+    assert p1.status_code == 200 and p2.status_code == 200
+    assert p2.headers.get("Idempotency-Replayed") == "true"
+
+    dash_html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
+    for marker in ("printq_dash_outbox", "flushDashOutbox", "Internet OK", "Offline, printing continues", "If-None-Match", "visibilitychange"):
+        assert marker in dash_html, marker
+    admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert "pairing_code" in admin_js
+
+
+def test_5a_request_id_logging_and_admin_alerts():
+    """5a: Responses carry X-Request-ID and evaluate_health_alerts fires on high disk & offline agents > 10m."""
+    from collections import namedtuple
+    from datetime import datetime, timedelta
+    from app.alerts import evaluate_health_alerts, _LAST_SENT
+    from app.models import AgentHeartbeat, Shop
+
+    r = requests.get(f"{BASE}/health", headers={"X-Request-ID": "trace-req-42"})
+    assert r.status_code == 200
+    assert r.headers.get("X-Request-ID") == "trace-req-42"
+
+    r_auto = requests.get(f"{BASE}/health")
+    assert r_auto.status_code == 200
+    assert len(r_auto.headers.get("X-Request-ID", "")) >= 8
+
+    # Verify disk >= 80% and offline agent > 10m trigger deduplicated admin alerts
+    _LAST_SENT.clear()
+    FakeUsage = namedtuple("usage", ["total", "used", "free"])
+    sent_msgs: list[str] = []
+    with _Session() as db:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+        stale_ts = datetime.utcnow() - timedelta(minutes=15)
+        if hb:
+            hb.last_seen = stale_ts
+        else:
+            db.add(AgentHeartbeat(shop_id=shop.id, last_seen=stale_ts, version="1.2.0", printer_names="[]"))
+        db.commit()
+
+        triggered = evaluate_health_alerts(
+            db,
+            disk_usage_fn=lambda _: FakeUsage(1000, 850, 150),
+            sender=sent_msgs.append,
+        )
+        assert "disk_high" in triggered
+        assert f"agent_offline_{shop.id}" in triggered
+        assert len(sent_msgs) == 2
+
+        # Cooldown suppresses immediate repeat
+        triggered2 = evaluate_health_alerts(
+            db,
+            disk_usage_fn=lambda _: FakeUsage(1000, 850, 150),
+            sender=sent_msgs.append,
+        )
+        assert triggered2 == []
+        # Restore fresh heartbeat so later tests see online agent if needed
+        hb = db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop.id).first()
+        hb.last_seen = datetime.utcnow()
+        db.commit()
+
+
+def test_5b_kill_switches_and_backup_migration_roundtrip(monkeypatch):
+    """5b: Kill switches disable optional flows cleanly with simple fallback, and realistic data migration + rollback + backup roundtrip passes."""
+    import pathlib
+    import sys
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.config import settings
+
+    client = TestClient(fastapi_app)
+    monkeypatch.setattr(settings, "ENABLE_CHUNKED_UPLOAD", False)
+    monkeypatch.setattr(settings, "ENABLE_OFFLINE_QUEUE", False)
+    monkeypatch.setattr(settings, "ENABLE_AGENT_PREDOWNLOAD", False)
+
+    cfg = client.get("/s/test-shop/config").json()
+    assert cfg["enable_chunked_upload"] is False
+    assert cfg["enable_offline_queue"] is False
+
+    hb = client.post("/api/jobs/heartbeat", headers={"X-API-Key": TEST_API_KEY}, json={"version": "1.2.0"})
+    assert hb.status_code == 200
+    assert hb.json()["enable_agent_predownload"] is False
+
+    # Realistic backup + migration + downgrade rollback verification
+    scripts_dir = pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    from verify_backup_and_migration import verify_migration_and_rollback_and_backup
+
+    res = verify_migration_and_rollback_and_backup()
+    assert res["rollback_and_reupgrade"] == "ok"
+    assert res["backup_bytes"] > 0
+
+    for doc in ("PILOT.md", "RUNBOOK.md", "PAIRING_CHECKLIST.md", "SLOW_NETWORK_DESIGN.md"):
+        p = pathlib.Path(__file__).resolve().parent.parent.parent / "docs" / doc
+        assert p.exists() and p.stat().st_size > 200, doc
+
+
+def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
+    """Item 1: 12 concurrent requests across --workers 2 must claim Idempotency-Key atomically and execute once."""
+    import hashlib
+    import io
+    import pathlib
+    import socket
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    import pypdf
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+    from app.models import AuditLog, Job, JobFile, PricingRule, Shop, User
+
+    backend_dir = pathlib.Path(__file__).resolve().parent.parent
+    pg_url = os.environ.get("TEST_POSTGRES_URL", "").strip()
+    db_url = pg_url if pg_url else f"sqlite:///{(tmp_path / 'race.db').as_posix()}"
+    up_dir = str(tmp_path / "uploads")
+
+    env = {
+        **os.environ,
+        "DATABASE_URL": db_url,
+        "UPLOAD_DIR": up_dir,
+        "SECRET_KEY": "race-test-secret-key-32bytes-min",
+    }
+    mig = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=str(backend_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert mig.returncode == 0, mig.stdout + mig.stderr
+
+    eng = create_engine(db_url, connect_args={"check_same_thread": False} if db_url.startswith("sqlite") else {})
+    Sess = sessionmaker(bind=eng)
+    db = Sess()
+    # Clean any leftovers if using shared Postgres test container
+    for tbl in ("idempotency_keys", "audit_log", "commission_ledger", "job_files", "jobs", "shop_token_counters", "pricing_rules", "users", "shops"):
+        if tbl == "shop_token_counters":
+            db.execute(text("DELETE FROM shop_token_counters"))
+        else:
+            db.execute(text(f"DELETE FROM {tbl}"))
+    db.commit()
+
+    shop = Shop(
+        name="Race Shop",
+        slug="race-shop",
+        owner_email="race@printq.local",
+        api_key=secrets.token_hex(32),
+        is_active=True,
+        commission_pct=5.0,
+    )
+    db.add(shop)
+    db.flush()
+    shop_id = shop.id
+    db.add(User(email="race@printq.local", hashed_password=hash_password("racepass"), role="shop_owner", shop_id=shop_id, is_active=True))
+    db.add(PricingRule(shop_id=shop_id, color_mode="bw", sides="single", paper_size="A4", price_per_page=1.5, is_active=True))
+    db.commit()
+    db.close()
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    srv_log_path = tmp_path / "uvicorn.log"
+    srv_log_f = open(srv_log_path, "wb")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--workers", "2"],
+        cwd=str(backend_dir),
+        env=env,
+        stdout=srv_log_f,
+        stderr=subprocess.STDOUT,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(80):
+            try:
+                if requests.get(f"{base_url}/health", timeout=1).status_code == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.15)
+        else:
+            raise AssertionError("Multi-worker uvicorn did not become healthy")
+
+        def _fire_12(fn):
+            barrier = threading.Barrier(12)
+            def _one(idx: int):
+                barrier.wait(timeout=10)
+                return fn(idx)
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                return list(pool.map(_one, range(12)))
+
+        # 1. 12 simultaneous POST /jobs with same Idempotency-Key -> exactly 1 order!
+        job_body = {
+            "customer_name": "Race User",
+            "customer_phone": "9876500001",
+            "payment_method": "counter",
+            "files": [_up_pdf(2, slug="race-shop", base=base_url)],
+        }
+        job_hdrs = {"Idempotency-Key": "race-create-job-1"}
+        res_jobs = _fire_12(lambda _i: requests.post(f"{base_url}/s/race-shop/jobs", json=job_body, headers=job_hdrs, timeout=15))
+        assert all(r.status_code == 200 for r in res_jobs), [(r.status_code, r.text) for r in res_jobs]
+        job_ids = {r.json()["job_id"] for r in res_jobs}
+        tokens = {r.json()["token"] for r in res_jobs}
+        assert len(job_ids) == 1 and len(tokens) == 1, f"Expected 1 job_id/token, got ids={job_ids}, tokens={tokens}"
+        job_id = next(iter(job_ids))
+        token = next(iter(tokens))
+
+        # 2. 12 simultaneous POST /upload-chunk/init -> 1 upload_id
+        pdf_buf = io.BytesIO()
+        pw = pypdf.PdfWriter()
+        pw.add_blank_page(200, 200)
+        pw.write(pdf_buf)
+        pdf_bytes = pdf_buf.getvalue()
+        pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+        init_hdrs = {"Idempotency-Key": "race-chunk-init-1"}
+        res_init = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/upload-chunk/init",
+            json={"filename": "race.pdf", "total_size": len(pdf_bytes), "file_sha256": pdf_sha},
+            headers=init_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_init), [(r.status_code, r.text) for r in res_init]
+        upload_ids = {r.json()["upload_id"] for r in res_init}
+        assert len(upload_ids) == 1, f"Expected 1 upload_id, got {upload_ids}"
+        upload_id = next(iter(upload_ids))
+
+        # Upload chunk 0 once, then 12 simultaneous POST /complete -> 1 JobFile
+        r_put = requests.put(f"{base_url}/s/race-shop/upload-chunk/{upload_id}/0", data=pdf_bytes, timeout=10)
+        assert r_put.status_code == 200
+        done_hdrs = {"Idempotency-Key": "race-chunk-done-1"}
+        res_done = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/upload-chunk/{upload_id}/complete",
+            json={"total_chunks": 1, "file_sha256": pdf_sha},
+            headers=done_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_done), [(r.status_code, r.text) for r in res_done]
+        jf_ids = {r.json()["job_file_id"] for r in res_done}
+        assert len(jf_ids) == 1, f"Expected 1 job_file_id, got {jf_ids}"
+
+        # 3. 12 simultaneous pay-intent -> 1 AuditLog
+        pi_hdrs = {"Idempotency-Key": "race-pay-intent-1"}
+        res_pi = _fire_12(lambda _i: requests.post(
+            f"{base_url}/s/race-shop/jobs/{token}/pay-intent",
+            json={"phone": "9876500001", "method": "upi", "utr": "123456789012"},
+            headers=pi_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_pi), [(r.status_code, r.text) for r in res_pi]
+
+        # 4. 12 simultaneous dashboard priority PATCH -> 1 AuditLog
+        staff_tok = requests.post(
+            f"{base_url}/api/dashboard/auth/login",
+            json={"email": "race@printq.local", "password": "racepass"},
+            timeout=10,
+        ).json()["access_token"]
+        dash_hdrs = {"Authorization": f"Bearer {staff_tok}", "Idempotency-Key": "race-dash-prio-1"}
+        res_prio = _fire_12(lambda _i: requests.patch(
+            f"{base_url}/api/dashboard/jobs/{job_id}/priority",
+            json={"priority": 2},
+            headers=dash_hdrs,
+            timeout=15,
+        ))
+        assert all(r.status_code == 200 for r in res_prio), [(r.status_code, r.text) for r in res_prio]
+
+        db2 = Sess()
+        try:
+            assert db2.query(Job).filter(Job.shop_id == shop_id).count() == 1
+            assert db2.query(JobFile).filter(JobFile.shop_id == shop_id, JobFile.original_filename == "race.pdf").count() == 1
+            assert db2.query(AuditLog).filter(AuditLog.job_id == job_id, AuditLog.action == "customer_pay_intent").count() == 1
+            assert db2.query(AuditLog).filter(AuditLog.job_id == job_id, AuditLog.action == "priority_change").count() == 1
+        finally:
+            db2.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        srv_log_f.close()
+        eng.dispose()
+
+
+def test_2_one_time_pairing_code_security():
+    """Item 2: Pairing codes are random >=8 chars (no lookalikes), hashed, expire in 15m, burned on use, lockout after 5 failures, non-ASCII 401, 1000 guesses hit 429."""
+    from datetime import datetime, timedelta
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app.models import Shop
+    from app import ratelimit
+
+    client = TestClient(fastapi_app)
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    # 1. Non-ASCII input returns 401, never 500
+    for bad in ("PQ-1-ТЕСТ1234", "પ્રિન્ટ123", "PQ-1-café1234"):
+        r_nonascii = client.post("/api/jobs/pair", json={"pairing_code": bad})
+        assert r_nonascii.status_code == 401, f"Non-ASCII returned {r_nonascii.status_code}: {r_nonascii.text}"
+
+    # 2. On-demand code generation: random, >=8 secret chars, no look-alikes (0, O, 1, I, L), stored hashed
+    r_gen1 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h)
+    assert r_gen1.status_code == 200, r_gen1.text
+    code1 = r_gen1.json()["pairing_code"]
+    r_gen2 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h)
+    assert r_gen2.status_code == 200
+    code2 = r_gen2.json()["pairing_code"]
+    assert code1 != code2, "Pairing codes must be random, not deterministic"
+    secret_part = "".join(code2.split("-")[2:])
+    assert len(secret_part) >= 8
+    assert not any(c in secret_part for c in "01ILO"), f"Look-alike character in {secret_part}"
+
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        assert shop.pairing_code_hash and secret_part not in shop.pairing_code_hash
+        assert shop.pairing_code_expires_at is not None
+    finally:
+        db.close()
+
+    # 3. Valid code works once and is burned on first use (reuse -> 401)
+    r_ok = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
+    assert r_ok.status_code == 200 and r_ok.json()["api_key"] == TEST_API_KEY
+    r_reuse = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
+    assert r_reuse.status_code == 401, f"Reused pairing code returned {r_reuse.status_code}"
+
+    # 4. Expired code (>15m) returns 401
+    code3 = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        shop.pairing_code_expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code3}).status_code == 401
+
+    # 5. Admin on-demand code & 5-failure lockout + 1000 wrong guesses -> 429
+    code4 = requests.post(f"{BASE}/api/admin/shops/1/pairing-code", headers=dash_h).json()["pairing_code"]
+    assert code4.startswith("PQ-1-")
+    ratelimit._BUCKETS.clear()
+    statuses = [client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-ZZZZ{i:04d}"}).status_code for i in range(1000)]
+    assert 429 in statuses, f"Expected 429 in 1000 wrong guesses, got {set(statuses)}"
+    assert statuses[4] == 429 or statuses[5] == 429, f"Expected per-shop lockout by 5-6th attempt, got {statuses[:10]}"
+
+    # Clean up rate limit & lockout state for downstream tests
+    ratelimit._BUCKETS.clear()
+    from app.models import PairingLockout
+    db = _Session()
+    try:
+        shop = db.query(Shop).filter(Shop.slug == "test-shop").first()
+        shop.pairing_failed_attempts = 0
+        shop.pairing_locked_until = None
+        db.query(PairingLockout).delete()
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_5_pinned_requirements_and_pg_driver_normalization():
+    """Item 5: All dependencies are pinned with == and postgresql:// normalizes to postgresql+psycopg2://."""
+    import pathlib
+    from app.config import Settings
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    for req_file in (
+        root / "backend" / "requirements.txt",
+        root / "backend" / "requirements-dev.txt",
+        root / "agent" / "requirements_agent.txt",
+    ):
+        lines = [
+            ln.strip()
+            for ln in req_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert lines, f"{req_file} is empty"
+        for ln in lines:
+            pkg_part = ln.split(";", 1)[0].strip()
+            assert "==" in pkg_part and ">=" not in pkg_part and "<" not in pkg_part, (
+                f"Unpinned dependency in {req_file.name}: {ln}"
+            )
+
+    s1 = Settings(DATABASE_URL="postgresql://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
+    s2 = Settings(DATABASE_URL="postgres://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
+    assert s1.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
+    assert s2.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
+
+
+def test_6_ops_upgrade_abort_and_offsite_backup():
+    """Item 6: upgrade.sh must abort if backup fails (unless --first-install), and off-server backup is scripted/documented."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    upg = (root / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
+    assert "|| echo" not in upg, "upgrade.sh must not ignore backup failure"
+    assert "--first-install" in upg
+    bkp = (root / "scripts" / "backup.sh").read_text(encoding="utf-8")
+    assert "OFFSITE_" in bkp
+    runbook = (root / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    assert "Off-Server Backup" in runbook or "off-server" in runbook.lower()
+    rst = (root / "scripts" / "restore_test.sh").read_text(encoding="utf-8")
+    assert "DROP DATABASE IF EXISTS ${RESTORE_DB}; CREATE DATABASE" not in rst
+
+
+def test_7_settled_reprint_and_reject_unverified_file_orders():
+    """Item 7: Settled jobs allow reprint without changing commission; orders without uploaded job_file_id are rejected (422)."""
+    import io
+    import pathlib
+    import pypdf
+    from app.models import CommissionLedger, Settlement
+
+    # 1. Orders with no uploaded file or missing job_file_id must be rejected (422)
+    r_empty = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "NoFiles", "customer_phone": "9876543211", "files": []},
+    )
+    assert r_empty.status_code == 422, f"Empty files got {r_empty.status_code}"
+
+    r_fake = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={
+            "customer_name": "SpoofPages",
+            "customer_phone": "9876543211",
+            "files": [{"page_count": 10, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}],
+        },
+    )
+    assert r_fake.status_code == 422, f"Order with no job_file_id got {r_fake.status_code}: {r_fake.text}"
+
+    # 2. Upload a real 2-page PDF, collect + settle, then reprint -> 200 without changing settled commission
+    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+    admin_h = {"Authorization": f"Bearer {admin_tok}"}
+    slug = f"settle-reprint-{secrets.token_hex(4)}"
+    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Reprint Settled", "slug": slug, "owner_email": f"{slug}@printq.local", "commission_pct": 10.0}).json()
+    sid = sc["id"]
+    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@printq.local", "password": sc["temp_password"]}).json()["access_token"]
+    shop_h = {"Authorization": f"Bearer {shop_tok}"}
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/{slug}/upload-file", files={"file": ("doc.pdf", buf.getvalue(), "application/pdf")}).json()
+    jf_id, jf_sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        if requests.get(f"{BASE}/s/{slug}/files/{jf_id}", params={"secret": jf_sec}).json()["upload_status"] == "ready":
+            break
+        time.sleep(0.1)
+
+    job_res = requests.post(
+        f"{BASE}/s/{slug}/jobs",
+        json={"customer_name": "Settled Reprint", "customer_phone": "9876543212", "files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert job_res.status_code == 200
+    jid = job_res.json()["job_id"]
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    settle = requests.post(f"{BASE}/api/admin/shops/{sid}/settle-commission", headers=admin_h).json()
+    orig_comm = settle["settled_amount"]
+    assert orig_comm > 0
+
+    # Reprint in settled period -> 200!
+    rep = requests.post(f"{BASE}/api/dashboard/jobs/{jid}/reprint", headers=shop_h)
+    assert rep.status_code == 200, f"Settled reprint failed: {rep.status_code} {rep.text}"
+    assert rep.json()["print_attempt"] == 2
+    assert rep.json()["status"] == "queued"
+
+    # Full print lifecycle transition after settled reprint succeeds and preserves settled ledger
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "printing"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "ready"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "cancelled"}).status_code == 409
+
+    with _Session() as db:
+        ledger = db.query(CommissionLedger).filter(CommissionLedger.job_id == jid).first()
+        assert ledger.status == "settled" and ledger.commission_amount == pytest.approx(orig_comm)
+        assert db.query(Settlement).filter(Settlement.shop_id == sid).one().total_commission == pytest.approx(orig_comm)
+
+    # Rate-limit per-worker documentation check
+    rl_src = (pathlib.Path(__file__).resolve().parent.parent / "app" / "ratelimit.py").read_text(encoding="utf-8")
+    assert "per-worker" in rl_src.lower() or "per uvicorn worker" in rl_src.lower()
+
+
+def test_2_pairing_normalization_and_per_ip_lockout():
+    """Pairing accepts lowercase, spaces, no dashes; formatting mistakes don't count toward lockout; lockout is per-IP (not per-shop)."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    from app import ratelimit
+
+    ratelimit._BUCKETS.clear()
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert login.status_code == 200
+    dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    def _client_with_ip(ip: str):
+        async def _asgi(scope, receive, send):
+            s = dict(scope)
+            if s.get("type") == "http":
+                s["client"] = (ip, 50000)
+            await fastapi_app(s, receive, send)
+        return TestClient(_asgi)
+
+    owner_client = _client_with_ip("203.0.113.10")
+    stranger_client = _client_with_ip("198.51.100.44")
+
+    # 1. Accept codes in lowercase, spaces, and without dashes
+    for transform in (
+        lambda c: c.lower(),
+        lambda c: c.replace("-", " ").lower(),
+        lambda c: c.replace("-", ""),
+        lambda c: c.replace("-", "").lower(),
+        lambda c: f"  {c[:4].lower()}  {c[5:].replace('-', '   ')}  ",
+    ):
+        code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+        variant = transform(code)
+        r = owner_client.post("/api/jobs/pair", json={"pairing_code": variant})
+        assert r.status_code == 200, f"Variant {variant!r} of {code!r} failed: {r.status_code} {r.text}"
+        assert r.json()["api_key"] == TEST_API_KEY
+
+    # 2. Formatting mistakes (wrong length, missing prefix, invalid chars, non-ASCII) do NOT count toward lockout
+    fresh_code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    for bad_fmt in ("short", "pq-1-abc", "1-abcdefgh", "pq-1-ab!defgh", "pq-1-abcdefghi", "PQ-1-ТЕСТ1234"):
+        r_fmt = owner_client.post("/api/jobs/pair", json={"pairing_code": bad_fmt})
+        assert r_fmt.status_code == 401, f"Format error {bad_fmt!r} got {r_fmt.status_code}"
+    # Plus 4 genuine wrong guesses (still < 5) followed by valid code must succeed!
+    for i in range(4):
+        assert owner_client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-ZZZZ000{i}"}).status_code == 401
+    r_still_ok = owner_client.post("/api/jobs/pair", json={"pairing_code": fresh_code.lower()})
+    assert r_still_ok.status_code == 200, f"Valid attempt blocked by formatting mistakes: {r_still_ok.status_code} {r_still_ok.text}"
+
+    # 3. Stranger IP hammering 15 bad guesses locks out ONLY the stranger IP; real shop IP still pairs shop 1!
+    shop_code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
+    stranger_statuses = [
+        stranger_client.post("/api/jobs/pair", json={"pairing_code": f"PQ-1-XXXX{i:04d}"}).status_code
+        for i in range(15)
+    ]
+    assert stranger_statuses[4] == 429 and stranger_statuses[-1] == 429, f"Stranger not locked out: {stranger_statuses}"
+
+    r_owner = owner_client.post("/api/jobs/pair", json={"pairing_code": shop_code.replace("-", " ").lower()})
+    assert r_owner.status_code == 200, f"Stranger blocked legitimate shop from pairing! got {r_owner.status_code} {r_owner.text}"
+    assert r_owner.json()["api_key"] == TEST_API_KEY
+
+    ratelimit._BUCKETS.clear()
+    from app.models import PairingLockout
+    with _Session() as db:
+        db.query(PairingLockout).delete()
+        db.commit()
+
+
+def test_3_compose_log_rotation_health_nolog_and_gzip_close_clean(caplog):
+    """Compose defines 10m/3 log rotation per service; /health is not logged; GZipMiddleware closes gzip buffers cleanly."""
+    import gc
+    import logging
+    import pathlib
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    compose_txt = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    for svc in ("db:", "migrate:", "api:", "worker:", "caddy:"):
+        assert svc in compose_txt
+    assert compose_txt.count('max-size: "10m"') >= 5 or compose_txt.count("max-size: 10m") >= 5, "Missing max-size 10m on all 5 services"
+    assert compose_txt.count('max-file: "3"') >= 5 or compose_txt.count("max-file: 3") >= 5, "Missing max-file 3 on all 5 services"
+
+    client = TestClient(fastapi_app)
+    with caplog.at_level(logging.INFO):
+        assert client.get("/health").status_code == 200
+        assert client.get("/api/network-info").status_code == 200
+    health_logs = [r.message for r in caplog.records if '"/health"' in r.message]
+    net_logs = [r.message for r in caplog.records if '"/api/network-info"' in r.message]
+    assert not health_logs, f"/health must not be logged, got: {health_logs}"
+    assert net_logs, "Normal endpoints must still be logged"
+
+    # Uvicorn access filter also suppresses /health records
+    uv_acc = logging.getLogger("uvicorn.access")
+    rec_health = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("127.0.0.1:1234", "GET", "/health", "1.1", 200), None)
+    assert any(not f.filter(rec_health) for f in uv_acc.filters), "uvicorn.access filter must suppress /health"
+
+    # GZipMiddleware on small responses must not raise ValueError("I/O operation on closed file") during GC
+    unraisable_errors = []
+    orig_hook = sys.unraisablehook
+    def _spy_hook(args):
+        if args.exc_type is ValueError and "closed file" in str(args.exc_value):
+            unraisable_errors.append(str(args.exc_value))
+        orig_hook(args)
+    sys.unraisablehook = _spy_hook
+    try:
+        for _ in range(5):
+            r = client.get("/health", headers={"Accept-Encoding": "gzip"})
+            assert r.status_code == 200
+        gc.collect()
+    finally:
+        sys.unraisablehook = orig_hook
+    assert not unraisable_errors, f"GZip leaked unclosed gzip file: {unraisable_errors}"
+
+
+def test_4_runbook_first_deploy_checklist():
+    """docs/RUNBOOK.md includes exact first-deploy checklist: real secrets, ENABLE_SEED off, test alert, restore test."""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parent.parent.parent
+    rb = (root / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    assert "## 0. First-Deploy Checklist" in rb or "First-Deploy Checklist" in rb
+    for needle in ("SECRET_KEY", "POSTGRES_PASSWORD", "ENABLE_SEED=false", "send_admin_alert", "restore_test.sh"):
+        assert needle in rb, f"docs/RUNBOOK.md missing {needle!r}"
+
+
+def test_non_ascii_input_never_500s():
+    """Robustness: odd characters in secrets / API keys / phones must give a 4xx, never a server error."""
+    f = _up_pdf(2)
+    r = requests.post(
+        f"{BASE}/s/test-shop/jobs",
+        json={"customer_name": "Unicode Check", "customer_phone": "9876543299", "files": [f]},
+    )
+    assert r.status_code == 200, r.text
+    tok = r.json()["token"]
+
+    # file secret
+    res = requests.get(f"{BASE}/s/test-shop/files/{f['job_file_id']}", params={"secret": "é\u0000ü€"})
+    assert 400 <= res.status_code < 500, res.status_code
+    # webhook API key (header values arrive as latin-1 text)
+    res = requests.post(
+        f"{BASE}/api/upi-webhook/test-shop",
+        json={"raw_text": "nothing"},
+        headers={"X-API-Key": "é".encode("latin-1")},
+    )
+    assert res.status_code == 401, res.status_code
+    # thumbnail signature
+    res = requests.get(f"{BASE}/s/test-shop/files/{f['job_file_id']}/thumbnail", params={"secret": "é", "exp": 9999999999, "sig": "é"})
+    assert res.status_code < 500, res.status_code
+    # pay-intent / my-orders with non-ASCII phone: rejected cleanly
+    res = requests.post(f"{BASE}/s/test-shop/jobs/{tok}/pay-intent", json={"method": "upi", "utr": "1", "phone": "ఫోన్"})
+    assert 400 <= res.status_code < 500, res.status_code
+    res = requests.post(f"{BASE}/s/test-shop/my-orders", json={"orders": [{"token": tok, "phone": "ఫోన్"}]})
+    assert res.status_code == 200 and res.json()["orders"] == []
+
+    # Customers typing their number with native digits still match their own order
+    res = requests.post(
+        f"{BASE}/s/test-shop/my-orders",
+        json={"orders": [{"token": tok, "phone": "٩٨٧٦٥٤٣٢٩٩"}]},
+    )
+    assert res.status_code == 200 and len(res.json()["orders"]) == 1
+
+
+def test_page_range_friendly_inputs():
+    """'all', spaces, and typographic dashes are accepted the way a customer would type them."""
+    f = _up_pdf(10)
+
+    def total(**kw):
+        r = requests.post(f"{BASE}/s/test-shop/price-preview", json={"files": [{**f, **kw}]})
+        assert r.status_code == 200, (kw, r.status_code, r.text)
+        return r.json()["total_price"]
+
+    full = total()
+    assert total(page_range="all") == full
+    assert total(page_range="ALL ") == full
+    assert total(page_range=" 1 - 10 ") == full
+    assert total(page_range="1–10") == full        # en dash
+    assert total(page_range="1—10") == full        # em dash
+    assert total(page_range="1–5") == total(page_range="1-5")
+    for bad in ("10-1", "0", "abc", "1-"):
+        r = requests.post(f"{BASE}/s/test-shop/price-preview", json={"files": [{**f, "page_range": bad}]})
+        assert r.status_code == 422, (bad, r.status_code)
+
+
+# ===========================================================================
+# Multi-printer (backend): heartbeat upsert, routing config, queue override, printed_on
+# ===========================================================================
+
+def _new_shop(tag: str) -> dict:
+    """An isolated shop (own API key, owner login, A4 B&W price) so printer tests never disturb other tests."""
+    import secrets
+    from app.models import Shop, User, PricingRule
+    from app.auth import hash_password
+
+    slug = f"mp-{tag}-{secrets.token_hex(3)}"
+    key = secrets.token_hex(32)
+    email = f"{slug}@printq.local"
+    db = _Session()
+    try:
+        shop = Shop(name=f"MP {tag}", slug=slug, owner_email=email, api_key=key, is_active=True, commission_pct=5.0)
+        db.add(shop)
+        db.flush()
+        db.add(User(email=email, hashed_password=hash_password("pw12345678"), role="shop_owner", shop_id=shop.id, is_active=True))
+        db.add(PricingRule(shop_id=shop.id, color_mode="bw", sides="single", paper_size="A4", price_per_page=1.5, is_active=True))
+        db.commit()
+        sid = shop.id
+    finally:
+        db.close()
+    return {"slug": slug, "key": key, "id": sid, "email": email, "password": "pw12345678"}
+
+
+def _hb(shop: dict, printers=..., **extra):
+    body = {"version": "test", "printer_names": [], **extra}
+    if printers is not ...:
+        body["printers"] = printers
+    return requests.post(f"{BASE}/api/jobs/heartbeat", json=body, headers={"X-API-Key": shop["key"]})
+
+
+def _printer_rows(shop_id: int) -> dict:
+    from app.models import ShopPrinter
+    db = _Session()
+    try:
+        return {p.os_name: p for p in db.query(ShopPrinter).filter(ShopPrinter.shop_id == shop_id).order_by(ShopPrinter.id).all()}
+    finally:
+        db.close()
+
+
+MP_THREE = [
+    {"name": "HP LaserJet", "ok": True, "faults": [], "color": False, "a3": False, "duplex": True},
+    {"name": "Canon Colour", "ok": False, "faults": ["Out of Paper"], "color": True, "a3": True, "duplex": False},
+    {"name": "Microsoft Print to PDF", "ok": True, "faults": [], "virtual": True},
+]
+
+
+def test_mp_heartbeat_creates_printers_and_returns_routing_config():
+    shop = _new_shop("create")
+    r = _hb(shop, MP_THREE)
+    assert r.status_code == 200, r.text
+    cfg = r.json()["printers_config"]
+    # the virtual PDF printer is stored but switched off, so it is not offered for real orders
+    assert [c["os_name"] for c in cfg] == ["HP LaserJet", "Canon Colour"]
+    hp, canon = cfg
+    assert hp["default"] is True and canon["default"] is False          # first real printer is the main one
+    assert hp["color"] is False and hp["bw"] is True and hp["paper_sizes"] == ["A4"] and hp["duplex"] is True
+    assert canon["color"] is True and canon["paper_sizes"] == ["A4", "A3"]
+    rows = _printer_rows(shop["id"])
+    assert set(rows) == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    assert rows["Microsoft Print to PDF"].is_enabled is False and rows["Microsoft Print to PDF"].is_virtual is True
+    assert json.loads(rows["Canon Colour"].faults) == ["Out of Paper"]
+    assert rows["HP LaserJet"].faults is None and rows["HP LaserJet"].online is True
+    assert sum(1 for p in rows.values() if p.is_default) == 1
+
+
+def test_mp_owner_edits_are_never_overwritten_by_heartbeats():
+    from app.models import ShopPrinter
+    shop = _new_shop("edits")
+    assert _hb(shop, MP_THREE).status_code == 200
+    db = _Session()
+    try:  # owner customises everything in the dashboard
+        hp = db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="HP LaserJet").one()
+        canon = db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="Canon Colour").one()
+        hp.display_name, hp.supports_color, hp.paper_sizes, hp.is_default = "Front desk", True, "A4,A5", False
+        canon.is_enabled, canon.is_default, canon.supports_duplex = False, True, True
+        db.commit()
+    finally:
+        db.close()
+    # the agent now reports different capabilities and a new fault
+    changed = [
+        {"name": "HP LaserJet", "ok": False, "faults": ["Paper Jam"], "color": False, "a3": True, "duplex": False},
+        {"name": "Canon Colour", "ok": True, "faults": [], "color": False, "a3": False, "duplex": False},
+    ]
+    assert _hb(shop, changed).status_code == 200
+    rows = _printer_rows(shop["id"])
+    hp, canon = rows["HP LaserJet"], rows["Canon Colour"]
+    assert (hp.display_name, hp.supports_color, hp.paper_sizes) == ("Front desk", True, "A4,A5")
+    assert canon.is_enabled is False and canon.supports_duplex is True
+    assert json.loads(hp.faults) == ["Paper Jam"] and canon.faults is None   # only live status is refreshed
+    # canon was the default but is switched off -> a still-enabled printer takes over (exactly one main printer)
+    assert [p.os_name for p in rows.values() if p.is_default] == ["HP LaserJet"]
+
+
+def test_mp_unplugged_printer_goes_offline_and_old_agents_change_nothing():
+    shop = _new_shop("offline")
+    assert _hb(shop, MP_THREE).status_code == 200
+    # an old agent sends no `printers` key at all: nothing may change
+    assert _hb(shop).status_code == 200
+    assert all(p.online for p in _printer_rows(shop["id"]).values())
+    # a new agent that no longer sees Canon marks it offline (row and settings are kept)
+    assert _hb(shop, [MP_THREE[0], MP_THREE[2]]).status_code == 200
+    rows = _printer_rows(shop["id"])
+    assert rows["Canon Colour"].online is False and rows["HP LaserJet"].online is True
+    # plugged back in
+    assert _hb(shop, MP_THREE).status_code == 200
+    assert _printer_rows(shop["id"])["Canon Colour"].online is True
+
+
+def test_mp_heartbeat_input_is_sanitised_and_can_never_fail():
+    shop = _new_shop("junk")
+    many = [{"name": f"Printer {i}"} for i in range(25)]
+    assert _hb(shop, many).status_code == 200
+    assert len(_printer_rows(shop["id"])) == 20                          # capped
+
+    shop = _new_shop("junk2")
+    nasty = [
+        None, 5, "text", [], {"nope": 1}, {"name": ""}, {"name": "   "}, {"name": 123},
+        {"name": "HP\x00\n\tLaser Jet"},                              # control characters
+        {"name": "HP Laser Jet"},                                          # same name after cleaning -> one row
+        {"name": "X" * 500},                                               # too long
+        {"name": "Faulty", "ok": False, "faults": "not a list"},
+        {"name": "Many faults", "faults": [("F" * 300)] * 3 + [f"fault {i}" for i in range(10)]},
+        {"name": "Odd flags", "color": "yes", "a3": 1, "duplex": "true", "virtual": "no"},
+    ]
+    r = _hb(shop, nasty)
+    assert r.status_code == 200, r.text
+    rows = _printer_rows(shop["id"])
+    assert "HP Laser Jet" in rows and len([n for n in rows if "Laser" in n]) == 1
+    assert any(len(n) == 200 for n in rows)
+    assert json.loads(rows["Faulty"].faults) == ["Printer problem"]       # ok=False without a usable reason
+    faults = json.loads(rows["Many faults"].faults)
+    assert len(faults) == 5 and all(len(f) <= 100 for f in faults)
+    odd = rows["Odd flags"]
+    assert (odd.supports_color, odd.supports_duplex, odd.is_virtual, odd.paper_sizes) == (False, False, False, "A4")
+    # a `printers` value of the wrong type is ignored, not an error
+    for weird in ("not-a-list", {"a": 1}, 7, True):
+        assert _hb(shop, weird).status_code == 200
+    assert len(_printer_rows(shop["id"])) == len(rows)
+
+
+def test_mp_concurrent_first_heartbeats_create_each_printer_once():
+    from concurrent.futures import ThreadPoolExecutor
+    shop = _new_shop("race")
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(lambda _: _hb(shop, MP_THREE), range(16)))
+    assert [r.status_code for r in results] == [200] * 16
+    rows = _printer_rows(shop["id"])
+    assert sorted(rows) == sorted(p["name"] for p in MP_THREE)            # no duplicates, no missing
+    assert sum(1 for p in rows.values() if p.is_default) == 1
+
+
+def test_mp_queue_shows_override_and_status_records_printed_on():
+    from app.models import ShopPrinter, JobFile
+    shop = _new_shop("queue")
+    other = _new_shop("queue-other")
+    assert _hb(shop, MP_THREE).status_code == 200
+
+    def make_job(s, pages=1):
+        f = _up_pdf(pages, slug=s["slug"])
+        r = requests.post(f"{BASE}/s/{s['slug']}/jobs", json={"customer_name": "Printed On", "customer_phone": "9876500001", "files": [f]})
+        assert r.status_code == 200, r.text
+        return r.json()["job_id"]
+
+    job_id, other_job = make_job(shop), make_job(other)
+    h, oh = {"X-API-Key": shop["key"]}, {"X-API-Key": other["key"]}
+    job = requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()
+    file_id = job["files"][0]["id"]
+    assert job["files"][0]["printer_override"] is None and job["files"][0]["printed_on"] is None
+    other_file = requests.get(f"{BASE}/api/jobs/{other_job}", headers=oh).json()["files"][0]["id"]
+
+    canon_id = _printer_rows(shop["id"])["Canon Colour"].id
+    db = _Session()
+    try:
+        db.query(JobFile).filter(JobFile.id == file_id).update({"printer_id": canon_id})
+        db.commit()
+    finally:
+        db.close()
+    shown = requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()["files"][0]["printer_override"]
+    assert shown == {"id": canon_id, "os_name": "Canon Colour"}
+
+    junk = [
+        {"file_id": file_id, "printer": "Canon\x00 Colour"},       # valid (control char cleaned)
+        {"file_id": other_file, "printer": "HACK"},                  # another shop's file: ignored
+        {"file_id": 999999, "printer": "Nobody"},                    # unknown file: ignored
+        {"file_id": "abc", "printer": "x"}, {"file_id": True, "printer": "x"}, {"printer": "x"},
+        "junk", None, 42,
+    ]
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": "ready", "files_printed": junk}, headers=h)
+    assert r.status_code == 200, r.text
+    assert requests.get(f"{BASE}/api/jobs/{job_id}", headers=h).json()["files"][0]["printed_on"] == "Canon Colour"
+    assert requests.get(f"{BASE}/api/jobs/{other_job}", headers=oh).json()["files"][0]["printed_on"] is None
+    # a status update with a non-list files_printed is harmless
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": "ready", "files_printed": "oops"}, headers=h)
+    assert r.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Multi-printer (dashboard side): list / edit printers, per-file "print on"
+# ---------------------------------------------------------------------------
+
+def _login(shop: dict) -> dict:
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def _dash_printers(shop: dict, auth: dict) -> dict:
+    """{os_name: printer dict} as the owner sees it."""
+    r = requests.get(f"{BASE}/api/dashboard/printers", headers=auth)
+    assert r.status_code == 200, r.text
+    return {p["os_name"]: p for p in r.json()["printers"]}
+
+
+def _mp_shop_with_printers(tag: str):
+    shop = _new_shop(tag)
+    assert _hb(shop, MP_THREE).status_code == 200
+    return shop, _login(shop)
+
+
+def _mp_job(shop: dict) -> tuple[int, int]:
+    f = _up_pdf(1, slug=shop["slug"])
+    r = requests.post(f"{BASE}/s/{shop['slug']}/jobs", json={"customer_name": "Dash Printer", "customer_phone": "9876500002", "files": [f]})
+    assert r.status_code == 200, r.text
+    job_id = r.json()["job_id"]
+    file_id = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["files"][0]["id"]
+    return job_id, file_id
+
+
+def test_mp_dash_list_shows_status_and_is_tenant_isolated():
+    from app.models import ShopPrinter
+    shop, auth = _mp_shop_with_printers("dlist")
+    other, other_auth = _mp_shop_with_printers("dlist-other")
+    assert requests.get(f"{BASE}/api/dashboard/printers").status_code in (401, 403)
+
+    mine = _dash_printers(shop, auth)
+    assert set(mine) == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    assert mine["HP LaserJet"]["status"] == "ready" and mine["HP LaserJet"]["name"] == "HP LaserJet"
+    assert mine["Canon Colour"]["status"] == "problem" and mine["Canon Colour"]["faults"] == ["Out of Paper"]
+    assert mine["Microsoft Print to PDF"]["is_enabled"] is False
+    body = requests.get(f"{BASE}/api/dashboard/printers", headers=auth).json()
+    assert body["printers_enabled"] == 2
+    assert body["printers_summary"] == "Canon Colour: Out of Paper"
+    # nothing of the other shop leaks (ids differ, and each shop sees only its own rows)
+    mine_ids = {p["id"] for p in mine.values()}
+    assert mine_ids.isdisjoint({p["id"] for p in _dash_printers(other, other_auth).values()})
+
+    # a printer not heard from for > 10 minutes shows as not connected
+    from datetime import datetime, timedelta
+    db = _Session()
+    try:
+        db.query(ShopPrinter).filter_by(shop_id=shop["id"], os_name="HP LaserJet").update({"last_seen_at": datetime.utcnow() - timedelta(minutes=11)})
+        db.commit()
+    finally:
+        db.close()
+    body = requests.get(f"{BASE}/api/dashboard/printers", headers=auth).json()
+    assert {p["os_name"]: p["status"] for p in body["printers"]}["HP LaserJet"] == "not_connected"
+    assert body["printers_summary"] == "HP LaserJet not connected; Canon Colour: Out of Paper"
+
+
+def test_mp_dash_edit_printer_and_audit_log():
+    from app.models import AuditLog
+    shop, auth = _mp_shop_with_printers("dedit")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    url = f"{BASE}/api/dashboard/printers/{ids['HP LaserJet']}"
+
+    r = requests.patch(url, json={"display_name": "  Front \x00 desk\n printer  ", "supports_color": True, "paper_sizes": "a4, A3 ,junk!!, a4"}, headers=auth)
+    assert r.status_code == 200, r.text
+    hp = {p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]
+    assert hp["display_name"] == "Front desk printer" and hp["name"] == "Front desk printer"
+    assert hp["supports_color"] is True and hp["paper_sizes"] == ["A4", "A3"]
+    # name longer than 60 chars is capped; an empty name or the OS name itself goes back to the OS name
+    r = requests.patch(url, json={"display_name": "N" * 100}, headers=auth)
+    assert len({p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]["display_name"]) == 60
+    for blank in ("", "   ", None, "HP LaserJet"):
+        r = requests.patch(url, json={"display_name": blank}, headers=auth)
+        hp = {p["os_name"]: p for p in r.json()["printers"]}["HP LaserJet"]
+        assert hp["display_name"] is None and hp["name"] == "HP LaserJet"
+
+    # the edit survives the next heartbeat (agent reports different capabilities)
+    requests.patch(url, json={"display_name": "Front desk", "supports_color": True}, headers=auth)
+    assert _hb(shop, [{"name": "HP LaserJet", "ok": True, "color": False, "a3": False}, MP_THREE[1], MP_THREE[2]]).status_code == 200
+    hp = _dash_printers(shop, auth)["HP LaserJet"]
+    assert hp["display_name"] == "Front desk" and hp["supports_color"] is True
+
+    db = _Session()
+    try:
+        logs = db.query(AuditLog).filter(AuditLog.shop_id == shop["id"], AuditLog.action == "printer_update").all()
+        assert logs and "Front desk" in "".join(l.detail for l in logs)
+    finally:
+        db.close()
+
+
+def test_mp_dash_edit_guards_keep_the_shop_printable():
+    shop, auth = _mp_shop_with_printers("dguard")
+    printers = _dash_printers(shop, auth)
+    hp, canon, pdf = (printers[n]["id"] for n in ("HP LaserJet", "Canon Colour", "Microsoft Print to PDF"))
+    patch = lambda pid, body: requests.patch(f"{BASE}/api/dashboard/printers/{pid}", json=body, headers=auth)
+
+    # never switch off the last enabled printer
+    assert patch(canon, {"is_enabled": False}).status_code == 200
+    r = patch(hp, {"is_enabled": False})
+    assert r.status_code == 422 and "at least one" in r.json()["detail"].lower()
+    assert _dash_printers(shop, auth)["HP LaserJet"]["is_enabled"] is True
+    # the main printer cannot be un-set directly, nor be switched off in the same breath
+    assert patch(hp, {"is_default": False}).status_code == 422
+    assert patch(canon, {"is_default": True, "is_enabled": False}).status_code == 422
+    # a printer that does neither b&w nor colour is useless
+    assert patch(hp, {"supports_color": False, "supports_bw": False}).status_code == 422
+    assert patch(hp, {"supports_bw": False}).status_code == 422          # HP has no colour, so this would leave nothing
+    now = _dash_printers(shop, auth)["HP LaserJet"]
+    assert now["supports_bw"] is True, "a rejected edit must change nothing"
+    # junk types are rejected, not coerced
+    for bad in ({"is_enabled": "yes"}, {"supports_color": 1}, {"display_name": 5}, {"is_default": "true"}):
+        assert patch(hp, bad).status_code == 422, bad
+    assert patch(99999999, {"is_enabled": True}).status_code == 404
+
+    # making a switched-off printer the main one switches it on and moves the star
+    r = patch(canon, {"is_default": True})
+    assert r.status_code == 200
+    after = {p["os_name"]: p for p in r.json()["printers"]}
+    assert after["Canon Colour"]["is_enabled"] and after["Canon Colour"]["is_default"]
+    assert [n for n, p in after.items() if p["is_default"]] == ["Canon Colour"]
+    # switching the main printer off hands the star to another enabled printer
+    assert patch(canon, {"is_enabled": False}).status_code == 200
+    after = _dash_printers(shop, auth)
+    assert [n for n, p in after.items() if p["is_default"]] == ["HP LaserJet"]
+
+
+def test_mp_dash_cannot_touch_another_shops_printers_or_files():
+    from app.models import ShopPrinter
+    a, a_auth = _mp_shop_with_printers("iso-a")
+    b, b_auth = _mp_shop_with_printers("iso-b")
+    a_ids = {n: p["id"] for n, p in _dash_printers(a, a_auth).items()}
+    b_ids = {n: p["id"] for n, p in _dash_printers(b, b_auth).items()}
+    # B edits A's printer -> 404, and nothing changed
+    r = requests.patch(f"{BASE}/api/dashboard/printers/{a_ids['HP LaserJet']}", json={"display_name": "HACKED", "is_enabled": False}, headers=b_auth)
+    assert r.status_code == 404
+    assert _dash_printers(a, a_auth)["HP LaserJet"]["display_name"] is None
+    # B points its own file at A's printer -> 404; A's job through B's login -> 404
+    b_job, b_file = _mp_job(b)
+    a_job, a_file = _mp_job(a)
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{b_job}/files/{b_file}/printer", json={"printer_id": a_ids["HP LaserJet"]}, headers=b_auth)
+    assert r.status_code == 404
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{a_job}/files/{a_file}/printer", json={"printer_id": b_ids["HP LaserJet"]}, headers=b_auth)
+    assert r.status_code == 404
+    detail = requests.get(f"{BASE}/api/dashboard/queue/{a_job}", headers=a_auth).json()
+    assert detail["files"][0]["printer_id"] is None
+
+
+def test_mp_dash_file_printer_override_flow():
+    from app.models import Job, JobFile
+    shop, auth = _mp_shop_with_printers("dover")
+    other, other_auth = _mp_shop_with_printers("dover-other")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    job_id, file_id = _mp_job(shop)
+    _, other_file = _mp_job(other)
+    url = f"{BASE}/api/dashboard/jobs/{job_id}/files/{file_id}/printer"
+
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth)
+    etag = q.headers["ETag"]
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 304
+
+    r = requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth)
+    assert r.status_code == 200, r.text
+    assert r.json()["printer_name"] == "Canon Colour" and r.json()["warning"] is None
+    # the dashboard queue notices (ETag changed -> open dashboards refresh)
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag})
+    assert q2.status_code == 200 and q2.headers["ETag"] != etag
+    detail = requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]
+    assert detail["printer_id"] == ids["Canon Colour"] and detail["printer_name"] == "Canon Colour" and detail["printed_on"] is None
+    # the agent sees the override by exact printer name
+    agent_file = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["files"][0]
+    assert agent_file["printer_override"] == {"id": ids["Canon Colour"], "os_name": "Canon Colour"}
+
+    # same value again is a harmless no-op; null puts it back on automatic
+    assert requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth).status_code == 200
+    r = requests.patch(url, json={"printer_id": None}, headers=auth)
+    assert r.status_code == 200 and r.json()["printer_id"] is None
+    assert requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]["printer_id"] is None
+
+    # rejected requests
+    assert requests.patch(url, json={}, headers=auth).status_code == 422
+    for junk in ("1", True, 1.5, [1], {"id": 1}):
+        assert requests.patch(url, json={"printer_id": junk}, headers=auth).status_code == 422, junk
+    assert requests.patch(url, json={"printer_id": ids["Microsoft Print to PDF"]}, headers=auth).status_code == 422   # switched off
+    assert requests.patch(url, json={"printer_id": 99999999}, headers=auth).status_code == 404
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/files/{other_file}/printer", json={"printer_id": ids["HP LaserJet"]}, headers=auth).status_code == 404
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/99999999/files/{file_id}/printer", json={"printer_id": None}, headers=auth).status_code == 404
+    assert requests.patch(url, json={"printer_id": ids["HP LaserJet"]}).status_code in (401, 403)
+
+    # a colour file sent to a black & white printer still goes through, with a plain warning
+    db = _Session()
+    try:
+        db.query(JobFile).filter(JobFile.id == file_id).update({"color_mode": "color", "paper_size": "A3"})
+        db.commit()
+    finally:
+        db.close()
+    r = requests.patch(url, json={"printer_id": ids["HP LaserJet"]}, headers=auth)
+    assert r.status_code == 200 and "black & white" in r.json()["warning"]
+
+    # not while the order is printing
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update({"status": "printing"})
+        db.commit()
+    finally:
+        db.close()
+    r = requests.patch(url, json={"printer_id": ids["Canon Colour"]}, headers=auth)
+    assert r.status_code == 409
+    assert requests.get(f"{BASE}/api/dashboard/queue/{job_id}", headers=auth).json()["files"][0]["printer_id"] == ids["HP LaserJet"]
+
+
+def test_mp_dash_queue_carries_printer_summary_and_etag_follows_printers():
+    shop, auth = _mp_shop_with_printers("dqueue")
+    ids = {n: p["id"] for n, p in _dash_printers(shop, auth).items()}
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth)
+    body = q.json()
+    assert body["printers_enabled"] == 2 and body["printers_summary"] == "Canon Colour: Out of Paper"
+    assert {p["os_name"] for p in body["printers"]} == {"HP LaserJet", "Canon Colour", "Microsoft Print to PDF"}
+    etag = q.headers["ETag"]
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 304
+    # a fault clears on the next heartbeat -> the dashboard's next poll is not a 304
+    assert _hb(shop, [MP_THREE[0], {**MP_THREE[1], "ok": True, "faults": []}, MP_THREE[2]]).status_code == 200
+    q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag})
+    assert q2.status_code == 200 and q2.json()["printers_summary"] == "All 2 printers ready"
+    # owner switches one off -> summary talks about one printer
+    assert requests.patch(f"{BASE}/api/dashboard/printers/{ids['Canon Colour']}", json={"is_enabled": False}, headers=auth).status_code == 200
+    q3 = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
+    assert q3["printers_enabled"] == 1 and q3["printers_summary"] == "Printer ready"
+
+
+def test_mp_summary_text_variants():
+    from datetime import datetime, timedelta
+    from app import printers as pl
+    from app.models import ShopPrinter
+    now = datetime.utcnow()
+
+    def mk(name, enabled=True, faults=None, online=True, age=0):
+        return ShopPrinter(os_name=name, is_enabled=enabled, faults=json.dumps(faults) if faults else None,
+                           online=online, last_seen_at=now - timedelta(minutes=age))
+    assert pl.summary_text([], now) == ""
+    assert pl.summary_text([mk("A", enabled=False)], now) == ""
+    assert pl.summary_text([mk("A")], now) == "Printer ready"
+    assert pl.summary_text([mk("A"), mk("B"), mk("C", enabled=False, faults=["x"])], now) == "All 2 printers ready"
+    assert pl.summary_text([mk("A", faults=["Out of Paper", "Jam"])], now) == "A: Out of Paper"
+    assert pl.summary_text([mk("A", online=False)], now) == "A not connected"
+    assert pl.summary_text([mk("A", age=30), mk("B", faults=["Toner low"])], now) == "A not connected; B: Toner low"
+    p = mk("Q")
+    p.display_name = "Counter"
+    assert pl.summary_text([p], now) == "Printer ready" and pl.summary_text([mk("Z", age=11)], now).startswith("Z not")
+
+
+# ---------------------------------------------------------------------------
+# Multi-printer: "why is this order waiting" (agent -> heartbeat -> dashboard queue)
+# ---------------------------------------------------------------------------
+
+def _queue_job(auth: dict, job_id: int) -> dict:
+    jobs = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()["jobs"]
+    return next(j for j in jobs if j["id"] == job_id)
+
+
+def test_mp_waiting_reason_flows_from_agent_to_queue():
+    from datetime import datetime, timedelta
+    from app.models import AgentHeartbeat, Job
+    shop, auth = _mp_shop_with_printers("wait")
+    other, other_auth = _mp_shop_with_printers("wait-other")
+    job_id, _ = _mp_job(shop)
+    other_job, _ = _mp_job(other)
+    assert _queue_job(auth, job_id)["waiting_reason"] is None
+    etag = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).headers["ETag"]
+
+    reasons = [{"job_id": job_id, "reason": "No printer set up for A3 colour\x00"},
+               {"job_id": other_job, "reason": "belongs to another shop"},     # harmless: only this shop's jobs are looked up
+               {"job_id": True, "reason": "bool id"}, {"job_id": "x", "reason": "str id"}, {"job_id": 5}, "junk", None]
+    assert _hb(shop, MP_THREE, waiting=reasons).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] == "No printer set up for A3 colour"
+    assert _queue_job(other_auth, other_job)["waiting_reason"] is None           # the other shop never sees it
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers={**auth, "If-None-Match": etag}).status_code == 200  # ETag changed
+
+    # long reasons are capped, 25 entries are capped to 20
+    many = [{"job_id": 1000 + i, "reason": "R" * 400} for i in range(25)] + [{"job_id": job_id, "reason": "R" * 400}]
+    assert _hb(shop, MP_THREE, waiting=many).status_code == 200
+    db = _Session()
+    try:
+        hb = db.query(AgentHeartbeat).filter_by(shop_id=shop["id"]).one()
+        stored = json.loads(hb.waiting_jobs)
+        assert len(stored) == 20 and all(len(w["reason"]) <= 120 for w in stored)
+    finally:
+        db.close()
+
+    # a heartbeat without the key keeps the last reasons (old agents); an empty list clears them
+    assert _hb(shop, MP_THREE, waiting=[{"job_id": job_id, "reason": "Canon Colour: Out of Paper"}]).status_code == 200
+    assert _hb(shop, MP_THREE).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] == "Canon Colour: Out of Paper"
+    for weird in ("text", {"a": 1}, 5):
+        assert _hb(shop, MP_THREE, waiting=weird).status_code == 200              # wrong type: ignored, not an error
+    assert _queue_job(auth, job_id)["waiting_reason"] == "Canon Colour: Out of Paper"
+    assert _hb(shop, MP_THREE, waiting=[]).status_code == 200
+    assert _queue_job(auth, job_id)["waiting_reason"] is None
+
+    # only shown while the order is still queued, and not when the agent has gone quiet
+    assert _hb(shop, MP_THREE, waiting=[{"job_id": job_id, "reason": "still waiting"}]).status_code == 200
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update({"status": "printing"})
+        db.commit()
+        assert _queue_job(auth, job_id)["waiting_reason"] is None
+        db.query(Job).filter(Job.id == job_id).update({"status": "queued"})
+        db.query(AgentHeartbeat).filter_by(shop_id=shop["id"]).update({"last_seen": datetime.utcnow() - timedelta(minutes=3)})
+        db.commit()
+    finally:
+        db.close()
+    assert _queue_job(auth, job_id)["waiting_reason"] is None
+
+
+def test_network_info_hides_lan_ip_in_production(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.main import app as fastapi_app
+    import app.network as network
+
+    monkeypatch.setattr(network, "get_lan_ip", lambda: "192.168.1.77")
+    client = TestClient(fastapi_app)
+
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "BASE_URL", "")
+    dev = client.get("/api/network-info").json()
+    assert dev["lan_ip"] == "192.168.1.77" and dev["lan_url"].startswith("http://192.168.1.77")
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    prod = client.get("/api/network-info")
+    assert prod.status_code == 200
+    body = prod.json()
+    assert body["lan_ip"] is None and body["lan_url"] is None
+    assert "192.168.1.77" not in prod.text, "private LAN IP leaked in production"
+    # behind the proxy the public host is still used
+    fwd = client.get("/api/network-info", headers={"X-Forwarded-Host": "printq.in", "X-Forwarded-Proto": "https"}).json()
+    assert fwd["effective_url"] == "https://printq.in" and fwd["lan_url"] is None
+
+
+def test_admin_session_check_is_quiet_and_correct():
+    """The admin page asks this on load; it must answer 200 (not 401) when signed out."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    c = TestClient(fastapi_app)
+    r = c.get("/api/admin/session")
+    assert r.status_code == 200 and r.json() == {"logged_in": False}
+    c.cookies.set("printq_admin_session", "garbage.token.value")
+    r = c.get("/api/admin/session")
+    assert r.status_code == 200 and r.json() == {"logged_in": False}
+    # real admin login sets the cookie -> logged in
+    c2 = TestClient(fastapi_app)
+    lr = c2.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    assert lr.status_code == 200, lr.text
+    assert c2.get("/api/admin/session").json() == {"logged_in": True}
+    c2.post("/api/admin/logout", headers={"X-Requested-With": "PrintQ"})
+    assert c2.get("/api/admin/session").json() == {"logged_in": False}
+    # shop staff are not admins
+    assert c.get("/api/admin/shops").status_code in (401, 403)
+
+
+def test_shop_page_gets_its_own_config_before_the_page_scripts():
+    """Regression: the page used to read the built-in 'test-shop' fallback, so every other
+    shop's customers would have sent their orders to test-shop."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    import re
+
+    shop = _new_shop("cfgshop")
+    c = TestClient(fastapi_app)
+    r = c.get(f"/s/{shop['slug']}", headers={"Accept": "text/html"})
+    assert r.status_code == 200
+    html = r.text
+    pos_cfg = html.find("window.SHOP_CONFIG=")
+    pos_main = html.find("const C = window.SHOP_CONFIG")
+    pos_fallback = html.find("if (!window.SHOP_CONFIG)")
+    assert pos_cfg != -1 and pos_main != -1 and pos_fallback != -1
+    assert pos_cfg < pos_fallback < pos_main, "shop config must come before the fallback and the main script"
+    m = re.search(r"window\.SHOP_CONFIG=(\{.*?\});</script>", html, re.S)
+    import json as _json
+    assert _json.loads(m.group(1))["shop_slug"] == shop["slug"]
+    assert html.count("window.SHOP_CONFIG=") == 1
+
+
+# ---------------------------------------------------------------------------
+# Change password, forgot password (admin reset), failed-login limit
+# ---------------------------------------------------------------------------
+def _new_admin(tag: str) -> dict:
+    """A separate platform admin, so password tests never touch the shared admin@printq.local login."""
+    from app.models import User
+    from app.auth import hash_password
+
+    email = f"admin-{tag}-{secrets.token_hex(3)}@printq.local"
+    db = _Session()
+    try:
+        db.add(User(email=email, hashed_password=hash_password("adminpw-1234"), role="admin", shop_id=None, is_active=True))
+        db.commit()
+    finally:
+        db.close()
+    return {"email": email, "password": "adminpw-1234"}
+
+
+def _admin_session(admin: dict) -> "requests.Session":
+    s = requests.Session()
+    s.headers["X-Requested-With"] = "PrintQ"
+    r = s.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]})
+    assert r.status_code == 200, r.text
+    return s
+
+
+def test_owner_can_change_password_and_old_sessions_end():
+    shop = _new_shop("pwchange")
+    old_auth = _login(shop)
+    url = f"{BASE}/api/account/change-password"
+    # wrong current password -> 400 (never 401: the dashboard would treat that as "session expired")
+    r = requests.post(url, json={"current_password": "nope", "new_password": "brand-new-pw"}, headers=old_auth)
+    assert r.status_code == 400 and "current password" in r.json()["detail"].lower()
+    # bad new passwords are explained in plain words
+    for bad, word in (("short", "8 characters"), (shop["password"], "different"), ("x" * 73, "too long"), (shop["email"], "email")):
+        r = requests.post(url, json={"current_password": shop["password"], "new_password": bad}, headers=old_auth)
+        assert r.status_code == 400 and word in r.json()["detail"], (bad, r.text)
+    # nothing changed so far
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=old_auth).status_code == 200
+
+    r = requests.post(url, json={"current_password": shop["password"], "new_password": "brand-new-pw"}, headers=old_auth)
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    new_auth = {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=new_auth).status_code == 200, "this screen stays signed in"
+    r_old = requests.get(f"{BASE}/api/dashboard/printers", headers=old_auth)
+    assert r_old.status_code == 401 and "password was changed" in r_old.json()["detail"], "other devices must be signed out"
+    bad_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]})
+    assert bad_login.status_code == 401
+    good_login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": "brand-new-pw"})
+    assert good_login.status_code == 200
+    # signed-out callers cannot use it
+    assert requests.post(url, json={"current_password": "a", "new_password": "b" * 9}).status_code == 401
+
+
+def test_admin_changes_own_password_with_cookie_and_csrf_header():
+    admin = _new_admin("chg")
+    s = _admin_session(admin)
+    url = f"{BASE}/api/account/change-password"
+    # a cookie session must send the CSRF header like every other admin action
+    no_hdr = requests.Session()
+    no_hdr.cookies.update(s.cookies)
+    assert no_hdr.post(url, json={"current_password": admin["password"], "new_password": "another-pw-9"}).status_code == 403
+
+    r = s.post(url, json={"current_password": admin["password"], "new_password": "another-pw-9"})
+    assert r.status_code == 200, r.text
+    assert s.get(f"{BASE}/api/admin/session").json() == {"logged_in": True}, "this browser keeps its session"
+    bad = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]})
+    assert bad.status_code == 401
+    ok = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": "another-pw-9"})
+    assert ok.status_code == 200
+
+
+def test_admin_can_reset_an_owner_password_and_owner_is_signed_out():
+    shop = _new_shop("pwreset")
+    owner_auth = _login(shop)
+    admin = _admin_session(_new_admin("rst"))
+    r = admin.post(f"{BASE}/api/admin/shops/{shop['id']}/reset-owner-password")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["owner_email"] == shop["email"] and len(body["temp_password"]) >= 12
+    assert requests.get(f"{BASE}/api/dashboard/printers", headers=owner_auth).status_code == 401
+    assert requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": shop["password"]}).status_code == 401
+    ok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"], "password": body["temp_password"]})
+    assert ok.status_code == 200
+    # a shop owner cannot reset passwords; unknown shops are a clean 404
+    new_owner_auth = {"Authorization": f"Bearer {ok.json()['access_token']}"}
+    assert requests.post(f"{BASE}/api/admin/shops/{shop['id']}/reset-owner-password", headers=new_owner_auth).status_code in (401, 403)
+    assert admin.post(f"{BASE}/api/admin/shops/999999/reset-owner-password").status_code == 404
+
+
+def test_wrong_passwords_are_limited_but_good_ones_never_are():
+    email = f"nobody-{secrets.token_hex(3)}@printq.local"
+    statuses = [requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "wrong"}).status_code
+                for _ in range(9)]
+    assert statuses[:8] == [401] * 8 and statuses[8] == 429, statuses
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "wrong"})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
+    # someone else on the same network is not locked out by that
+    shop = _new_shop("limit-ok")
+    for _ in range(3):
+        assert requests.post(f"{BASE}/api/dashboard/auth/login",
+                             json={"email": shop["email"], "password": shop["password"]}).status_code == 200
+
+
+def test_login_limiter_counts_only_failures_and_clears_on_success():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app import ratelimit as rl
+
+    rl._BUCKETS.clear()
+    req = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"), headers={})
+    for _ in range(rl.LOGIN_FAIL_LIMIT - 1):
+        rl.check_login_allowed(req, "A@x.in")
+        rl.record_login_failure(req, "A@x.in")
+    rl.check_login_allowed(req, "a@X.in")            # still allowed (and the e-mail is case-insensitive)
+    rl.record_login_failure(req, "a@x.in")
+    with pytest.raises(HTTPException) as ei:
+        rl.check_login_allowed(req, "a@x.in")
+    assert ei.value.status_code == 429
+    rl.check_login_allowed(req, "someone-else@x.in")  # other accounts are fine
+    rl.clear_login_failures(req, "a@x.in")
+    rl.check_login_allowed(req, "a@x.in")
+    # one IP spraying many accounts is stopped too
+    rl._BUCKETS.clear()
+    for i in range(rl.LOGIN_FAIL_IP_LIMIT):
+        rl.record_login_failure(req, f"user{i}@x.in")
+    with pytest.raises(HTTPException):
+        rl.check_login_allowed(req, "brand-new@x.in")
+    rl._BUCKETS.clear()
+
+
+def test_admin_command_line_reset_works():
+    import reset_admin_password
+
+    admin = _new_admin("cli")
+    who, new_pw = reset_admin_password.reset(admin["email"])
+    assert who == admin["email"] and len(new_pw) >= 16
+    assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]}).status_code == 401
+    assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": new_pw}).status_code == 200
+    with pytest.raises(SystemExit):
+        reset_admin_password.reset("no-such-admin@printq.local")
+
+
+def test_burst_of_simultaneous_requests_all_succeed():
+    """Smoke test (SQLite). The real regression guard is tools/netsim/load_test.py on PostgreSQL: database work used to run on the event loop, so ~20 simultaneous requests used up the
+    connection pool and the whole server froze until the 30 s pool timeout (500 shops would hit this daily)."""
+    import concurrent.futures as cf
+
+    shop = _new_shop("burst")
+    auth = _login(shop)
+    chunk = os.urandom(300 * 1024)
+
+    def hit(i: int) -> int:
+        if i % 3 == 0:
+            return requests.get(f"{BASE}/api/dashboard/queue", headers=auth, timeout=25).status_code
+        if i % 3 == 1:
+            return requests.get(f"{BASE}/s/{shop['slug']}/config", timeout=25).status_code
+        up = requests.post(f"{BASE}/s/{shop['slug']}/upload-chunk/init",
+                           json={"filename": "b.pdf", "total_size": len(chunk), "chunk_size": 262144}, timeout=25)
+        if up.status_code != 200:
+            return up.status_code
+        return requests.put(f"{BASE}/s/{shop['slug']}/upload-chunk/{up.json()['upload_id']}/0", data=chunk, timeout=25).status_code
+
+    t0 = time.time()
+    with cf.ThreadPoolExecutor(90) as ex:
+        codes = list(ex.map(hit, range(270)))
+    took = time.time() - t0
+    assert set(codes) == {200}, {c: codes.count(c) for c in set(codes)}
+    assert took < 40, f"server stalled: {took:.0f}s for 270 requests"

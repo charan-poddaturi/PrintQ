@@ -1,27 +1,53 @@
 from pydantic_settings import BaseSettings
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 
 
 class Settings(BaseSettings):
     model_config = ConfigDict(env_file=".env", extra="ignore")
 
     DATABASE_URL: str = "sqlite:///./printq.db"
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_pg_driver(cls, v: str) -> str:
+        val = str(v or "").strip()
+        if val.startswith("postgres://"):
+            return "postgresql+psycopg2://" + val[len("postgres://"):]
+        if val.startswith("postgresql://"):
+            return "postgresql+psycopg2://" + val[len("postgresql://"):]
+        return val
     SECRET_KEY: str = "change-me-in-production"
     UPLOAD_DIR: str = "./uploads"
     MAX_FILE_SIZE_MB: int = 500
     MAX_JOB_SIZE_MB: int = 1024
     MAX_FILES_PER_JOB: int = 20
+    MAX_PAGES_PER_FILE: int = 500
+    RATE_LIMIT_UPLOAD_PER_MIN: int = 120
+    RATE_LIMIT_CHUNKS_PER_MIN: int = 600
+    RATE_LIMIT_JOBS_PER_MIN: int = 120
+    RATE_LIMIT_PAY_INTENT_PER_MIN: int = 60
+    RATE_LIMIT_MY_ORDERS_PER_MIN: int = 120
+    RATE_LIMIT_PAIR_PER_MIN: int = 20
+    RATE_LIMIT_PAIR_SHOP_PER_MIN: int = 10
     AUTO_DELETE_HOURS: int = 24
     BASE_URL: str = "http://localhost:8000"
     PLATFORM_COMMISSION_PCT: float = 5.0
     APP_ENV: str = "development"
+    TRUST_PROXY_HEADERS: bool = True
     ENABLE_SEED: bool = False
     CONVERSION_MODE: str = "embedded"  # "embedded" (dev BackgroundTasks) | "worker" (external worker.py)
 
-    # Razorpay (set in .env for production)
-    RAZORPAY_KEY_ID: str = "rzp_test_XXXX"
-    RAZORPAY_KEY_SECRET: str = "rzp_secret_XXXX"
-    RAZORPAY_WEBHOOK_SECRET: str = ""
+    # Kill switches (toggle via env + restart; no code edits)
+    ENABLE_CHUNKED_UPLOAD: bool = True
+    ENABLE_OFFLINE_QUEUE: bool = True
+    ENABLE_AGENT_PREDOWNLOAD: bool = True
+
+    # Production alerts (free Telegram Bot API or webhook; leave empty to log-only)
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    ALERT_WEBHOOK_URL: str = ""
+    DISK_ALERT_PCT: int = 80
+    AGENT_OFFLINE_ALERT_MINUTES: int = 10
 
 
 settings = Settings()

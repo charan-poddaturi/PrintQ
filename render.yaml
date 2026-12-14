@@ -7,11 +7,15 @@ services:
     name: printq
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    dockerContext: .
     plan: free
     healthCheckPath: /health
-    dockerCommand: sh -c "python seed.py && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1"
+    dockerCommand: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1"
     envVars:
+      - key: APP_ENV
+        value: "production"
+      - key: ENABLE_SEED
+        value: "false"
       - key: DATABASE_URL
         fromDatabase:
           name: printq-db

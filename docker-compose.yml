@@ -2,10 +2,15 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - POSTGRES_DB=printq
       - POSTGRES_USER=printq
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-printq_strong_password}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -14,19 +19,49 @@ services:
       timeout: 5s
       retries: 10
 
-  api:
-    build: ./backend
-    restart: unless-stopped
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: "no"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       db:
         condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
+      - APP_ENV=production
+      - ENABLE_SEED=${ENABLE_SEED:-false}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+    # Create/upgrade tables, then create the first admin from ADMIN_EMAIL/ADMIN_PASSWORD (only if no admin exists yet).
+    command: sh -c "alembic upgrade head && python seed.py"
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     expose:
       - "8000"
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - BASE_URL=${BASE_URL:-}
       - APP_ENV=production
@@ -35,11 +70,14 @@ services:
       - ADMIN_EMAIL=${ADMIN_EMAIL:-}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - PLATFORM_COMMISSION_PCT=${PLATFORM_COMMISSION_PCT:-5.0}
-      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-rzp_test_XXXX}
-      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-rzp_secret_XXXX}
-      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
-    command: sh -c "alembic upgrade head && python seed.py && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+      - ENABLE_CHUNKED_UPLOAD=${ENABLE_CHUNKED_UPLOAD:-true}
+      - ENABLE_OFFLINE_QUEUE=${ENABLE_OFFLINE_QUEUE:-true}
+      - ENABLE_AGENT_PREDOWNLOAD=${ENABLE_AGENT_PREDOWNLOAD:-true}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --limit-concurrency 300
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 20s
@@ -47,30 +85,49 @@ services:
       retries: 3
 
   worker:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - uploads_data:/app/uploads
     environment:
-      - DATABASE_URL=postgresql://printq:${POSTGRES_PASSWORD:-printq_strong_password}@db:5432/printq
-      - SECRET_KEY=${SECRET_KEY:-change-me-in-production}
+      - DATABASE_URL=postgresql+psycopg2://printq:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/printq
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}
       - UPLOAD_DIR=/app/uploads
       - APP_ENV=production
       - CONVERSION_MODE=worker
       - AUTO_DELETE_HOURS=${AUTO_DELETE_HOURS:-24}
+      - ENABLE_CHUNKED_UPLOAD=${ENABLE_CHUNKED_UPLOAD:-true}
+      - ENABLE_OFFLINE_QUEUE=${ENABLE_OFFLINE_QUEUE:-true}
+      - ENABLE_AGENT_PREDOWNLOAD=${ENABLE_AGENT_PREDOWNLOAD:-true}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
     command: python worker.py
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       - api
     ports:
       - "80:80"
       - "443:443"
+      - "443:443/udp"
     environment:
       - SITE_ADDRESS=${SITE_ADDRESS:-:80}
     volumes:

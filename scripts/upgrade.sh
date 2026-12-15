@@ -41,7 +41,8 @@ git checkout "${BRANCH}"
 git pull --ff-only origin "${BRANCH}"
 
 echo "[3/5] Rebuilding containers..."
-docker compose build api worker
+# Build every service: "migrate" has its own image and must get the new migrations too.
+docker compose build
 
 echo "[4/5] Running Alembic database migrations..."
 docker compose run --rm migrate

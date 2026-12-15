@@ -3906,3 +3906,11 @@ def test_language_script_is_served():
     assert res.status_code == 200
     assert "javascript" in res.headers["content-type"]
     assert "తెలుగు" in res.text and "हिंदी" in res.text
+
+
+def test_upgrade_script_rebuilds_every_image():
+    # "migrate" has its own image: if it is not rebuilt, new database columns are never created.
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
+    builds = [line.split()[3:] for line in script.splitlines() if line.strip().startswith("docker compose build")]
+    assert builds and all(not services or "migrate" in services for services in builds)

@@ -10,6 +10,10 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 
 - **Zero External JS CDNs & Slow-Network Ready:** Pure vanilla HTML/JS frontends, inline SVG favicon & dynamic UPI QR (`~1.5 KB`), `GZip` compression, `ETag / 304 Not Modified` agent polling, SQLite WAL + composite indexes, and PostgreSQL 16 for VPS scale.
 - **Broad Document Support:** Accepts PDF, Word (`.doc`/`.docx`), PowerPoint (`.ppt`/`.pptx`), Excel (`.xls`/`.xlsx`), OpenDocument (`.odt`/`.odp`/`.ods`), text/CSV/RTF, images (`.jpg`/`.png`/`.webp`/`.bmp`/`.gif`/`.tiff`), and `.zip` archives with LibreOffice headless + Liberation/DejaVu fonts.
+- **Ready alert:** The customer's phone buzzes when the order is really marked ready (Web Push; needs HTTPS. On iPhone only while the page is open). No time guesses.
+- **ID card on one page:** The customer photographs front and back; both print at card size on one A4 page.
+- **Telugu & Hindi:** Language buttons on the customer page.
+- **Day-end summary:** Dashboard → Reports shows today's cash, UPI and unpaid orders (days are counted in Indian time).
 - **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
 - **Dedicated Worker + Multi-Worker API (`backend/worker.py`):** In production Docker, `api` runs with `--workers 2` (`CONVERSION_MODE=worker`) while a dedicated `worker` container executes CPU/RAM-heavy LibreOffice conversions atomically via PostgreSQL `FOR UPDATE SKIP LOCKED` — keeping uploads & queue polling fast during college exam rushes.
 - **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**

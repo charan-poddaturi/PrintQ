@@ -98,7 +98,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
      ```
      - Enter Cloud Server URL (e.g., `https://your-domain.com`) and the shop's `X-API-Key`.
      - Select B&W, Colour, and A3 printers from the auto-detected list.
-     - Keep blank separator sheet (`Y`), auto-WhatsApp (`N` default so it never steals focus during billing, or `Y` if dedicated), auto-collect (`120` seconds, or `-1` for manual), and Windows startup auto-start (`Y`).
+     - Keep blank separator sheet (`Y`), auto-WhatsApp (`N` default so it never steals focus during billing, or `Y` if dedicated), auto-collect (`1800` seconds = 30 min, or `-1` for manual), and Windows startup auto-start (`Y`).
    - Start the agent:
      ```powershell
      python agent.py

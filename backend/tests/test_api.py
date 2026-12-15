@@ -3914,3 +3914,134 @@ def test_upgrade_script_rebuilds_every_image():
     script = (Path(__file__).resolve().parents[2] / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
     builds = [line.split()[3:] for line in script.splitlines() if line.strip().startswith("docker compose build")]
     assert builds and all(not services or "migrate" in services for services in builds)
+
+
+# ---------------------------------------------------------------------------
+# Owner self-signup: ₹2000 by UPI, then the platform admin approves with one tap
+# ---------------------------------------------------------------------------
+
+def _platform_admin() -> "requests.Session":
+    return _admin_session(_new_admin("signup"))
+
+
+def _open_signups(admin, upi="printq@okbank", fee=2000):
+    r = admin.put(f"{BASE}/api/admin/platform", json={"upi_id": upi, "onboarding_fee": fee})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _signup_body(tag: str, **over) -> dict:
+    n = secrets.token_hex(3)
+    body = {"shop_name": f"Join Xerox {tag} {n}", "owner_name": "Ravi Kumar", "phone": "98765" + str(int(n, 16) % 100000).zfill(5),
+            "email": f"join-{tag}-{n}@example.com", "password": "my-own-pass-1", "utr": "4" + str(int(n, 16)).zfill(11)[:11]}
+    body.update(over)
+    return body
+
+
+def test_signup_stays_closed_until_the_admin_sets_a_upi_id():
+    admin = _platform_admin()
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": ""}).status_code == 200
+    info = requests.get(f"{BASE}/api/join/info").json()
+    assert info["open"] is False
+    r = requests.post(f"{BASE}/api/join/signup", json=_signup_body("closed"))
+    assert r.status_code == 409 and "not open" in r.json()["detail"].lower()
+    assert requests.get(f"{BASE}/api/join/qr.svg").status_code == 404
+
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "no-at-sign"}).status_code == 422
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "a@b", "onboarding_fee": 0}).status_code == 422
+    _open_signups(admin)
+    info = requests.get(f"{BASE}/api/join/info").json()
+    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "printq@okbank", "payee_name": "PrintQ"}
+    qr = requests.get(f"{BASE}/api/join/qr.svg")
+    assert qr.status_code == 200 and qr.headers["content-type"].startswith("image/svg+xml")
+    # only a platform admin may change these
+    assert requests.put(f"{BASE}/api/admin/platform", json={"upi_id": "x@y"}).status_code in (401, 403)
+    assert requests.get(f"{BASE}/api/admin/signups").status_code in (401, 403)
+
+
+def test_signup_waits_for_approval_then_shop_goes_live_at_five_percent():
+    admin = _platform_admin()
+    _open_signups(admin)
+    body = _signup_body("flow")
+    r = requests.post(f"{BASE}/api/join/signup", json=body)
+    assert r.status_code == 200 and r.json()["status"] == "pending", r.text
+    slug = r.json()["slug"]
+
+    # not live yet: customers cannot order and the owner is told to wait
+    assert requests.get(f"{BASE}/s/{slug}/config").status_code == 404
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 403 and "waiting" in login.json()["detail"].lower()
+
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug]
+    assert len(pending) == 1
+    p = pending[0]
+    assert p["utr"] == body["utr"] and p["owner_email"] == body["email"] and p["phone"] == body["phone"] and p["fee"] == 2000
+    assert p["owner_name"] == "Ravi Kumar" and p["commission_pct"] == 5.0
+
+    ok = admin.post(f"{BASE}/api/admin/signups/{p['id']}/approve")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["pairing_code"] and ok.json()["slug"] == slug
+    assert [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug] == []
+
+    cfg = requests.get(f"{BASE}/s/{slug}/config")
+    assert cfg.status_code == 200 and len(cfg.json()["paper_options"]) == 3 and len(cfg.json()["binding_options"]) > 1, "paper and binding are ready on day one"
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 200 and login.json()["shop_slug"] == slug
+    shops = {s["slug"]: s for s in admin.get(f"{BASE}/api/admin/shops").json()}
+    assert shops[slug]["commission_pct"] == 5.0 and shops[slug]["is_active"] is True
+
+
+def test_rejected_signup_stays_closed_and_owner_is_told():
+    admin = _platform_admin()
+    _open_signups(admin)
+    body = _signup_body("rej")
+    slug = requests.post(f"{BASE}/api/join/signup", json=body).json()["slug"]
+    sid = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug][0]["id"]
+    assert admin.post(f"{BASE}/api/admin/signups/{sid}/reject", json={"reason": "Payment not received"}).status_code == 200
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 403 and "payment not received" in login.json()["detail"].lower()
+    assert requests.get(f"{BASE}/s/{slug}/config").status_code == 404
+    assert [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug] == []
+    # a second tap on Approve/Reject for the same signup is refused
+    assert admin.post(f"{BASE}/api/admin/signups/{sid}/approve").status_code == 409
+
+
+def test_signup_checks_the_form_and_refuses_reused_payments_and_emails():
+    admin = _platform_admin()
+    _open_signups(admin)
+    good = _signup_body("dup")
+    assert requests.post(f"{BASE}/api/join/signup", json=good).status_code == 200
+    again_email = requests.post(f"{BASE}/api/join/signup", json=_signup_body("dup2", email=good["email"]))
+    assert again_email.status_code == 409 and "already" in again_email.json()["detail"].lower()
+    again_utr = requests.post(f"{BASE}/api/join/signup", json=_signup_body("dup3", utr=good["utr"]))
+    assert again_utr.status_code == 409 and "payment" in again_utr.json()["detail"].lower()
+    for field, bad, word in (("phone", "12345", "phone"), ("password", "short", "8 characters"), ("email", "not-an-email", "email"),
+                             ("shop_name", " ", "shop name"), ("utr", "12", "payment")):
+        r = requests.post(f"{BASE}/api/join/signup", json=_signup_body("bad", **{field: bad}))
+        assert r.status_code == 422 and word in r.json()["detail"].lower(), (field, r.text)
+
+
+def test_two_shops_with_the_same_name_get_different_web_addresses():
+    admin = _platform_admin()
+    _open_signups(admin)
+    a = requests.post(f"{BASE}/api/join/signup", json=_signup_body("same", shop_name="Sri Sai Xerox Same"))
+    b = requests.post(f"{BASE}/api/join/signup", json=_signup_body("same", shop_name="Sri Sai Xerox Same"))
+    assert a.status_code == b.status_code == 200 and a.json()["slug"] != b.json()["slug"]
+
+
+def test_new_signup_buzzes_the_admin_phone():
+    from unittest import mock
+    admin = _platform_admin()
+    _open_signups(admin)
+    with mock.patch("app.routers.join.send_admin_alert") as alert:
+        assert requests.post(f"{BASE}/api/join/signup", json=_signup_body("alert", shop_name="Alert Xerox Shop")).status_code == 200
+        for _ in range(40):                     # the alert is sent in a thread so the owner's screen never waits for it
+            if alert.called:
+                break
+            time.sleep(0.05)
+    assert alert.called and "Alert Xerox Shop" in alert.call_args[0][2]
+
+
+def test_join_page_is_served():
+    r = requests.get(f"{BASE}/join")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]

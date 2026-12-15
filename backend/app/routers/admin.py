@@ -74,6 +74,38 @@ def admin_logout(response: Response):
 # POST "/shops" — create shop
 # ---------------------------------------------------------------------------
 
+def seed_shop_defaults(db: Session, shop_id: int) -> None:
+    """Sensible default paper, binding and price rules, so a new shop can take orders on day one."""
+    for po in [
+        PaperOption(shop_id=shop_id, name="Normal 70gsm", gsm=70, is_glossy=False, sort_order=0),
+        PaperOption(shop_id=shop_id, name="Normal 80gsm", gsm=80, is_glossy=False, sort_order=1),
+        PaperOption(shop_id=shop_id, name="Glossy 130gsm", gsm=130, is_glossy=True, sort_order=2),
+    ]:
+        db.add(po)
+
+    for bo in [
+        BindingOption(shop_id=shop_id, name="Spiral", price=50.0, sort_order=0),
+        BindingOption(shop_id=shop_id, name="Stapling", price=10.0, sort_order=1),
+        BindingOption(shop_id=shop_id, name="Comb", price=40.0, sort_order=2),
+        BindingOption(shop_id=shop_id, name="Wiro", price=60.0, sort_order=3),
+    ]:
+        db.add(bo)
+
+    for cm, si, sz, pr in [
+        ("bw", "single", "A4", 1.50),
+        ("bw", "double", "A4", 2.50),
+        ("color", "single", "A4", 8.00),
+        ("color", "double", "A4", 15.00),
+        ("bw", "single", "A3", 3.00),
+        ("color", "single", "A3", 15.00),
+        ("bw", "single", "A5", 1.00),
+        ("color", "single", "A5", 5.00),
+        ("bw", "double", "A5", 1.80),
+        ("color", "double", "A5", 9.00),
+    ]:
+        db.add(PricingRule(shop_id=shop_id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
+
+
 @router.post("/shops")
 def create_shop(
     body: dict,
@@ -130,35 +162,7 @@ def create_shop(
     )
     db.add(owner_user)
 
-    # Seed sensible default paper, binding, and pricing rules for new shop
-    for po in [
-        PaperOption(shop_id=shop.id, name="Normal 70gsm", gsm=70, is_glossy=False, sort_order=0),
-        PaperOption(shop_id=shop.id, name="Normal 80gsm", gsm=80, is_glossy=False, sort_order=1),
-        PaperOption(shop_id=shop.id, name="Glossy 130gsm", gsm=130, is_glossy=True, sort_order=2),
-    ]:
-        db.add(po)
-
-    for bo in [
-        BindingOption(shop_id=shop.id, name="Spiral", price=50.0, sort_order=0),
-        BindingOption(shop_id=shop.id, name="Stapling", price=10.0, sort_order=1),
-        BindingOption(shop_id=shop.id, name="Comb", price=40.0, sort_order=2),
-        BindingOption(shop_id=shop.id, name="Wiro", price=60.0, sort_order=3),
-    ]:
-        db.add(bo)
-
-    for cm, si, sz, pr in [
-        ("bw", "single", "A4", 1.50),
-        ("bw", "double", "A4", 2.50),
-        ("color", "single", "A4", 8.00),
-        ("color", "double", "A4", 15.00),
-        ("bw", "single", "A3", 3.00),
-        ("color", "single", "A3", 15.00),
-        ("bw", "single", "A5", 1.00),
-        ("color", "single", "A5", 5.00),
-        ("bw", "double", "A5", 1.80),
-        ("color", "double", "A5", 9.00),
-    ]:
-        db.add(PricingRule(shop_id=shop.id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
+    seed_shop_defaults(db, shop.id)
 
     db.commit()
     db.refresh(shop)
@@ -233,7 +237,7 @@ def list_shops(
 ):
     from datetime import datetime
     now = datetime.utcnow()
-    shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
+    shops = db.query(Shop).filter(Shop.signup_status != "pending").order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
         job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
@@ -244,6 +248,7 @@ def list_shops(
             "slug": shop.slug,
             "owner_email": shop.owner_email,
             "is_active": shop.is_active,
+            "signup_status": shop.signup_status,
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
             "commission_pct": shop.commission_pct,
@@ -272,6 +277,8 @@ def update_shop(
 
     if "is_active" in body:
         shop.is_active = bool(body["is_active"])
+        if shop.is_active and shop.signup_status != "active":
+            shop.signup_status = "active"      # enabling a signup by hand counts as approving it
     if "plan" in body:
         shop.plan = body["plan"]
     if "plan_expiry" in body:
@@ -360,7 +367,7 @@ def get_commission(
     collected_jobs = db.query(Job).filter(Job.status == "collected").all()
     total_gmv = round(sum(j.total_price for j in collected_jobs), 2)
 
-    shops = db.query(Shop).all()
+    shops = db.query(Shop).filter(Shop.signup_status != "pending").all()
     per_shop = []
     total_commission = 0.0
     for shop in shops:
@@ -447,3 +454,83 @@ def settle_shop_commission(
         "settled_amount": total_settled,
         "entries_settled": len(pending_entries),
     }
+
+
+# ---------------------------------------------------------------------------
+# Platform settings (UPI ID that receives the onboarding fee) and pending signups
+# ---------------------------------------------------------------------------
+
+@router.get("/platform")
+def get_platform(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.platform_settings import signup_terms
+    return signup_terms(db)
+
+
+@router.put("/platform")
+def put_platform(body: dict, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.platform_settings import set_setting, signup_terms
+    if "upi_id" in body:
+        upi = str(body["upi_id"] or "").strip()
+        if upi and ("@" not in upi or " " in upi):
+            raise HTTPException(status_code=422, detail="Invalid UPI ID (expected something like name@okbank)")
+        set_setting(db, "upi_id", upi)
+    if "payee_name" in body:
+        name = str(body["payee_name"] or "").strip()[:40]
+        set_setting(db, "payee_name", name or "PrintQ")
+    if "onboarding_fee" in body:
+        try:
+            fee = float(body["onboarding_fee"])
+        except (TypeError, ValueError):
+            fee = 0.0
+        if not 1 <= fee <= 100000:
+            raise HTTPException(status_code=422, detail="onboarding_fee must be between 1 and 100000")
+        set_setting(db, "onboarding_fee", str(fee))
+    db.commit()
+    return signup_terms(db)
+
+
+@router.get("/signups")
+def list_signups(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Shop owners who signed up and paid by UPI, waiting for you to check the payment."""
+    rows = db.query(Shop).filter(Shop.signup_status == "pending").order_by(Shop.created_at.asc()).all()
+    return [{
+        "id": s.id, "name": s.name, "slug": s.slug, "owner_name": s.owner_name, "owner_email": s.owner_email,
+        "phone": s.owner_phone, "fee": s.onboarding_fee, "utr": s.onboarding_utr, "commission_pct": s.commission_pct,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+    } for s in rows]
+
+
+def _pending_signup(shop_id: int, db: Session) -> Shop:
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Signup not found")
+    if shop.signup_status != "pending":
+        raise HTTPException(status_code=409, detail="This signup was already decided")
+    return shop
+
+
+@router.post("/signups/{shop_id}/approve")
+def approve_signup(shop_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Payment checked: the shop goes live. The result has the one-time code for connecting the shop PC."""
+    from app.auth import generate_pairing_code
+    shop = _pending_signup(shop_id, db)
+    shop.is_active = True
+    shop.signup_status = "active"
+    shop.signup_note = None
+    db.commit()
+    code, expires = generate_pairing_code(shop, db)
+    return {
+        "id": shop.id, "name": shop.name, "slug": shop.slug, "owner_name": shop.owner_name,
+        "owner_email": shop.owner_email, "phone": shop.owner_phone,
+        "pairing_code": code, "pairing_code_expires_at": expires.isoformat(),
+    }
+
+
+@router.post("/signups/{shop_id}/reject")
+def reject_signup(shop_id: int, body: dict | None = None, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    shop = _pending_signup(shop_id, db)
+    shop.signup_status = "rejected"
+    shop.signup_note = (str((body or {}).get("reason") or "").strip()[:200]) or None
+    shop.is_active = False
+    db.commit()
+    return {"id": shop.id, "signup_status": shop.signup_status}

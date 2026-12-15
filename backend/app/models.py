@@ -39,6 +39,22 @@ class Shop(Base):
     pairing_failed_attempts = Column(Integer, default=0, nullable=False)
     pairing_locked_until = Column(DateTime, nullable=True)
 
+    # Owner self-signup: "pending" until the platform admin has seen the onboarding fee; shops made by the admin are "active".
+    signup_status = Column(String, nullable=False, default="active", server_default="active")
+    signup_note = Column(String, nullable=True)       # why a signup was rejected (shown to the owner)
+    owner_name = Column(String, nullable=True)
+    owner_phone = Column(String, nullable=True)
+    onboarding_fee = Column(Float, nullable=True)
+    onboarding_utr = Column(String, nullable=True, index=True)
+
+
+class PlatformSetting(Base):
+    """Settings the platform admin changes from the admin page (UPI ID for the onboarding fee, fee amount ...)."""
+    __tablename__ = "platform_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=True)
+
 
 class User(Base):
     __tablename__ = "users"

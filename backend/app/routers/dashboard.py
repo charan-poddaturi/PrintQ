@@ -47,6 +47,13 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Account inactive")
     clear_login_failures(request, body.email)
 
+    if user.shop_id:
+        signup = db.query(Shop).filter(Shop.id == user.shop_id).first()
+        if signup and signup.signup_status == "pending":
+            raise HTTPException(status_code=403, detail="Your shop is waiting for approval. We check your payment first, usually within a few hours.")
+        if signup and signup.signup_status == "rejected":
+            raise HTTPException(status_code=403, detail=f"Your signup was not approved. {signup.signup_note or 'Please contact PrintQ support.'}")
+
     shop_name = None
     shop_slug = None
     if user.shop_id:

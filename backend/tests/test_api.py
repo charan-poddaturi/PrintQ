@@ -4045,3 +4045,22 @@ def test_new_signup_buzzes_the_admin_phone():
 def test_join_page_is_served():
     r = requests.get(f"{BASE}/join")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert r.history == [], "/join must serve the page itself, not redirect"
+    for needle in ('id="shop_name"', 'id="utr"', "/api/join/signup", "/api/join/info", "/api/join/qr.svg"):
+        assert needle in r.text, needle
+
+
+def test_admin_signup_screen_follows_the_admin_security_rules():
+    """The new Approve/Reject and UPI screens must work under the strict admin CSP: no inline handlers,
+    owner-supplied text escaped before it goes into the page."""
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    html = (front / "admin.html").read_text(encoding="utf-8")
+    js = (front / "admin.js").read_text(encoding="utf-8")
+    for needle in ('id="signupList"', 'id="btnSavePlat"', 'id="platUpi"'):
+        assert needle in html, needle
+    assert " onclick=" not in html and " onclick=" not in js
+    assert "${s.owner_name" not in js.replace("esc(s.owner_name", "")      # every owner field goes through esc()
+    assert "${s.utr" not in js.replace("esc(s.utr", "")
+    assert "${s.owner_email" not in js.replace("esc(s.owner_email", "")
+    assert "data-action=\"approve\"" in js and "data-action=\"reject\"" in js

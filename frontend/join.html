@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Open your print shop on PrintQ</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+<style>
+  :root{--ink:#18181B;--mute:#52525B;--line:#E4E4E7;--bg:#FAFAFA;--card:#fff;--accent:#2563EB;--red:#DC2626;--green:#16A34A}
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.45}
+  .wrap{max-width:460px;margin:0 auto;padding:20px 16px 40px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;margin-bottom:18px}
+  .mark{width:32px;height:32px;border-radius:9px;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+  h1{font-size:1.5rem;letter-spacing:-.02em;line-height:1.2;margin-bottom:8px}
+  .lead{color:var(--mute);margin-bottom:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px}
+  .perks{list-style:none;display:grid;gap:8px;font-size:.92rem}
+  .perks li::before{content:"✓";color:var(--green);font-weight:700;margin-right:8px}
+  .price{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .price div{flex:1;min-width:130px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
+  .price b{display:block;font-size:1.35rem;letter-spacing:-.02em}
+  .price span{font-size:.8rem;color:var(--mute)}
+  label{display:block;font-size:.82rem;font-weight:550;color:var(--mute);margin:12px 0 5px}
+  input{width:100%;padding:12px 13px;border:1px solid #D4D4D8;border-radius:10px;font-size:1rem;font-family:inherit;background:#fff;color:var(--ink);outline:none}
+  input:focus{border-color:var(--ink)}
+  .hint{font-size:.78rem;color:var(--mute);margin-top:4px}
+  .btn{display:block;width:100%;text-align:center;text-decoration:none;padding:13px 16px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:1rem;font-weight:600;font-family:inherit;cursor:pointer;margin-top:16px}
+  .btn.alt{background:#fff;color:var(--ink);border-color:#D4D4D8}
+  .btn[disabled]{opacity:.55;cursor:default}
+  .err{display:none;background:#FEF2F2;border:1px solid #FECACA;color:var(--red);padding:10px 12px;border-radius:10px;font-size:.88rem;margin-top:12px}
+  .step{display:none}.step.on{display:block}
+  .amount{font-size:2.1rem;font-weight:750;letter-spacing:-.03em}
+  .upi{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--bg);border:1px dashed #D4D4D8;border-radius:10px;padding:10px 12px;margin:10px 0;word-break:break-all}
+  .upi button{flex:none;padding:7px 12px;border-radius:8px;border:1px solid #D4D4D8;background:#fff;font-size:.82rem;cursor:pointer}
+  #qr-box{text-align:center;margin-top:12px}
+  #qr-box img{width:170px;height:170px;border:1px solid var(--line);border-radius:10px;padding:6px;background:#fff}
+  .done{text-align:center;padding:10px 0}
+  .done .big{font-size:2.4rem}
+  .small{font-size:.8rem;color:var(--mute);text-align:center;margin-top:18px}
+  .small a{color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><span class="mark">P</span> PrintQ</div>
+
+  <div id="closed" class="card step">
+    <h1>Signups are not open yet</h1>
+    <p class="lead" style="margin:0">Please check back soon.</p>
+  </div>
+
+  <!-- Step 1: details -->
+  <div id="s1" class="step">
+    <h1>Open your print shop on PrintQ</h1>
+    <p class="lead">Customers scan your QR, send files from their phone, and your printer prints them by itself.</p>
+    <ul class="card perks">
+      <li>No more files on WhatsApp or pen drives</li>
+      <li>Orders print automatically and get marked ready</li>
+      <li>Customers' phones buzz when the print is ready</li>
+      <li>Telugu, Hindi and English for your customers</li>
+    </ul>
+    <div class="price">
+      <div><b id="fee">₹2,000</b><span>one-time setup fee</span></div>
+      <div><b id="comm">5%</b><span>on each order</span></div>
+    </div>
+    <div class="card">
+      <label for="shop_name">Shop name</label>
+      <input id="shop_name" autocomplete="organization" placeholder="e.g. Sri Sai Xerox" maxlength="60">
+      <label for="owner_name">Your name</label>
+      <input id="owner_name" autocomplete="name" maxlength="60">
+      <label for="phone">Phone number</label>
+      <input id="phone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10-digit mobile number" maxlength="14">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" placeholder="you@example.com" maxlength="120">
+      <div class="hint">You will sign in with this email.</div>
+      <label for="password">Choose a password</label>
+      <input id="password" type="password" autocomplete="new-password" placeholder="At least 8 characters" maxlength="72">
+      <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px"><input id="show" type="checkbox" style="width:auto"> Show password</label>
+      <div id="e1" class="err"></div>
+      <button id="next" class="btn" type="button">Continue to payment</button>
+    </div>
+  </div>
+
+  <!-- Step 2: pay by UPI, then enter the payment ID -->
+  <div id="s2" class="step">
+    <h1>Pay the setup fee</h1>
+    <p class="lead">Pay once with any UPI app, then enter the payment ID.</p>
+    <div class="card">
+      <div class="amount" id="amt">₹2,000</div>
+      <div class="hint">to <span id="payee">PrintQ</span></div>
+      <a id="payapp" class="btn" href="#">Pay with UPI app</a>
+      <div class="hint" style="text-align:center;margin-top:6px">Opens GPay, PhonePe, Paytm or any UPI app on this phone.</div>
+      <div class="upi"><span id="upiid"></span><button id="copy" type="button">Copy</button></div>
+      <div id="qr-box"><img id="qr" alt="UPI QR code"><div class="hint">On a computer? Scan this with your phone.</div></div>
+    </div>
+    <div class="card">
+      <label for="utr">Payment ID (UTR)</label>
+      <input id="utr" autocapitalize="characters" autocomplete="off" placeholder="12-digit number from your UPI app" maxlength="30">
+      <div class="hint">After paying, open the payment in your UPI app. Copy the number called "UPI transaction ID" or "UTR".</div>
+      <div id="e2" class="err"></div>
+      <button id="submit" class="btn" type="button">I have paid – submit</button>
+      <button id="back" class="btn alt" type="button">Back</button>
+    </div>
+  </div>
+
+  <!-- Step 3: done -->
+  <div id="s3" class="step">
+    <div class="card done">
+      <div class="big">🎉</div>
+      <h1>We got your signup</h1>
+      <p class="lead">We are checking your payment, usually within a few hours. Then you can sign in with your email and password to set up your shop.</p>
+      <a class="btn" href="/dashboard">Go to sign in</a>
+    </div>
+  </div>
+
+  <p class="small">Already have a shop? <a href="/dashboard">Sign in</a></p>
+</div>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const FIELDS = ['shop_name', 'owner_name', 'phone', 'email'];   // saved while the owner is in the UPI app (never the password)
+  let info = null;
+
+  function show(id) {
+    document.querySelectorAll('.step').forEach(el => el.classList.toggle('on', el.id === id));
+    window.scrollTo(0, 0);
+  }
+  function fail(id, msg) { const e = $(id); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
+  function rupees(n) { return '₹' + Number(n).toLocaleString('en-IN'); }
+  function keep() {
+    try { sessionStorage.setItem('pq_join', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch (_) {}
+  }
+  function restore() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('pq_join') || '{}');
+      FIELDS.forEach(f => { if (saved[f]) $(f).value = saved[f]; });
+    } catch (_) {}
+  }
+
+  async function start() {
+    try {
+      const r = await fetch('/api/join/info');
+      info = await r.json();
+    } catch (_) { info = { open: false }; }
+    if (!info.open) { show('closed'); return; }
+    $('fee').textContent = rupees(info.fee);
+    $('comm').textContent = info.commission_pct + '%';
+    $('amt').textContent = rupees(info.fee);
+    $('payee').textContent = info.payee_name;
+    $('upiid').textContent = info.upi_id;
+    $('qr').src = '/api/join/qr.svg';
+    $('payapp').href = 'upi://pay?pa=' + encodeURIComponent(info.upi_id) + '&pn=' + encodeURIComponent(info.payee_name)
+      + '&am=' + Number(info.fee).toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PrintQ-signup');
+    restore();
+    show('s1');
+  }
+
+  $('show').onchange = e => { $('password').type = e.target.checked ? 'text' : 'password'; };
+  $('next').onclick = () => {
+    fail('e1', '');
+    if ($('shop_name').value.trim().length < 2) return fail('e1', 'Enter your shop name.');
+    if ($('phone').value.replace(/\D/g, '').length < 10) return fail('e1', 'Enter your 10-digit phone number.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('email').value.trim())) return fail('e1', 'Enter a valid email address.');
+    if ($('password').value.length < 8) return fail('e1', 'Your password needs at least 8 characters.');
+    keep();
+    show('s2');
+  };
+  $('back').onclick = () => show('s1');
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(info.upi_id); $('copy').textContent = 'Copied ✓'; } catch (_) { $('copy').textContent = 'Select and copy'; }
+  };
+  $('submit').onclick = async () => {
+    fail('e2', '');
+    const utr = $('utr').value.replace(/[\s-]/g, '');
+    if (utr.length < 8) return fail('e2', 'Enter the payment ID (UTR) from your UPI app.');
+    $('submit').disabled = true;
+    try {
+      const r = await fetch('/api/join/signup', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shop_name: $('shop_name').value, owner_name: $('owner_name').value, phone: $('phone').value,
+          email: $('email').value, password: $('password').value, utr,
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const msg = typeof d.detail === 'string' ? d.detail : 'Could not send your signup. Please try again.';
+        if (r.status === 422 && !/payment/i.test(msg)) { show('s1'); fail('e1', msg); }
+        else fail('e2', msg);
+        return;
+      }
+      try { sessionStorage.removeItem('pq_join'); } catch (_) {}
+      show('s3');
+    } catch (_) {
+      fail('e2', 'No internet connection. Check your network and tap submit again.');
+    } finally {
+      $('submit').disabled = false;
+    }
+  };
+  start();
+})();
+</script>
+</body>
+</html>

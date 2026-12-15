@@ -57,6 +57,14 @@
   .badge-red{background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA}
   .badge-grey{background:#F4F4F5;color:#52525B}
 
+  /* Signups */
+  .signup{display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:.85rem 0;border-bottom:1px solid #F4F4F5}
+  .signup:last-child{border-bottom:none}
+  .signup .who{min-width:0;flex:1 1 240px;font-size:.85rem;line-height:1.5;word-break:break-word}
+  .signup .acts{display:flex;gap:.5rem;flex-wrap:wrap}
+  .hint{font-size:.78rem;color:#71717A;margin-top:.3rem}
+  a.btn{text-decoration:none;display:inline-block}
+
   /* Commission panel */
   .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin-bottom:1.25rem}
   .stat-box{background:#FAFAFA;border:1px solid #E4E4E7;border-radius:12px;padding:1rem 1.15rem;text-align:left}
@@ -88,6 +96,44 @@
     </div>
   </div>
   <div class="content">
+
+    <!-- New shop signups (owners who paid by UPI on /join) -->
+    <div class="card" id="signupsCard">
+      <h2>New shop signups <span id="signupCount" class="badge badge-grey" style="margin-left:.4rem">0</span></h2>
+      <div id="signupMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div id="signupErr" class="error" style="display:none"></div>
+      <div id="signupList"><div style="color:#71717A;font-size:.85rem">Loading…</div></div>
+      <div class="hint">Check the payment in your UPI app first: the amount and the payment ID (UTR) must match. Then tap Approve.</div>
+    </div>
+
+    <!-- Signup link and UPI settings -->
+    <div class="card">
+      <h2>Let owners sign up themselves</h2>
+      <div id="platErr" class="error" style="display:none"></div>
+      <div id="platMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="platUpi">Your UPI ID <span style="color:#A1A1AA;font-weight:400">(setup fees are paid here)</span></label>
+          <input id="platUpi" type="text" placeholder="yourname@okbank" autocapitalize="off" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="platPayee">Name shown in the UPI app</label>
+          <input id="platPayee" type="text" placeholder="PrintQ" maxlength="40">
+        </div>
+        <div class="form-group">
+          <label for="platFee">Setup fee (Rs.)</label>
+          <input id="platFee" type="number" min="1" max="100000" step="1" value="2000">
+        </div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="btnSavePlat" type="button" style="width:auto">Save</button>
+      <div class="hint">Owners get a 5% commission shop. Signups stay closed until you save a UPI ID.</div>
+      <div style="margin-top:1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+        <code id="joinLink" style="font-size:.85rem;background:#F4F4F5;padding:.4rem .6rem;border-radius:8px"></code>
+        <button class="btn btn-sm btn-secondary" id="btnCopyJoin" type="button">Copy link</button>
+        <a class="btn btn-sm btn-secondary" id="btnShareJoin" href="#" target="_blank" rel="noopener">Share on WhatsApp</a>
+        <a class="btn btn-sm btn-secondary" href="/join" target="_blank" rel="noopener">Open the page</a>
+      </div>
+    </div>
 
     <!-- Create Shop -->
     <div class="card">

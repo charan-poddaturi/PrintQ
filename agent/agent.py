@@ -2338,7 +2338,8 @@ def install_autostart():
         return
     exe_path = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
-        cmd = f'"{exe_path}"'
+        windowless = exe_path.with_name("PrintQAgentBackground.exe")     # no black window to close by mistake
+        cmd = f'"{windowless if windowless.exists() else exe_path}"'
     else:
         script_path = Path(__file__).resolve()
         # Use pythonw.exe if available so closing black cmd windows won't kill agent
@@ -2392,19 +2393,47 @@ def uninstall_autostart():
 
 # ── Interactive Shop PC Setup Wizard ──────────────────────────────────────────
 
-def run_setup_wizard():
+def _argv_value(flag: str) -> Optional[str]:
+    """The word after `flag` on the command line, or None."""
+    if flag in sys.argv:
+        i = sys.argv.index(flag)
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+            return sys.argv[i + 1].strip()
+    return None
+
+
+def run_setup_wizard() -> int:
+    """Interactive setup. With `--server URL --code CODE` it asks nothing (the dashboard shows that line to copy).
+    Returns 0 when the config was saved, 1 when it could not be."""
     print("\n====================================================")
     print("  PrintQ Shop Agent - 2-Minute Printer Setup Wizard")
     print("====================================================\n")
 
-    default_url = SERVER_URL if SERVER_URL else "https://printq.in"
-    url = input(f"Cloud Server URL [{default_url}]: ").strip() or default_url
-    pair_in = input("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ").strip()
+    quick_code = _argv_value("--code")
+    quick = bool(quick_code)
+
+    def ask(prompt: str) -> str:
+        return "" if quick else input(prompt).strip()
+
+    if quick and not _argv_value("--server"):
+        print("Add the shop address too, for example:  --server https://your-site.example.com --code " + quick_code)
+        return 1
+    default_url = (_argv_value("--server") or SERVER_URL or "https://printq.in").rstrip("/")
+    url = (ask(f"Cloud Server URL [{default_url}]: ") or default_url).rstrip("/")
+    pair_in = quick_code or ask("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ")
     if pair_in:
-        key = pair_with_code(url, pair_in)
+        try:
+            key = pair_with_code(url, pair_in)
+        except requests.RequestException:
+            print(f"\nCould not reach {url}. Check this PC's internet connection and the web address, then try again.")
+            return 1
+        except RuntimeError as e:
+            print(f"\nThe code was not accepted ({e}).")
+            print("Codes work once and expire after 15 minutes. Get a new code from your PrintQ dashboard and try again.")
+            return 1
         print("Paired successfully ✓")
     else:
-        key = input(f"Shop API Key [{API_KEY}]: ").strip() or API_KEY
+        key = ask(f"Shop API Key [{API_KEY}]: ") or API_KEY
 
     info = discover_printer_info(force=True)
     if info:
@@ -2421,11 +2450,11 @@ def run_setup_wizard():
     bw_p = main
     color_p = PRINTERS.get("color") if PRINTERS.get("color") in real else main
     a3_p = PRINTERS.get("a3") if PRINTERS.get("a3") in real else main
-    sep_ans = input("\nDrop reusable blank separator sheet after each order? [Y/n]: ").strip().lower()
+    sep_ans = ask("\nDrop reusable blank separator sheet after each order? [Y/n]: ").lower()
     sep_val = "false" if sep_ans in ("n", "no") else "true"
-    wa_ans = input("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").strip().lower()
+    wa_ans = ask("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").lower()
     wa_val = "true" if wa_ans in ("y", "yes") else "false"
-    col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [1800 = 30 min]: ").strip()
+    col_raw = ask("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [1800 = 30 min]: ")
     col_val = col_raw if col_raw.lstrip("-").isdigit() else "1800"
 
     sumatra_found = find_sumatra() if IS_WINDOWS else None
@@ -2459,10 +2488,11 @@ def run_setup_wizard():
     print(f"\nSaved config to {CONFIG_FILE}")
 
     if IS_WINDOWS:
-        auto_ans = input("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").strip().lower()
+        auto_ans = ask("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").lower()
         if auto_ans not in ("n", "no"):
             install_autostart()
     print("\nSetup complete! Run the agent now (no arguments needed).")
+    return 0
 
 
 # ── Test print: python agent.py --test-print ["Printer name"] [--color] ─────────────────────
@@ -2551,8 +2581,7 @@ def run_test_print(printer: Optional[str] = None, color: bool = False) -> int:
 
 if __name__ == "__main__":
     if "--setup" in sys.argv:
-        run_setup_wizard()
-        sys.exit(0)
+        sys.exit(run_setup_wizard())
     if "--list-printers" in sys.argv:
         for p in discover_printers(force=True):
             print(p)

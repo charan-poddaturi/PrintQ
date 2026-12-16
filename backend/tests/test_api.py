@@ -4064,3 +4064,21 @@ def test_admin_signup_screen_follows_the_admin_security_rules():
     assert "${s.utr" not in js.replace("esc(s.utr", "")
     assert "${s.owner_email" not in js.replace("esc(s.owner_email", "")
     assert "data-action=\"approve\"" in js and "data-action=\"reject\"" in js
+
+
+def test_dashboard_has_one_place_to_connect_the_shop_pc():
+    """Owners connect the shop PC from Settings: a code, the server address, and a live 'connected' line."""
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
+    for needle in ('id="connect-card"', 'id="cp-get"', 'id="cp-status"', "/api/dashboard/shop/pairing-code",
+                   "--setup --server"):
+        assert needle in html, needle
+    assert "dash-pair-box" not in html            # the old hidden button in the QR tab is gone
+    assert "PrintQ-ShopPC.zip" in html
+
+
+def test_admin_page_has_no_plan_picker():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    assert "shopPlan" not in (front / "admin.html").read_text(encoding="utf-8")
+    assert "plan-${" not in (front / "admin.js").read_text(encoding="utf-8")

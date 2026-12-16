@@ -1,8 +1,8 @@
 # Shop PC Setup Checklist (Under 5 Minutes, Zero Technical Help)
 
-> **What you need:** Your Windows shop PC with the printer(s) installed and working in Windows (try printing a test page first), **SumatraPDF** installed (https://www.sumatrapdfreader.org/), plus the **Server URL** and short **Pairing Code** (looks like `PQ-1-A1B2C3`) from PrintQ Admin.
+> **What you need:** Your Windows shop PC with the printer(s) installed and working in Windows (try printing a test page first), **SumatraPDF** installed (https://www.sumatrapdfreader.org/), plus the **Server URL** and one-time **Pairing Code** (looks like `PQ-1-A1B2-C3D4`). The owner finds both in the Shop Dashboard: **Settings → Connect your shop PC → Get my code**.
 
-1. **[ ] Download & unzip** `PrintQ-Agent` onto the shop PC (e.g. `Desktop\PrintQ`). *(Total time: ~1 min)*
+1. **[ ] Download & unzip** the shop PC app onto the shop PC (the link is in **Settings → Connect your shop PC**; e.g. unzip to `Desktop\PrintQ`). *(Total time: ~1 min)*
 2. **[ ] Double-click** `setup.bat`. *(~30 sec)*
 3. **[ ] Paste the Server URL** when asked (example: `https://printq.in`) and press **Enter**. *(~15 sec)*
 4. **[ ] Type your Pairing Code** (example: `PQ-1-A1B2C3`) and press **Enter** — no long API keys or `config.ini` files needed! *(~15 sec)*

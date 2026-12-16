@@ -1,0 +1,56 @@
+name: Build shop PC app
+
+# Builds the Windows app the shop owner downloads (the link in Dashboard > Settings > Connect your shop PC).
+# Run it by hand: GitHub > Actions > "Build shop PC app" > Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build PrintQAgent.exe and PrintQAgentBackground.exe
+        shell: pwsh
+        working-directory: agent
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements_agent.txt pyinstaller==6.11.1
+          pyinstaller --onefile --name PrintQAgent --hidden-import win32api --hidden-import win32print agent.py
+          pyinstaller --onefile --noconsole --name PrintQAgentBackground --hidden-import win32api --hidden-import win32print agent.py
+
+      - name: Get SumatraPDF (the free PDF printer the app uses)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip" -OutFile sumatra.zip
+          Expand-Archive sumatra.zip -DestinationPath sumatra
+          Get-ChildItem sumatra
+
+      - name: Make the zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path PrintQ-ShopPC | Out-Null
+          Copy-Item agent/dist/PrintQAgent.exe, agent/dist/PrintQAgentBackground.exe PrintQ-ShopPC/
+          Copy-Item agent/setup.bat, agent/start.bat PrintQ-ShopPC/
+          Copy-Item agent/README_SHOP_PC.txt PrintQ-ShopPC/README.txt
+          $sumatra = Get-ChildItem sumatra -Filter "SumatraPDF*.exe" | Select-Object -First 1
+          if (-not $sumatra) { throw "SumatraPDF.exe not found in the download" }
+          Copy-Item $sumatra.FullName PrintQ-ShopPC/SumatraPDF.exe
+          Compress-Archive -Path PrintQ-ShopPC -DestinationPath PrintQ-ShopPC.zip
+
+      - name: Publish as the latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view shop-pc-app *> $null
+          if ($LASTEXITCODE -eq 0) { gh release delete shop-pc-app --yes --cleanup-tag }
+          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for the shop PC. Download PrintQ-ShopPC.zip, unzip, double-click setup.bat." --target $env:GITHUB_SHA --latest

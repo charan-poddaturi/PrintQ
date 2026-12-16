@@ -11,7 +11,7 @@
 | **Portal Directory** | `/` | Quick directory showing all 3 portals + LAN/tunnel QR URL | Public |
 | **Consumer Storefront** | `/s/{shop_slug}` | Upload files, customize print options, view price, pay UPI/Cash, track live queue & **My Orders** | e.g. `/s/test-shop` |
 | **Shop Owner / Staff Dashboard** | `/dashboard` | Live print queue, Priority selector, Paid/Unpaid toggle, Auto-Print, Auto-WhatsApp, Pricing & Settings, Reports, QR poster | `staff@test-shop.local` / `staff123` |
-| **Platform Admin Console** | `/admin` | Onboard new shops, adjust per-shop commission % & plans, collect/settle monthly platform commissions | `admin@printq.local` / `admin123` |
+| **Platform Admin Console** | `/admin` | Onboard new shops (or approve owners who signed up and paid at `/join`), set the setup-fee UPI ID, adjust per-shop commission %, collect/settle monthly platform commissions | `admin@printq.local` / `admin123` |
 
 ---
 
@@ -82,28 +82,17 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 ## 3. How to Use (Quick Setup Guides)
 
 ### A. Shop Owner Setup (5 Minutes at Shop)
-1. **Create Shop in Admin (`/admin`):** Log in to `/admin`, click **Add Shop**, enter Shop Name, Owner Email, negotiated `Commission %`, and `Plan`. Note the generated `Shop Slug`, temporary password, and `X-API-Key` (you can also view `X-API-Key` later inside `/dashboard` → **Settings**).
+1. **Add the shop.** Either:
+   - **You, from any phone:** log in to `/admin`, use **Create Shop** (name, owner email, commission %). Send the owner their login with the **Send on WhatsApp** button.
+   - **The owner, by themselves:** send them `/join`. They enter their details, pay the setup fee (default ₹2,000) to your UPI ID and enter the payment ID. Check the payment in your UPI app, then tap **Approve** under **New shop signups** on `/admin`. The shop goes live at 5% commission.
+   - Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved.
 2. **Configure Shop Dashboard (`/dashboard`):**
    - Log in with the owner credentials.
    - **Pricing Tab:** Set B&W/Colour single/double rates, binding fees, paper options, and **Minimum Order Charge**.
    - **Settings Tab:** Enter the shop's **UPI ID** (e.g. `shopname@okicici`) and ensure **Shop Open** is toggled ON.
    - **QR Code Tab:** Download/print the counter QR poster (`GET /api/shop/{slug}/qr.png`) and stick it on the counter/desk.
    - **Queue Toolbar:** Toggle **Auto-Print** ON (prints automatically) and optionally **Auto-WhatsApp** ON.
-3. **Install & Configure Print Agent on Shop Windows PC:**
-   - Install **SumatraPDF** (and add to `PATH` or configure `sumatra_path` in `agent/config.ini`).
-   - Run the interactive setup wizard:
-     ```powershell
-     cd agent
-     python agent.py --setup
-     ```
-     - Enter Cloud Server URL (e.g., `https://your-domain.com`) and the shop's `X-API-Key`.
-     - Select B&W, Colour, and A3 printers from the auto-detected list.
-     - Keep blank separator sheet (`Y`), auto-WhatsApp (`N` default so it never steals focus during billing, or `Y` if dedicated), auto-collect (`1800` seconds = 30 min, or `-1` for manual), and Windows startup auto-start (`Y`).
-   - Start the agent:
-     ```powershell
-     python agent.py
-     ```
-   - Confirm the top bar in `/dashboard` shows **green `Printer Online`**.
+3. **Connect the shop PC.** In `/dashboard` open **Settings → Connect your shop PC**, download the app on the shop PC and unzip it. Double-click `setup.bat`, then type the server address and the one-time code the page shows (**Get my code**). The page turns green when the PC is connected. Then double-click `start.bat`. Printers appear in **Settings → Printers**; tick the ones you use. (Developers can run `python agent.py --setup --server URL --code CODE` instead.) Build the downloadable app once with GitHub → Actions → **Build shop PC app** → Run workflow.
 4. *(Optional)* **Auto-UPI Android Bridge:** Install an Android SMS/Notification forwarder on the shop owner's phone pointing `POST` requests to `https://your-domain.com/api/upi-webhook/{shop_slug}` with header `X-API-Key: <shop_api_key>` and JSON body `{"raw_text": "<notification text>"}`.
 
 ### B. Running Locally (Development / Shop Demo)

@@ -66,6 +66,18 @@ pip install -r requirements.txt
 
 ---
 
+## Onboarding a new shop
+
+**You (platform admin), from any phone:** open `/admin`, sign in, and use **Create Shop**. It shows the owner's login, a printable QR poster and a WhatsApp button to send the details.
+
+**The owner, by themselves:** send them `/join` (the admin page has a Copy / Share button). They fill in the shop details, pay the setup fee (default ₹2,000) to your UPI ID from any UPI app or by scanning the QR, and enter the payment ID. The signup appears under **New shop signups** on `/admin`. Check the payment in your UPI app, then tap **Approve**. The shop goes live at 5% commission, and you can message the owner on WhatsApp from the same screen. Reject sends the owner your reason when they try to sign in.
+
+Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved. There is no payment gateway: you confirm each payment yourself. New signups also send a Telegram alert if Telegram is configured.
+
+**Connecting the shop printers:** the owner signs in, opens **Settings → Connect your shop PC**, downloads the app on the shop PC, double-clicks `setup.bat` and types the address and one-time code shown there. The page turns green when the PC is connected, and printers appear on their own. Build the app once with GitHub → Actions → **Build shop PC app** → Run workflow.
+
+---
+
 ## Shop Agent Setup (Windows / CUPS)
 
 1. Install **SumatraPDF** (`https://www.sumatrapdfreader.org/`) on the shop's Windows PC (on Linux/macOS, CUPS `lp` is used).
@@ -75,6 +87,7 @@ pip install -r requirements.txt
    python agent.py --setup
    ```
    Set the Cloud Server URL, the Shop pairing code (or `X-API-Key` from `/dashboard` → **Settings**), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
+   Faster, with no questions: `python agent.py --setup --server https://your-site --code PQ-1-A1B2-C3D4` (the dashboard shows this line).
 3. Start the agent:
    ```powershell
    python agent.py

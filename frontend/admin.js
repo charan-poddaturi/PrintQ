@@ -83,7 +83,6 @@ async function createShop() {
   const slug    = document.getElementById('shopSlug').value.trim();
   const email   = document.getElementById('ownerEmail').value.trim();
   const commPct = parseFloat(document.getElementById('shopCommPct').value);
-  const plan    = document.getElementById('shopPlan').value;
   if (!name || !email) {
     const el = document.getElementById('createErr');
     el.textContent = 'Name and email are required.';
@@ -98,7 +97,6 @@ async function createShop() {
         slug: slug || undefined,
         owner_email: email,
         commission_pct: isNaN(commPct) ? 5.0 : commPct,
-        plan,
       }),
     });
     if (!r.ok) {
@@ -107,7 +105,7 @@ async function createShop() {
     }
     const d = await r.json();
     document.getElementById('createResultBody').innerHTML = `
-      <div style="margin-top:.5rem"><b>Shop:</b> ${esc(d.name)} (/${esc(d.slug)}) • <b>Plan:</b> ${esc(d.plan)} • <b>Commission:</b> ${esc(d.commission_pct)}%</div>
+      <div style="margin-top:.5rem"><b>Shop:</b> ${esc(d.name)} (/${esc(d.slug)}) • <b>Commission:</b> ${esc(d.commission_pct)}%</div>
       <div><b>Agent Pairing Code:</b> <code style="font-size:.95rem;font-weight:700">${esc(d.pairing_code || '')}</code></div>
       <div><b>Owner Login:</b> ${esc(email)}</div>
       <div><b>Temp Password:</b> <code>${esc(d.temp_password)}</code></div>
@@ -122,7 +120,6 @@ async function createShop() {
     document.getElementById('shopSlug').value = '';
     document.getElementById('ownerEmail').value = '';
     document.getElementById('shopCommPct').value = '5';
-    document.getElementById('shopPlan').value = 'trial';
     loadShops();
     loadCommission();
   } catch (e) {
@@ -139,7 +136,7 @@ async function loadShops() {
     const shops = await r.json();
     const tbody = document.getElementById('shopsBody');
     if (!shops.length) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:2rem">No shops yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:2rem">No shops yet.</td></tr>';
       return;
     }
     tbody.innerHTML = shops.map((s, i) => `
@@ -147,13 +144,6 @@ async function loadShops() {
         <td>${i + 1}</td>
         <td><b>${esc(s.name)}</b></td>
         <td><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:#4f46e5;text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
-        <td>
-          <select id="plan-${Number(s.id)}" style="width:95px;padding:.3rem .45rem;font-size:.82rem">
-            <option value="trial" ${(s.plan || 'trial') === 'trial' ? 'selected' : ''}>Trial</option>
-            <option value="basic" ${s.plan === 'basic' ? 'selected' : ''}>Basic</option>
-            <option value="pro" ${s.plan === 'pro' ? 'selected' : ''}>Pro</option>
-          </select>
-        </td>
         <td>
           <div style="display:flex;align-items:center;gap:4px">
             <input id="comm-${Number(s.id)}" data-action="comm-input" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}" type="number" min="0" max="50" step="0.25"
@@ -183,7 +173,6 @@ async function loadShops() {
 
 async function saveShopTerms(shopId, shopName) {
   const pct  = parseFloat(document.getElementById(`comm-${shopId}`).value);
-  const plan = document.getElementById(`plan-${shopId}`).value;
   if (isNaN(pct) || pct < 0 || pct > 50) {
     alert('Commission % must be between 0 and 50.');
     return;
@@ -191,14 +180,14 @@ async function saveShopTerms(shopId, shopName) {
   try {
     const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, {
       method: 'PATCH',
-      body: JSON.stringify({ commission_pct: pct, plan }),
+      body: JSON.stringify({ commission_pct: pct }),
     });
     if (!r.ok) {
       const err = await r.json().catch(() => ({}));
       throw new Error(err.detail || 'Update failed');
     }
     const msgEl = document.getElementById('shopsMsg');
-    msgEl.textContent = `✅ Updated ${shopName}: ${pct}% commission (${plan} plan)`;
+    msgEl.textContent = `✅ Updated ${shopName}: ${pct}% commission`;
     msgEl.style.display = 'block';
     setTimeout(() => { msgEl.style.display = 'none'; }, 3500);
     loadShops();

@@ -1,0 +1,120 @@
+"""The shop PC app, made for one shop.
+
+The released app (a zip built by the "Build shop PC app" GitHub workflow) is kept here for a few hours.
+For each download we copy it and add a config.ini holding this shop's address and key, so the owner
+never types anything: unzip, double-click PrintQ.
+"""
+import configparser
+import io
+import os
+import re
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+import requests
+from fastapi import HTTPException, Request
+
+from app.auth import sign_agent_download
+from app.config import settings
+
+CACHE_HOURS = 6
+APP_EXE = "PrintQ.exe"
+
+
+class AppNotReady(Exception):
+    pass
+
+
+def _cache_path() -> Path:
+    return Path(settings.UPLOAD_DIR) / "_shop_pc_app.zip"
+
+
+def _download(url: str, dest: Path) -> None:
+    with requests.get(url, timeout=(10, 120), stream=True) as r:
+        r.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
+
+
+def _find_app_folder(names: list[str]) -> str | None:
+    """'' or 'PrintQ-ShopPC/' - where PrintQ.exe sits inside the zip - or None when it is not there."""
+    for n in names:
+        if n.rsplit("/", 1)[-1].lower() == APP_EXE.lower():
+            return n[: len(n) - len(APP_EXE)]
+    return None
+
+
+def base_zip() -> Path:
+    """The released app on disk. Re-fetched after a few hours; an older copy is used if GitHub is unreachable."""
+    path = _cache_path()
+    if path.exists() and time.time() - path.stat().st_mtime < CACHE_HOURS * 3600:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    try:
+        _download(settings.AGENT_APP_ZIP_URL, part)
+        if not zipfile.is_zipfile(part):
+            raise ValueError("the download is not a zip")
+        with zipfile.ZipFile(part) as z:
+            if _find_app_folder(z.namelist()) is None:
+                raise ValueError(f"the zip has no {APP_EXE}")
+        os.replace(part, path)
+    except Exception:
+        part.unlink(missing_ok=True)
+        if path.exists():
+            return path
+        raise AppNotReady("The shop PC app is not ready yet.")
+    return path
+
+
+def server_address(request: Request) -> str:
+    """The web address the shop PC should talk to: BASE_URL when set properly, else the one the owner is using."""
+    configured = (settings.BASE_URL or "").strip().rstrip("/")
+    if re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", configured) and not re.search(r"localhost|127\.0\.0\.1", configured):
+        return configured
+    host = (request.headers.get("host") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", host):
+        raise HTTPException(status_code=400, detail="Bad address")
+    proto = request.url.scheme
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if forwarded in ("http", "https"):
+            proto = forwarded
+    return f"{proto}://{host}"
+
+
+def build_shop_zip(shop, server_url: str) -> Path:
+    """A temporary zip: the released app plus this shop's config.ini. The caller deletes the file."""
+    cfg = configparser.ConfigParser()
+    cfg["server"] = {"url": server_url, "api_key": shop.api_key}
+    cfg["agent"] = {"poll_interval": "5", "separator_page": "true", "auto_whatsapp": "false", "auto_collect_seconds": "1800"}
+    text = io.StringIO()
+    cfg.write(text)
+    with zipfile.ZipFile(base_zip()) as src:
+        folder = _find_app_folder(src.namelist()) or ""
+        fd, tmp = tempfile.mkstemp(suffix=".zip")
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as out:
+                for item in src.infolist():
+                    if item.is_dir() or item.filename == f"{folder}config.ini":
+                        continue
+                    out.writestr(item, src.read(item), compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+                out.writestr(f"{folder}config.ini", text.getvalue())
+        except Exception:
+            os.unlink(tmp)
+            raise
+    return Path(tmp)
+
+
+def download_link(shop_id: int) -> dict:
+    """Checks the app is available (fetching it if needed) and returns the short-lived download address."""
+    try:
+        base_zip()
+    except AppNotReady:
+        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
+    sig, exp = sign_agent_download(shop_id)
+    return {"url": f"/api/agent/download/{shop_id}?exp={exp}&sig={sig}", "expires_minutes": 10}

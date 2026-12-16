@@ -4066,15 +4066,20 @@ def test_admin_signup_screen_follows_the_admin_security_rules():
     assert "data-action=\"approve\"" in js and "data-action=\"reject\"" in js
 
 
-def test_dashboard_has_one_place_to_connect_the_shop_pc():
-    """Owners connect the shop PC from Settings: a code, the server address, and a live 'connected' line."""
+def test_dashboard_connects_the_shop_pc_with_one_download_button():
+    """Owners connect the shop PC from Settings: one button, no codes or typing, and a live 'connected' line."""
     import pathlib
     html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
-    for needle in ('id="connect-card"', 'id="cp-get"', 'id="cp-status"', "/api/dashboard/shop/pairing-code",
-                   "--setup --server"):
+    for needle in ('id="connect-card"', 'id="cp-get"', 'id="cp-status"', "/api/dashboard/shop/agent-download"):
         assert needle in html, needle
-    assert "dash-pair-box" not in html            # the old hidden button in the QR tab is gone
-    assert "PrintQ-ShopPC.zip" in html
+    for gone in ("cp-code", "cp-url", "dash-pair-box", "setup.bat"):
+        assert gone not in html, gone
+
+
+def test_admin_can_download_the_pc_app_from_the_shops_list():
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert 'data-action="pc-app"' in js and "/agent-download" in js and "onclick=" not in js
 
 
 def test_admin_page_has_no_plan_picker():
@@ -4082,3 +4087,146 @@ def test_admin_page_has_no_plan_picker():
     front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
     assert "shopPlan" not in (front / "admin.html").read_text(encoding="utf-8")
     assert "plan-${" not in (front / "admin.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# One download for the shop PC: the server puts this shop's address and key inside the app zip
+# ---------------------------------------------------------------------------
+
+def _fake_app_zip(path):
+    import zipfile
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ-windowless-app")
+        z.writestr("PrintQ-ShopPC/PrintQ-debug.exe", b"MZ-app-with-window")
+        z.writestr("PrintQ-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
+        z.writestr("PrintQ-ShopPC/README.txt", "double-click PrintQ")
+
+
+@pytest.fixture
+def app_zip(monkeypatch):
+    """A pretend 'latest release' so no test touches the internet. Starts with nothing cached."""
+    from app import agent_bundle
+    cache = agent_bundle._cache_path()
+    cache.unlink(missing_ok=True)
+    calls = []
+
+    def fake_download(url, dest):
+        calls.append(url)
+        _fake_app_zip(dest)
+
+    monkeypatch.setattr(agent_bundle, "_download", fake_download)
+    yield calls
+    cache.unlink(missing_ok=True)
+
+
+def _read_zip(content: bytes) -> dict:
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(content))
+    return {n: z.read(n) for n in z.namelist()}
+
+
+def test_shop_pc_app_zip_has_the_shops_address_and_key_inside(app_zip):
+    import configparser
+    shop = _new_shop("pcapp")
+    auth = _login(shop)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert r.status_code == 200, r.text
+    link = r.json()["url"]
+    assert link.startswith("/api/agent/download/")
+    got = requests.get(BASE + link)
+    assert got.status_code == 200 and got.headers["content-type"] == "application/zip"
+    assert "attachment" in got.headers["content-disposition"] and shop["slug"] in got.headers["content-disposition"]
+    files = _read_zip(got.content)
+    assert files["PrintQ-ShopPC/PrintQ.exe"] == b"MZ-windowless-app"
+    assert files["PrintQ-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
+    cfg = configparser.ConfigParser()
+    cfg.read_string(files["PrintQ-ShopPC/config.ini"].decode())
+    assert cfg["server"]["api_key"] == shop["key"]
+    assert cfg["server"]["url"] == BASE                       # no BASE_URL set in tests: the address the owner used
+    assert cfg["agent"]["auto_collect_seconds"] == "1800" and cfg["agent"]["separator_page"] == "true"
+    assert len(app_zip) == 1                                  # downloaded once ...
+    requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert len(app_zip) == 1                                  # ... then served from the saved copy
+
+
+def test_shop_pc_app_link_is_private_short_lived_and_per_shop(app_zip):
+    import time as _t
+    from app.auth import sign_agent_download
+    a = _new_shop("pcapp-a")
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-download").status_code == 401
+    link = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(a)).json()["url"]
+    sid, query = link.rsplit("/", 1)[1].split("?")
+    assert requests.get(BASE + link).status_code == 200
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?{query[:-3]}abc").status_code == 403     # forged signature
+    other = int(sid) + 1000
+    assert requests.get(f"{BASE}/api/agent/download/{other}?{query}").status_code in (403, 404)      # another shop
+    sig, exp = sign_agent_download(int(sid), expires_seconds=-5)
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?exp={exp}&sig={sig}").status_code == 403  # expired
+
+
+def test_admin_can_make_the_pc_app_for_any_shop_but_owners_cannot(app_zip):
+    shop = _new_shop("pcapp-adm")
+    admin = _admin_session(_new_admin("pcapp"))
+    sid = shop["id"]
+    r = admin.post(f"{BASE}/api/admin/shops/{sid}/agent-download")
+    assert r.status_code == 200, r.text
+    files = _read_zip(requests.get(BASE + r.json()["url"]).content)
+    assert shop["key"] in files["PrintQ-ShopPC/config.ini"].decode()
+    r = requests.post(f"{BASE}/api/admin/shops/{sid}/agent-download", headers=_login(shop))
+    assert r.status_code in (401, 403)
+    assert admin.post(f"{BASE}/api/admin/shops/999999/agent-download").status_code == 404
+
+
+def test_shop_pc_app_not_published_yet_is_explained(monkeypatch):
+    from app import agent_bundle
+    agent_bundle._cache_path().unlink(missing_ok=True)
+
+    def offline(url, dest):
+        raise requests.ConnectionError("github unreachable")
+
+    monkeypatch.setattr(agent_bundle, "_download", offline)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(_new_shop("pcapp-none")))
+    assert r.status_code == 503 and "not ready" in r.json()["detail"].lower()
+
+
+def test_an_older_saved_copy_is_still_served_when_github_is_down(app_zip, monkeypatch):
+    import os as _os
+    import time as _t
+    from app import agent_bundle
+    shop = _new_shop("pcapp-old")
+    auth = _login(shop)
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).status_code == 200
+    old = _t.time() - 30 * 3600
+    _os.utime(agent_bundle._cache_path(), (old, old))
+
+    def offline(url, dest):
+        raise requests.ConnectionError("github unreachable")
+
+    monkeypatch.setattr(agent_bundle, "_download", offline)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert r.status_code == 200 and requests.get(BASE + r.json()["url"]).status_code == 200
+
+
+def test_a_download_that_is_not_the_app_is_never_kept(monkeypatch):
+    from app import agent_bundle
+    agent_bundle._cache_path().unlink(missing_ok=True)
+    monkeypatch.setattr(agent_bundle, "_download", lambda url, dest: dest.write_bytes(b"<html>404 not found</html>"))
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(_new_shop("pcapp-bad")))
+    assert r.status_code == 503 and not agent_bundle._cache_path().exists()
+
+
+def test_a_shop_still_waiting_for_approval_gets_no_app(app_zip):
+    from app.models import Shop
+    shop = _new_shop("pcapp-pend")
+    db = _Session()
+    try:
+        s = db.query(Shop).filter(Shop.slug == shop["slug"]).one()
+        sid = s.id
+        s.is_active, s.signup_status = False, "pending"
+        db.commit()
+    finally:
+        db.close()
+    from app.auth import sign_agent_download
+    sig, exp = sign_agent_download(sid)
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?exp={exp}&sig={sig}").status_code in (403, 404)

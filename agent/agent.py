@@ -46,6 +46,14 @@ import requests
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CONFIG_FILE = Path(os.environ["PRINTQ_CONFIG"]) if os.environ.get("PRINTQ_CONFIG") else (BASE_DIR / "config.ini")
 
+def _native_message(title: str, text: str) -> None:
+    """A Windows pop-up box. It waits until closed, so show_message() runs it on its own thread."""
+    try:
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40 | 0x10000 | 0x40000)   # info icon, in front
+    except Exception:
+        pass
+
+
 def load_config() -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
     if CONFIG_FILE.exists():
@@ -57,9 +65,21 @@ def load_config() -> configparser.ConfigParser:
         cfg["agent"] = {"poll_interval": "3", "max_backoff": "60", "separator_page": "true"}
         return cfg
     logging.critical("config.ini not found next to agent. Run with --setup first. Exiting.")
+    if getattr(sys, "frozen", False) and platform.system() == "Windows":      # no black window: say it in a box
+        _native_message("PrintQ has no shop settings",
+                        "This copy of PrintQ does not know which shop it belongs to.\n\n"
+                        "Open your PrintQ page, tap Download for the shop PC, and use that app instead.")
     sys.exit(1)
 
 CFG = load_config()
+
+
+def _beside_config(p: str) -> Path:
+    """A relative path in config.ini means 'next to config.ini'. Windows start-up tasks begin in
+    C:\\Windows\\System32, so a plain ./cache or ./agent.log would be written there."""
+    path = Path(p)
+    return path if path.is_absolute() else CONFIG_FILE.parent / path
+
 
 SERVER_URL      = CFG["server"]["url"].rstrip("/")
 API_KEY         = CFG["server"]["api_key"]
@@ -84,11 +104,11 @@ AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 1800))
 # Customers usually pay after they get the print, so unpaid orders are collected too (they stay under "Unpaid").
 AUTO_COLLECT_UNPAID = CFG["agent"].get("auto_collect_unpaid", "true").strip().lower() in ("1", "true", "yes", "on")
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
-CACHE_DIR           = Path(CFG["agent"].get("cache_dir", "./cache"))
+CACHE_DIR           = _beside_config(CFG["agent"].get("cache_dir", "./cache"))
 # Readable copy of every order file ("Charan_2026-12-11_16-32_H-006.pdf") in cache/orders, deleted after 24 h
 NAMED_COPIES        = CFG["agent"].get("named_copies", "true").strip().lower() in ("1", "true", "yes", "on")
-DB_PATH             = Path(CFG["agent"].get("db_path", "./agent_state.db"))
-LOG_FILE            = CFG["agent"].get("log_file", "./agent.log")
+DB_PATH             = _beside_config(CFG["agent"].get("db_path", "./agent_state.db"))
+LOG_FILE            = str(_beside_config(CFG["agent"].get("log_file", "./agent.log")))
 # Several printers print at the same time (one worker per printer). false = one file at a time.
 PARALLEL_PRINTERS   = CFG["agent"].get("parallel_printers", "true").strip().lower() in ("1", "true", "yes", "on")
 MAX_PENDING_PER_PRINTER = max(1, int(CFG["agent"].get("max_pending_per_printer", 2)))
@@ -781,6 +801,55 @@ def build_printers_payload(health: dict) -> list[dict]:
     return out
 
 
+def show_message(title: str, text: str) -> None:
+    """A plain Windows pop-up (shown on its own thread so printing is never held up). Elsewhere it only goes to the log."""
+    log.info("%s - %s", title, text.replace("\n", " "))
+    if not IS_WINDOWS:
+        return
+
+    threading.Thread(target=_native_message, args=(title, text), daemon=True).start()
+
+
+_welcome_done = False
+_bad_key_warned = False
+
+
+def on_first_connect() -> None:
+    """The first time the downloaded app reaches the server: start with Windows and tell the owner it works.
+    Only for the packaged app (a developer running agent.py is not touched), and only once (flag in config.ini)."""
+    global _welcome_done
+    if _welcome_done or not getattr(sys, "frozen", False):
+        return
+    _welcome_done = True
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_FILE)
+    if cfg.get("agent", "welcomed", fallback="false").strip().lower() == "true":
+        return
+    install_autostart()
+    try:
+        if not cfg.has_section("agent"):
+            cfg.add_section("agent")
+        cfg["agent"]["welcomed"] = "true"
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            cfg.write(f)
+    except OSError as e:
+        log.warning("Could not save the welcome flag: %s", e)
+    show_message("PrintQ is connected",
+                 "PrintQ is connected to your shop.\n\nOrders will now print by themselves. "
+                 "You can close this message.\n\nKeep this PC switched on during shop hours. "
+                 "PrintQ starts by itself whenever Windows starts.")
+
+
+def on_bad_key() -> None:
+    global _bad_key_warned
+    if _bad_key_warned:
+        return
+    _bad_key_warned = True
+    show_message("PrintQ cannot sign in",
+                 "This PrintQ app is out of date, or the shop has been switched off.\n\n"
+                 "Open your PrintQ page, tap Download for the shop PC again, and use the new app instead of this one.")
+
+
 def maybe_heartbeat(
     force: bool = False,
     pause_reason: Optional[str] = None,
@@ -816,6 +885,9 @@ def maybe_heartbeat(
             except Exception as e:
                 log.debug("Heartbeat reply not applied: %s", e)
             log.debug("Heartbeat sent (paused=%s)", bool(pause_reason))
+            on_first_connect()
+        elif r is not None and r.status_code in (401, 403):
+            on_bad_key()
         elif force and conn is not None:
             enqueue_sync(conn, "POST", "/api/jobs/heartbeat", payload)
 
@@ -2338,7 +2410,7 @@ def install_autostart():
         return
     exe_path = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
-        windowless = exe_path.with_name("PrintQAgentBackground.exe")     # no black window to close by mistake
+        windowless = exe_path.with_name("PrintQ.exe")     # the one without a black window to close by mistake
         cmd = f'"{windowless if windowless.exists() else exe_path}"'
     else:
         script_path = Path(__file__).resolve()

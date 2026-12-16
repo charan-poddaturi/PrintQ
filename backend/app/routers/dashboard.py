@@ -639,6 +639,17 @@ def get_qr_data(
     }
 
 
+@router.post("/shop/agent-download")
+def dashboard_shop_pc_app_link(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """A 10-minute link that downloads the shop PC app with this shop's settings already inside."""
+    shop = _require_shop(current_user, db)
+    from app.agent_bundle import download_link
+    return download_link(shop.id)
+
+
 @router.post("/shop/pairing-code")
 def dashboard_generate_pairing_code(
     current_user: User = Depends(get_current_user),

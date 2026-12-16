@@ -78,12 +78,12 @@ def test_unreachable_server_is_explained(quick, monkeypatch, capsys):
 
 
 def test_autostart_uses_the_windowless_app_so_no_black_window_can_be_closed(monkeypatch, tmp_path):
-    """Windows start-up must run PrintQAgentBackground.exe when it sits next to the app."""
-    (tmp_path / "PrintQAgent.exe").write_bytes(b"x")
-    (tmp_path / "PrintQAgentBackground.exe").write_bytes(b"x")
+    """Windows start-up must run the windowless PrintQ.exe when it sits next to the one that was opened."""
+    (tmp_path / "PrintQ-debug.exe").write_bytes(b"x")
+    (tmp_path / "PrintQ.exe").write_bytes(b"x")
     monkeypatch.setattr(ag, "IS_WINDOWS", True)
     monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQAgent.exe"))
+    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQ-debug.exe"))
     ran = []
 
     class _Ok:
@@ -91,14 +91,14 @@ def test_autostart_uses_the_windowless_app_so_no_black_window_can_be_closed(monk
 
     monkeypatch.setattr(ag.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or _Ok())
     ag.install_autostart()
-    assert "PrintQAgentBackground.exe" in ran[0][-1]
+    assert "PrintQ.exe" in ran[0][-1]
 
 
 def test_autostart_falls_back_to_the_normal_app_when_there_is_no_windowless_one(monkeypatch, tmp_path):
-    (tmp_path / "PrintQAgent.exe").write_bytes(b"x")
+    (tmp_path / "PrintQ-debug.exe").write_bytes(b"x")
     monkeypatch.setattr(ag, "IS_WINDOWS", True)
     monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQAgent.exe"))
+    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQ-debug.exe"))
     ran = []
 
     class _Ok:
@@ -106,4 +106,4 @@ def test_autostart_falls_back_to_the_normal_app_when_there_is_no_windowless_one(
 
     monkeypatch.setattr(ag.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or _Ok())
     ag.install_autostart()
-    assert ran[0][-1].strip('"').endswith("PrintQAgent.exe")
+    assert ran[0][-1].strip('"').endswith("PrintQ-debug.exe")

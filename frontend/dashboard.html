@@ -446,25 +446,16 @@
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="connect-card">
       <div class="card-title">Connect your shop PC</div>
-      <div id="cp-status" style="font-size:13px;font-weight:600;margin-bottom:10px;">Checking…</div>
-      <ol style="font-size:13px;color:var(--grey-600);line-height:1.6;padding-left:18px;margin-bottom:12px;">
-        <li>On the shop PC, <a id="cp-download" href="#" target="_blank" rel="noopener" style="color:var(--accent,#2563EB);font-weight:600;">download the PrintQ app</a> and unzip it. It has everything the PC needs.</li>
-        <li>Open the unzipped folder and double-click <b>setup.bat</b>.</li>
-        <li>It asks for the two values below. Type or paste them.</li>
-        <li>When this page says <b>connected</b>, your printers appear below. Tick the ones you use.</li>
+      <div id="cp-status" style="font-size:14px;font-weight:600;margin-bottom:12px;">Checking…</div>
+      <div style="font-size:14px;color:var(--grey-600);margin-bottom:10px;">Open this page <b>on the shop PC</b>, then:</div>
+      <button type="button" class="btn btn-primary" id="cp-get" style="font-size:16px;padding:14px 20px;">⬇ Download PrintQ for this shop</button>
+      <div id="cp-err" style="display:none;color:var(--red);font-size:13px;margin-top:8px;"></div>
+      <ol style="font-size:14px;color:var(--grey-600);line-height:1.7;padding-left:20px;margin-top:14px;">
+        <li>Open the file you just downloaded and choose <b>Extract all</b>.</li>
+        <li>Open the new folder and double-click <b>PrintQ</b>.</li>
+        <li>A box says <b>“PrintQ is connected”</b>. Click OK. Done.</li>
       </ol>
-      <button type="button" class="btn btn-primary" id="cp-get">Get my code</button>
-      <div id="cp-out" style="display:none;margin-top:12px;">
-        <div style="font-size:12px;color:var(--grey-500);">Server address</div>
-        <div style="display:flex;gap:8px;align-items:center;margin:2px 0 10px;"><code id="cp-url" style="font-size:15px;font-weight:700;word-break:break-all;"></code> <button type="button" class="btn btn-secondary" data-copy="cp-url">Copy</button></div>
-        <div style="font-size:12px;color:var(--grey-500);">One-time code <span id="cp-exp"></span></div>
-        <div style="display:flex;gap:8px;align-items:center;margin:2px 0 10px;"><code id="cp-code" style="font-size:20px;font-weight:800;letter-spacing:.04em;"></code> <button type="button" class="btn btn-secondary" data-copy="cp-code">Copy</button></div>
-        <details style="font-size:12px;color:var(--grey-600);">
-          <summary style="cursor:pointer;">Faster: one line instead of setup.bat</summary>
-          <div style="margin-top:6px;">Open the folder, type <b>cmd</b> in its address bar, press Enter, then paste:</div>
-          <div style="display:flex;gap:8px;align-items:flex-start;margin-top:4px;"><code id="cp-cmd" style="font-size:12px;word-break:break-all;"></code> <button type="button" class="btn btn-secondary" data-copy="cp-cmd">Copy</button></div>
-        </details>
-      </div>
+      <div style="font-size:12px;color:var(--grey-500);">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. This page turns green when the PC is connected, and your printers appear below.</div>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="printers-card">
@@ -2072,13 +2063,11 @@
   /* ══════════════════════════════════
      CONNECT SHOP PC  (Settings tab)
   ═══════════════════════════════════ */
-  const AGENT_ZIP = 'https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip';
   let cpTimer = null, cpStopAt = 0;
 
   async function cpCheck() {
     const el = document.getElementById('cp-status');
     if (!el) return;
-    document.getElementById('cp-download').href = AGENT_ZIP;
     try {
       const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
       if (!res.ok) throw new Error('x');
@@ -2099,42 +2088,32 @@
 
   function cpStopPolling() { if (cpTimer) { clearInterval(cpTimer); cpTimer = null; } }
 
-  async function cpGetCode() {
+  async function cpDownload() {
     const btn = document.getElementById('cp-get');
+    const err = document.getElementById('cp-err');
+    err.style.display = 'none';
     btn.disabled = true;
     try {
-      const res = await fetch('/api/dashboard/shop/pairing-code', { method: 'POST', headers: authHeaders() });
+      const res = await fetch('/api/dashboard/shop/agent-download', { method: 'POST', headers: authHeaders() });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not make a code');
-      document.getElementById('cp-url').textContent = location.origin;
-      document.getElementById('cp-code').textContent = data.pairing_code;
-      document.getElementById('cp-exp').textContent = '(works once, for 15 minutes)';
-      document.getElementById('cp-cmd').textContent = 'PrintQAgent.exe --setup --server ' + location.origin + ' --code ' + data.pairing_code;
-      document.getElementById('cp-out').style.display = 'block';
-      btn.textContent = 'Get a new code';
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not start the download');
+      window.location.href = data.url;           // a zip: the browser saves it and this page stays open
+      btn.textContent = '⬇ Download again';
       cpStopPolling();
-      cpStopAt = Date.now() + 15 * 60 * 1000;
+      cpStopAt = Date.now() + 30 * 60 * 1000;
       cpTimer = setInterval(() => {
         if (Date.now() > cpStopAt || !document.getElementById('tab-settings').classList.contains('active')) { cpStopPolling(); return; }
         cpCheck();
       }, 5000);
     } catch (e) {
-      const el = document.getElementById('cp-status');
-      el.style.color = 'var(--red)';
-      el.textContent = e.message;
+      err.textContent = e.message;
+      err.style.display = 'block';
     } finally {
       btn.disabled = false;
     }
   }
 
-  document.getElementById('cp-get').addEventListener('click', cpGetCode);
-  document.getElementById('connect-card').addEventListener('click', async (ev) => {
-    const b = ev.target.closest('button[data-copy]');
-    if (!b) return;
-    const text = document.getElementById(b.dataset.copy).textContent;
-    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied ✓'; } catch (_) { b.textContent = 'Select and copy'; }
-    setTimeout(() => { b.textContent = 'Copy'; }, 2000);
-  });
+  document.getElementById('cp-get').addEventListener('click', cpDownload);
 
   /* ── Unauth handler ── */
   function handleUnauth() {

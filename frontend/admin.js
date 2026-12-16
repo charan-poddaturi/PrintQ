@@ -157,6 +157,7 @@ async function loadShops() {
           : '<span class="badge badge-red">Disabled</span>'}</td>
         <td>${esc(fmtDate(s.created_at))}</td>
         <td style="white-space:nowrap">
+          <button type="button" class="btn btn-sm btn-primary" data-action="pc-app" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💻 PC app</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="reset-pw" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔒 Reset password</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="save-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💾 Save</button>
@@ -269,6 +270,18 @@ async function newPairingCode(shopId, shopName) {
     alert(`One-time pairing code for ${shopName} (valid 15 min, single use):\n\n${d.pairing_code}`);
   } catch (e) {
     alert('Error: ' + e.message);
+  }
+}
+
+// Download the shop PC app with this shop's settings inside (open /admin on the shop PC, tap this, unzip, double-click PrintQ).
+async function downloadPcApp(shopId, shopName) {
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/agent-download`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not start the download');
+    window.location.href = d.url;
+  } catch (e) {
+    alert(`Error for ${shopName}: ${e.message}`);
   }
 }
 
@@ -470,6 +483,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = e.target.closest('button[data-action]');
     if (!btn) return;
     const id = Number(btn.dataset.shopId);
+    if (btn.dataset.action === 'pc-app') downloadPcApp(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'pair-code') newPairingCode(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'reset-pw') resetOwnerPassword(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'save-shop') saveShopTerms(id, btn.dataset.shopName || '');

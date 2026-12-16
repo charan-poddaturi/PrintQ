@@ -1,6 +1,7 @@
 name: Build shop PC app
 
-# Builds the Windows app the shop owner downloads (the link in Dashboard > Settings > Connect your shop PC).
+# Builds the Windows app and publishes PrintQ-ShopPC.zip as the latest release. The PrintQ server downloads this zip,
+# adds each shop's own config.ini, and hands it to the owner (Dashboard > Settings > Connect your shop PC).
 # Run it by hand: GitHub > Actions > "Build shop PC app" > Run workflow.
 on:
   workflow_dispatch:
@@ -18,14 +19,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build PrintQAgent.exe and PrintQAgentBackground.exe
+      - name: Build PrintQ.exe (no window) and PrintQ-debug.exe (with window, for support)
         shell: pwsh
         working-directory: agent
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements_agent.txt pyinstaller==6.11.1
-          pyinstaller --onefile --name PrintQAgent --hidden-import win32api --hidden-import win32print agent.py
-          pyinstaller --onefile --noconsole --name PrintQAgentBackground --hidden-import win32api --hidden-import win32print agent.py
+          pyinstaller --onefile --noconsole --name PrintQ --hidden-import win32api --hidden-import win32print agent.py
+          pyinstaller --onefile --name PrintQ-debug --hidden-import win32api --hidden-import win32print agent.py
 
       - name: Get SumatraPDF (the free PDF printer the app uses)
         shell: pwsh
@@ -38,8 +39,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path PrintQ-ShopPC | Out-Null
-          Copy-Item agent/dist/PrintQAgent.exe, agent/dist/PrintQAgentBackground.exe PrintQ-ShopPC/
-          Copy-Item agent/setup.bat, agent/start.bat PrintQ-ShopPC/
+          Copy-Item agent/dist/PrintQ.exe, agent/dist/PrintQ-debug.exe PrintQ-ShopPC/
           Copy-Item agent/README_SHOP_PC.txt PrintQ-ShopPC/README.txt
           $sumatra = Get-ChildItem sumatra -Filter "SumatraPDF*.exe" | Select-Object -First 1
           if (-not $sumatra) { throw "SumatraPDF.exe not found in the download" }
@@ -53,4 +53,4 @@ jobs:
         run: |
           gh release view shop-pc-app *> $null
           if ($LASTEXITCODE -eq 0) { gh release delete shop-pc-app --yes --cleanup-tag }
-          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for the shop PC. Download PrintQ-ShopPC.zip, unzip, double-click setup.bat." --target $env:GITHUB_SHA --latest
+          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for shop PCs. Shop owners do not download this directly: the PrintQ dashboard gives each shop its own copy with the settings inside." --target $env:GITHUB_SHA --latest

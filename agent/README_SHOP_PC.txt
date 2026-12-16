@@ -1,12 +1,12 @@
 PrintQ - shop PC app
 
-1. Double-click  setup.bat
-2. Type the two things your PrintQ dashboard shows you:
-   Dashboard > Settings > Connect your shop PC > Get my code
-   (the server address and the one-time code)
-3. Double-click  start.bat  and leave it running.
+1. Right-click this zip and choose "Extract all", then open the new folder.
+2. Double-click  PrintQ
+   (If Windows says "Windows protected your PC": click "More info", then "Run anyway".)
+3. A box says "PrintQ is connected". Click OK. That's all.
 
-When the dashboard says "Shop PC connected", open Settings > Printers and tick the printers you use.
-Orders then print by themselves.
+PrintQ starts by itself whenever Windows starts. Keep this PC on during shop hours.
+Orders print by themselves. Your PrintQ page shows "Shop PC connected" in green.
 
-Problem? Run  PrintQAgent.exe --test-print  to print a test page.
+Problem? Open  PrintQ-debug  instead: it shows a window with what is happening.
+Test the printer:  PrintQ-debug.exe --test-print

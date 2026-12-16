@@ -166,6 +166,20 @@ def verify_file_token(file_id: int, sig: str, exp: int) -> bool:
     return safe_equal(expected, sig)
 
 
+def sign_agent_download(shop_id: int, expires_seconds: int = 600) -> tuple[str, int]:
+    """Signature for the short-lived link that downloads one shop's PC app (the zip has the shop's key inside)."""
+    exp = int(time.time()) + expires_seconds
+    sig = hmac.new(settings.SECRET_KEY.encode(), f"agentdl:{shop_id}:{exp}".encode(), hashlib.sha256).hexdigest()
+    return sig, exp
+
+
+def verify_agent_download(shop_id: int, sig: str, exp: int) -> bool:
+    if not sig or exp < int(time.time()):
+        return False
+    expected = hmac.new(settings.SECRET_KEY.encode(), f"agentdl:{shop_id}:{exp}".encode(), hashlib.sha256).hexdigest()
+    return safe_equal(expected, sig)
+
+
 PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"  # excludes 0, O, 1, I, L
 PAIRING_SECRET_LEN = 8
 PAIRING_TTL_MINUTES = 15

@@ -206,6 +206,20 @@ def admin_reset_owner_password(
     return {"shop_id": shop.id, "owner_email": owner.email, "temp_password": temp_password}
 
 
+@router.post("/shops/{shop_id}/agent-download")
+def admin_shop_pc_app_link(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """A 10-minute link that downloads the shop PC app for this shop (for setting up a shop PC in person)."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    from app.agent_bundle import download_link
+    return download_link(shop.id)
+
+
 @router.post("/shops/{shop_id}/pairing-code")
 def admin_generate_pairing_code(
     shop_id: int,

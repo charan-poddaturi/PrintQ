@@ -4277,3 +4277,72 @@ def test_login_tokens_only_work_when_properly_signed_and_unexpired():
         hdr = {"Authorization": tok if tok.startswith("Bearer ") else "Bearer " + tok}
         r = requests.get(url, headers=hdr)
         assert r.status_code == 401, (name, r.status_code, r.text)
+
+
+def test_cors_is_closed_to_other_websites():
+    """Any website used to be allowed to call the API with the visitor's cookies. Now only same-site pages can."""
+    evil = "https://evil.example"
+    # preflight, as a browser sends it before a cross-site POST with the admin cookie
+    r = requests.options(
+        f"{BASE}/api/admin/shops",
+        headers={"Origin": evil, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-requested-with,content-type"},
+    )
+    for h in ("access-control-allow-origin", "access-control-allow-credentials"):
+        assert h not in {k.lower() for k in r.headers}, (h, dict(r.headers))
+    r = requests.get(f"{BASE}/health", headers={"Origin": evil})
+    assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
+
+
+def test_security_headers_on_pages_and_api():
+    for path in ("/health", "/admin", "/dashboard", "/api/network-info"):
+        r = requests.get(f"{BASE}{path}")
+        h = {k.lower(): v for k, v in r.headers.items()}
+        assert h.get("x-content-type-options") == "nosniff", path
+        assert h.get("x-frame-options") == "DENY", path
+        assert h.get("referrer-policy") == "strict-origin-when-cross-origin", path
+        assert h.get("cross-origin-opener-policy") == "same-origin", path
+        pp = h.get("permissions-policy", "")
+        for feature in ("camera=()", "microphone=()", "geolocation=()", "payment=()"):
+            assert feature in pp, (path, pp)
+        # HSTS belongs only on real https in production (a localhost/http run must not send it)
+        assert "strict-transport-security" not in h, path
+    # admin and dashboard pages must stay out of search engines
+    for path in ("/admin", "/dashboard"):
+        assert "noindex" in requests.get(f"{BASE}{path}").headers.get("X-Robots-Tag", ""), path
+    # sign-in answers carry a token: never let a browser or proxy keep them
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "nobody@x.y", "password": "wrong-password"})
+    assert "no-store" in r.headers.get("Cache-Control", "")
+
+
+def test_request_id_header_cannot_be_abused():
+    r = requests.get(f"{BASE}/health", headers={"X-Request-ID": "abc-123_OK"})
+    assert r.headers["X-Request-ID"] == "abc-123_OK"
+    for bad in ('x"><script>alert(1)</script>', "has space", "a" * 200, "caf\u00e9"):
+        try:
+            r = requests.get(f"{BASE}/health", headers={"X-Request-ID": bad})
+        except Exception:
+            continue  # the HTTP client itself refused to send it
+        got = r.headers["X-Request-ID"]
+        assert got != bad and 1 <= len(got) <= 64 and all(c.isalnum() or c in "-_." for c in got), (bad, got)
+
+
+def test_oversized_request_bodies_are_refused_early():
+    """A stranger could POST a huge JSON body to any endpoint and make the server read it all into memory."""
+    big = b'{"email":"a@b.co","password":"' + b"x" * (2 * 1024 * 1024) + b'"}'
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", data=big, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413, r.status_code
+
+    def stream():  # no Content-Length (chunked): the limit must hold while reading too
+        for _ in range(40):
+            yield b"x" * 65536
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", data=stream(), headers={"Content-Type": "application/json"})
+    assert r.status_code == 413, r.status_code
+    # normal-sized requests still work, and so do real uploads (covered by the upload tests)
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "nobody@x.y", "password": "wrong-password"})
+    assert r.status_code in (400, 401), r.status_code
+    # a chunk bigger than the allowed chunk size is refused before it is stored
+    init = requests.post(f"{BASE}/s/test-shop/upload-chunk/init", json={"filename": "big.pdf", "total_size": 100})
+    assert init.status_code == 200, init.text
+    uid = init.json()["upload_id"]
+    r = requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=b"x" * (5 * 1024 * 1024))
+    assert r.status_code in (400, 413), r.status_code

@@ -1,6 +1,8 @@
 import hashlib
 import json
+import math
 import os
+import re
 from datetime import datetime, timedelta, date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -26,6 +28,7 @@ from app.idempotency import (
     finish_idempotent,
 )
 from app.schemas import LoginRequest, TokenResponse
+from app.textclean import clean_text
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -38,14 +41,15 @@ AGENT_ONLINE_SECONDS = 30
 
 @router.post("/auth/login", response_model=TokenResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    check_login_allowed(request, body.email)
-    user = db.query(User).filter(User.email == body.email).first()
+    email = body.email.strip().lower()   # phones capitalise the first letter; sign-ups store lower case
+    check_login_allowed(request, email)
+    user = db.query(User).filter(func.lower(User.email) == email).first()
     if not user or not verify_password(body.password, user.hashed_password):
-        record_login_failure(request, body.email)
+        record_login_failure(request, email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="Account inactive")
-    clear_login_failures(request, body.email)
+    clear_login_failures(request, email)
 
     if user.shop_id:
         signup = db.query(Shop).filter(Shop.id == user.shop_id).first()
@@ -477,7 +481,7 @@ def daily_report(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     since = datetime.utcnow() - timedelta(days=days)
 
     jobs = (
@@ -530,7 +534,7 @@ def get_shop_settings(
         raise HTTPException(status_code=404, detail="Shop not found")
     now = datetime.utcnow()
     pair_active = bool(shop.pairing_code_hash and shop.pairing_code_expires_at and shop.pairing_code_expires_at > now)
-    return {
+    settings_out = {
         "id": shop.id,
         "name": shop.name,
         "shop_name": shop.name,
@@ -541,18 +545,76 @@ def get_shop_settings(
         "auto_print": bool(shop.auto_print),
         "min_order": shop.min_order or 0.0,
         "upi_id": shop.upi_id,
-        "api_key": shop.api_key,
-        "pairing_code_active": pair_active,
-        "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
-        "plan": shop.plan,
-        "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
-        "commission_pct": shop.commission_pct,
         "accepted_file_types": shop.accepted_file_types,
         "max_file_size_mb": shop.max_file_size_mb,
         "max_job_size_mb": shop.max_job_size_mb,
         "max_files_per_job": shop.max_files_per_job,
         "owner_email": shop.owner_email,
     }
+    if _is_owner(current_user):
+        # the shop's secret key, pairing and billing details are for the owner only
+        settings_out.update({
+            "api_key": shop.api_key,
+            "pairing_code_active": pair_active,
+            "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
+            "plan": shop.plan,
+            "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
+            "commission_pct": shop.commission_pct,
+        })
+    return settings_out
+
+
+# Counter staff may open/close the shop and switch auto-print; everything else is the owner's.
+_STAFF_SETTINGS = {"open", "is_open", "auto_print"}
+_UPI_ID = re.compile(r"^[A-Za-z0-9._-]{2,64}@[A-Za-z][A-Za-z0-9.-]{1,31}$")
+
+
+def _bad(detail: str):
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _valid_shop_name(value) -> str:
+    if not isinstance(value, str):
+        raise _bad("Shop name must be text.")
+    if len(value) > 200 or not 1 <= len(clean_text(value, 200)) <= 60:
+        raise _bad("Shop name must be 1 to 60 characters.")
+    return clean_text(value, 60)
+
+
+def _valid_logo_url(value):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > 300:
+        raise _bad("Logo link must be text of at most 300 characters.")
+    url = value.strip()
+    if re.search(r"[\s\x00-\x1f<>\"']", url):
+        raise _bad("Logo link has characters that are not allowed.")
+    if url.startswith("https://") or (url.startswith("/") and not url.startswith("//")):
+        return url
+    raise _bad("Logo link must start with https:// (or be a path on this site).")
+
+
+def _valid_flag(value, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise _bad(f"{name} must be true or false.")
+    return value
+
+
+def _valid_min_order(value) -> float:
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise _bad("min_order must be a number.")
+    if isinstance(value, bool) or not math.isfinite(amount) or not 0 <= amount <= 100000:
+        raise _bad("min_order must be between 0 and 100000.")
+    return amount
+
+
+def _valid_upi_id(value):
+    raw = str(value or "").strip() if not isinstance(value, (dict, list)) else "?"
+    if raw and not _UPI_ID.match(raw):
+        raise _bad("Invalid UPI ID format (expected e.g. shop@okicici)")
+    return raw or None
 
 
 # ---------------------------------------------------------------------------
@@ -571,28 +633,27 @@ def update_shop_settings(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
-    if "name" in body:
-        shop.name = body["name"]
-    elif "shop_name" in body:
-        shop.name = body["shop_name"]
+    if not _is_owner(current_user) and set(body) - _STAFF_SETTINGS:
+        raise HTTPException(status_code=403, detail="Only the shop owner can do this.")
+
+    # Check every value first, then apply, so a bad value never leaves half the settings changed.
+    changes: dict = {}
+    for key in ("name", "shop_name"):
+        if key in body:
+            changes["name"] = _valid_shop_name(body[key])
     if "logo_url" in body:
-        shop.logo_url = body["logo_url"]
-    if "open" in body:
-        shop.open = bool(body["open"])
-    elif "is_open" in body:
-        shop.open = bool(body["is_open"])
+        changes["logo_url"] = _valid_logo_url(body["logo_url"])
+    for key in ("open", "is_open"):
+        if key in body:
+            changes["open"] = _valid_flag(body[key], key)
     if "auto_print" in body:
-        shop.auto_print = bool(body["auto_print"])
+        changes["auto_print"] = _valid_flag(body["auto_print"], "auto_print")
     if "min_order" in body:
-        mo = float(body["min_order"])
-        if mo < 0:
-            raise HTTPException(status_code=422, detail="min_order cannot be negative")
-        shop.min_order = mo
+        changes["min_order"] = _valid_min_order(body["min_order"])
     if "upi_id" in body:
-        raw_upi = str(body["upi_id"] or "").strip()
-        if raw_upi and ("@" not in raw_upi or " " in raw_upi):
-            raise HTTPException(status_code=422, detail="Invalid UPI ID format (expected e.g. shop@okicici)")
-        shop.upi_id = raw_upi or None
+        changes["upi_id"] = _valid_upi_id(body["upi_id"])
+    for field, value in changes.items():
+        setattr(shop, field, value)
 
     db.commit()
     db.refresh(shop)
@@ -645,7 +706,7 @@ def dashboard_shop_pc_app_link(
     db: Session = Depends(get_db),
 ):
     """A 10-minute link that downloads the shop PC app with this shop's settings already inside."""
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     from app.agent_bundle import download_link
     return download_link(shop.id)
 
@@ -656,7 +717,7 @@ def dashboard_generate_pairing_code(
     db: Session = Depends(get_db),
 ):
     """Mint and show a fresh random 15-minute one-time pairing code on demand."""
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     from app.auth import generate_pairing_code
     code, exp = generate_pairing_code(shop, db)
     return {
@@ -676,6 +737,22 @@ def _require_shop(user: User, db: Session) -> Shop:
     shop = db.query(Shop).filter(Shop.id == user.shop_id).first()
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
+    return shop
+
+
+# Counter staff run the queue; only the owner (or a platform admin opened as a shop) may change prices,
+# payment details, the shop's secret key or see earnings history.
+OWNER_ROLES = ("owner", "shop_owner", "admin")
+
+
+def _is_owner(user: User) -> bool:
+    return (user.role or "") in OWNER_ROLES
+
+
+def _require_owner(user: User, db: Session) -> Shop:
+    shop = _require_shop(user, db)
+    if not _is_owner(user):
+        raise HTTPException(status_code=403, detail="Only the shop owner can do this.")
     return shop
 
 
@@ -716,7 +793,7 @@ def create_pricing_rule(
     db: Session = Depends(get_db),
 ):
     """Create a new pricing rule for the shop."""
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     color_mode = body.get("color_mode", "bw").lower()
     sides = body.get("sides", "single").lower()
     paper_size = body.get("paper_size", "A4").upper()
@@ -762,7 +839,7 @@ def update_pricing_rule(
     db: Session = Depends(get_db),
 ):
     """Update price or active state for a rule (must belong to user's shop)."""
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     rule = db.query(PricingRule).filter(
         PricingRule.id == rule_id,
         PricingRule.shop_id == shop.id,
@@ -792,7 +869,7 @@ def delete_pricing_rule(
     db: Session = Depends(get_db),
 ):
     """Delete a pricing rule."""
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     rule = db.query(PricingRule).filter(
         PricingRule.id == rule_id,
         PricingRule.shop_id == shop.id,
@@ -829,7 +906,7 @@ def create_binding_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     name = body.get("name", "").strip()
     if not name:
         raise HTTPException(status_code=422, detail="Name is required")
@@ -852,7 +929,7 @@ def update_binding_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     opt = db.query(BindingOption).filter(
         BindingOption.id == opt_id, BindingOption.shop_id == shop.id
     ).first()
@@ -875,7 +952,7 @@ def delete_binding_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     opt = db.query(BindingOption).filter(
         BindingOption.id == opt_id, BindingOption.shop_id == shop.id
     ).first()
@@ -912,7 +989,7 @@ def create_paper_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     name = body.get("name", "").strip()
     if not name:
         raise HTTPException(status_code=422, detail="Name is required")
@@ -937,7 +1014,7 @@ def update_paper_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     opt = db.query(PaperOption).filter(
         PaperOption.id == opt_id, PaperOption.shop_id == shop.id
     ).first()
@@ -963,7 +1040,7 @@ def delete_paper_option(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     opt = db.query(PaperOption).filter(
         PaperOption.id == opt_id, PaperOption.shop_id == shop.id
     ).first()
@@ -1011,7 +1088,7 @@ def commission_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    shop = _require_shop(current_user, db)
+    shop = _require_owner(current_user, db)
     entries = (
         db.query(CommissionLedger)
         .join(Job, CommissionLedger.job_id == Job.id)

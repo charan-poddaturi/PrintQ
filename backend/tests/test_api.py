@@ -4346,3 +4346,182 @@ def test_oversized_request_bodies_are_refused_early():
     uid = init.json()["upload_id"]
     r = requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=b"x" * (5 * 1024 * 1024))
     assert r.status_code in (400, 413), r.status_code
+
+
+def _staff_auth(shop: dict) -> dict:
+    """A counter-staff login (role 'staff') for an existing shop."""
+    from app.models import User
+    from app.auth import hash_password
+
+    email = f"staff-{secrets.token_hex(3)}@printq.local"
+    db = _Session()
+    try:
+        db.add(User(email=email, hashed_password=hash_password("staff-pw-1234"), role="staff", shop_id=shop["id"], is_active=True))
+        db.commit()
+    finally:
+        db.close()
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "staff-pw-1234"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def test_staff_cannot_use_owner_only_controls_but_can_run_the_counter():
+    shop = _new_shop("rbac")
+    owner = _login(shop)
+    staff = _staff_auth(shop)
+    d = f"{BASE}/api/dashboard"
+
+    # things owners create first, so staff can be tested against real ids
+    rule = requests.post(f"{d}/pricing/rules", headers=owner, json={"color_mode": "color", "sides": "single", "paper_size": "A3", "price_per_page": 12})
+    assert rule.status_code == 200, rule.text
+    rule_id = rule.json()["id"]
+    bind = requests.post(f"{d}/pricing/binding", headers=owner, json={"name": "Spiral", "price": 30})
+    assert bind.status_code == 200, bind.text
+    paper = requests.post(f"{d}/pricing/paper", headers=owner, json={"name": "Glossy", "price": 2})
+    assert paper.status_code == 200, paper.text
+
+    owner_only = [
+        ("patch", "/shop/settings", {"min_order": 5}),
+        ("post", "/shop/pairing-code", None),
+        ("post", "/shop/agent-download", None),
+        ("post", "/pricing/rules", {"color_mode": "color", "sides": "double", "paper_size": "A3", "price_per_page": 9}),
+        ("put", f"/pricing/rules/{rule_id}", {"price_per_page": 99}),
+        ("delete", f"/pricing/rules/{rule_id}", None),
+        ("post", "/pricing/binding", {"name": "Comb", "price": 20}),
+        ("put", f"/pricing/binding/{bind.json()['id']}", {"price": 1}),
+        ("delete", f"/pricing/binding/{bind.json()['id']}", None),
+        ("post", "/pricing/paper", {"name": "Matte", "price": 3}),
+        ("put", f"/pricing/paper/{paper.json()['id']}", {"price": 1}),
+        ("delete", f"/pricing/paper/{paper.json()['id']}", None),
+        ("get", "/commission", None),
+        ("get", "/reports/daily", None),
+    ]
+    for method, path, body in owner_only:
+        kw = {"json": body} if body is not None else {}
+        r = requests.request(method, d + path, headers=staff, **kw)
+        assert r.status_code == 403, (method, path, r.status_code, r.text)
+        assert "owner" in r.json()["detail"].lower(), r.text
+
+    # nothing was changed by those refused calls
+    rules = requests.get(f"{d}/pricing/rules", headers=owner).json()
+    rules = rules["rules"] if isinstance(rules, dict) else rules
+    assert any(x["id"] == rule_id and float(x["price_per_page"]) == 12 for x in rules)
+
+    # the counter keeps working for staff
+    for path in ("/queue", "/reports/today", "/printers", "/pricing/rules", "/pricing/binding", "/pricing/paper",
+                 "/shop/qr-data", "/shop/settings", "/agent/status"):
+        r = requests.get(d + path, headers=staff)
+        assert r.status_code == 200, (path, r.status_code, r.text)
+    # staff may open/close the shop and switch auto-print, but not touch anything else in the same call
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": False}).status_code == 200
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": True, "auto_print": True}).status_code == 200
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": True, "upi_id": "thief@okicici"}).status_code == 403
+    assert requests.get(f"{d}/shop/settings", headers=owner).json()["upi_id"] is None
+    # ... but the shop's secret key and pairing details are for owners only
+    staff_cfg = requests.get(f"{d}/shop/settings", headers=staff).json()
+    assert "api_key" not in staff_cfg and "pairing_code_active" not in staff_cfg and staff_cfg["slug"] == shop["slug"]
+    assert shop["key"] not in requests.get(f"{d}/shop/settings", headers=staff).text
+
+    # owners are unchanged: every owner-only call still works for them (and they still see the key)
+    assert requests.get(f"{d}/shop/settings", headers=owner).json()["api_key"] == shop["key"]
+    for method, path, body in owner_only:
+        kw = {"json": body} if body is not None else {}
+        r = requests.request(method, d + path, headers=owner, **kw)
+        if path == "/shop/agent-download":
+            assert r.status_code in (200, 503), (path, r.status_code, r.text)   # 503 = the app zip is not built in the test setup
+            continue
+        assert r.status_code in (200, 201, 204), (method, path, r.status_code, r.text)
+
+
+def test_admin_adds_shop_users_only_with_safe_roles_and_passwords():
+    shop = _new_shop("adduser")
+    s = _admin_session(_new_admin("adduser"))
+    url = f"{BASE}/api/admin/shops/{shop['id']}/users"
+    ok_email = f"counter-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"email": ok_email, "password": "long-enough-pw", "role": "admin"},       # never make a platform admin this way
+        {"email": ok_email, "password": "long-enough-pw", "role": "superuser"},
+        {"email": "not-an-email", "password": "long-enough-pw", "role": "staff"},
+        {"email": ok_email, "password": "short", "role": "staff"},
+        {"email": ok_email, "password": "x" * 80, "role": "staff"},                # bcrypt would silently cut this at 72 bytes
+        {"email": "a" * 130 + "@shop.example", "password": "long-enough-pw", "role": "staff"},
+        {"email": 123, "password": "long-enough-pw"},
+    ):
+        r = s.post(url, json=bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    good = s.post(url, json={"email": ok_email.upper(), "password": "long-enough-pw", "role": "staff"})
+    assert good.status_code == 200, good.text
+    assert good.json()["role"] == "staff" and good.json()["email"] == ok_email   # stored lower-case like sign-ups
+    dup = s.post(url, json={"email": ok_email, "password": "long-enough-pw", "role": "staff"})
+    assert dup.status_code == 409
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": ok_email, "password": "long-enough-pw"})
+    assert login.status_code == 200
+
+
+def test_shop_settings_reject_junk_and_keep_good_values():
+    shop = _new_shop("setval")
+    auth = _login(shop)
+    url = f"{BASE}/api/dashboard/shop/settings"
+    bad_values = [
+        {"name": ""}, {"name": "   "}, {"name": "x" * 61}, {"name": 123}, {"name": None},
+        {"shop_name": ""},
+        {"min_order": "abc"}, {"min_order": "nan"}, {"min_order": "inf"}, {"min_order": 10 ** 9}, {"min_order": -1}, {"min_order": None},
+        {"logo_url": "javascript:alert(1)"}, {"logo_url": "//evil.example/x.png"}, {"logo_url": "http://x.example/a.png"},
+        {"logo_url": "https://x.example/" + "a" * 400}, {"logo_url": 5},
+        {"upi_id": "a" * 200 + "@okicici"}, {"upi_id": "two words@okicici"}, {"upi_id": "<b>@okicici"},
+        {"open": "false"}, {"auto_print": "no"}, {"is_open": 5},
+    ]
+    for bad in bad_values:
+        r = requests.patch(url, headers=auth, json=bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    r = requests.patch(url, headers={**auth, "Content-Type": "application/json"}, data="[1,2,3]")
+    assert r.status_code in (400, 422), r.status_code
+    # nothing above changed the shop
+    cfg = requests.get(url, headers=auth).json()
+    assert cfg["name"] == "MP setval" and cfg["min_order"] == 0
+
+    good = {"name": "  Shree   Xerox & Prints  ", "min_order": 5.5, "logo_url": "https://cdn.example/logo.png",
+            "upi_id": "shree.xerox-1@okicici", "open": False, "auto_print": True}
+    r = requests.patch(url, headers=auth, json=good)
+    assert r.status_code == 200, r.text
+    cfg = requests.get(url, headers=auth).json()
+    assert cfg["name"] == "Shree Xerox & Prints"          # spaces tidied
+    assert cfg["min_order"] == 5.5 and cfg["upi_id"] == "shree.xerox-1@okicici" and cfg["open"] is False
+    assert requests.patch(url, headers=auth, json={"logo_url": "/static/logo.png"}).status_code == 200
+    assert requests.patch(url, headers=auth, json={"logo_url": ""}).status_code == 200
+    assert requests.get(url, headers=auth).json()["logo_url"] in (None, "")
+
+
+def test_sign_in_ignores_capital_letters_in_the_email():
+    """Phone keyboards capitalise the first letter; sign-ups store lower case. Both logins must still work."""
+    shop = _new_shop("caseemail")
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "  " + shop["email"].title() + " ", "password": shop["password"]})
+    assert r.status_code == 200, r.text
+    admin = _new_admin("caseemail")
+    r = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"].upper(), "password": admin["password"]})
+    assert r.status_code == 200, r.text
+    # a wrong password for a differently-capitalised email is still refused
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"].upper(), "password": "wrong-password"})
+    assert r.status_code == 401
+
+
+def test_admin_create_shop_rejects_bad_input():
+    s = _admin_session(_new_admin("mkshop"))
+    ok_email = f"owner-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"name": "", "owner_email": ok_email},
+        {"name": 5, "owner_email": ok_email},
+        {"name": "Fine Name", "owner_email": "nope"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": "abc"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": "nan"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": 99},
+        {"name": "!!!", "owner_email": ok_email},                       # no letters or digits: no web address possible
+        {"name": "Fine Name", "owner_email": "admin@printq.local"},      # already used by another account
+    ):
+        r = s.post(f"{BASE}/api/admin/shops", json=bad)
+        assert r.status_code in (409, 422), (bad, r.status_code, r.text)
+    r = s.post(f"{BASE}/api/admin/shops", json={"name": "  Good   Print  Shop ", "owner_email": ok_email.upper(), "slug": "../Weird Slug!"})
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert made["name"] == "Good Print Shop" and made["owner_email"] == ok_email
+    assert all(ch.isalnum() or ch == "-" for ch in made["slug"]) and made["slug"]

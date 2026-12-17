@@ -3,6 +3,7 @@ import string
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from slugify import slugify
 
@@ -17,26 +18,29 @@ from app.auth import (
     create_access_token,
     password_fingerprint,
     set_admin_cookie,
+    validate_new_password,
 )
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.schemas import LoginRequest
 from app.config import settings
+from app.textclean import clean_text, normalize_email
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 @router.post("/login")
 def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
-    check_login_allowed(request, body.email)
-    user = db.query(User).filter(User.email == body.email).first()
+    email = body.email.strip().lower()   # phones capitalise the first letter; sign-ups store lower case
+    check_login_allowed(request, email)
+    user = db.query(User).filter(func.lower(User.email) == email).first()
     if not user or not verify_password(body.password, user.hashed_password):
-        record_login_failure(request, body.email)
+        record_login_failure(request, email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="Account inactive")
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Platform admin account required")
-    clear_login_failures(request, body.email)
+    clear_login_failures(request, email)
 
     token = create_access_token({
         "sub": user.email, "role": user.role, "shop_id": None,
@@ -112,24 +116,33 @@ def create_shop(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    name = body.get("name")
-    owner_email = body.get("owner_email")
+    name = clean_text(body.get("name") or "", 60) if isinstance(body.get("name"), str) else ""
+    owner_email = normalize_email(body.get("owner_email"))
     slug = body.get("slug")
     commission_pct = body.get("commission_pct")
-    plan = body.get("plan") or "trial"
+    plan = body.get("plan")
+    plan = clean_text(plan, 30) if isinstance(plan, str) and plan.strip() else "trial"
 
-    if not name or not owner_email:
+    if not name or not body.get("owner_email"):
         raise HTTPException(status_code=422, detail="name and owner_email are required")
+    if not owner_email:
+        raise HTTPException(status_code=422, detail="Enter a valid owner email address.")
 
     if commission_pct is None:
         commission_pct = settings.PLATFORM_COMMISSION_PCT
     else:
-        commission_pct = float(commission_pct)
-        if commission_pct < 0 or commission_pct > 50:
+        try:
+            commission_pct = float(commission_pct)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="commission_pct must be a number")
+        if not 0 <= commission_pct <= 50:     # also refuses nan
             raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
 
+    slug = slugify(str(slug)) if slug else slugify(name)
     if not slug:
-        slug = slugify(name)
+        raise HTTPException(status_code=422, detail="Could not make a web address from that name. Use letters or numbers.")
+    if db.query(User.id).filter(func.lower(User.email) == owner_email).first():
+        raise HTTPException(status_code=409, detail=f"Email '{owner_email}' already exists")
 
     # Ensure slug uniqueness
     existing = db.query(Shop).filter(Shop.slug == slug).first()
@@ -338,14 +351,19 @@ def add_user_to_shop(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
-    email = body.get("email")
+    email = normalize_email(body.get("email"))
     password = body.get("password")
     role = body.get("role", "staff")
 
-    if not email or not password:
-        raise HTTPException(status_code=422, detail="email and password are required")
+    if not email or not isinstance(password, str) or not password:
+        raise HTTPException(status_code=422, detail="A valid email and a password are required")
+    if role not in ("owner", "staff"):
+        raise HTTPException(status_code=422, detail="role must be 'owner' or 'staff'")
+    problem = validate_new_password(password, email=email)
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
 
-    existing = db.query(User).filter(User.email == email).first()
+    existing = db.query(User).filter(func.lower(User.email) == email).first()
     if existing:
         raise HTTPException(status_code=409, detail=f"Email '{email}' already exists")
 

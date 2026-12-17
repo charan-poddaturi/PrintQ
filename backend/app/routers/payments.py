@@ -12,10 +12,11 @@ import json
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.ratelimit import reject_bad_api_key
 from app.safecmp import safe_equal
 from app.models import Job, AuditLog, Shop
 
@@ -32,6 +33,7 @@ _RE_CREDIT = re.compile(r"\b(credited|credit|received|deposited|cr)\b", re.I)
 def upi_notification_webhook(
     shop_slug: str,
     body: dict,
+    request: Request,
     x_api_key: str = Header(...),
     db: Session = Depends(get_db),
 ):
@@ -42,7 +44,7 @@ def upi_notification_webhook(
     """
     shop = db.query(Shop).filter(Shop.slug == shop_slug, Shop.is_active == True).first()
     if not shop or not safe_equal(shop.api_key or "", x_api_key):
-        raise HTTPException(status_code=401, detail="Invalid shop or API key")
+        reject_bad_api_key(request)
 
     raw_text = str(body.get("raw_text") or body.get("message") or "")
     note_text = str(body.get("note") or body.get("token") or "")

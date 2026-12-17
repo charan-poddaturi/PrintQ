@@ -16,7 +16,7 @@ from app import push
 from app.schemas import HeartbeatIn
 from app.config import settings
 from app.auth import verify_and_consume_pairing_code
-from app.ratelimit import enforce_rate_limit, get_client_ip
+from app.ratelimit import enforce_rate_limit, get_client_ip, reject_bad_api_key
 
 router = APIRouter(prefix="/api/jobs", tags=["agent"])
 
@@ -81,6 +81,7 @@ def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 def get_shop_by_api_key(
+    request: Request,
     x_api_key: str = Header(...),
     db: Session = Depends(get_db),
 ) -> Shop:
@@ -90,7 +91,7 @@ def get_shop_by_api_key(
         .first()
     )
     if not shop:
-        raise HTTPException(status_code=401, detail="Invalid API key")
+        reject_bad_api_key(request)
     return shop
 
 

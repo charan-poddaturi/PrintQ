@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     RATE_LIMIT_JOBS_PER_MIN: int = 120
     RATE_LIMIT_PAY_INTENT_PER_MIN: int = 60
     RATE_LIMIT_MY_ORDERS_PER_MIN: int = 120
+    RATE_LIMIT_STATUS_PER_MIN: int = 120      # order-status checks per order code per minute
     RATE_LIMIT_PAIR_PER_MIN: int = 20
     RATE_LIMIT_PAIR_SHOP_PER_MIN: int = 10
     RATE_LIMIT_JOIN_PER_HOUR: int = 30

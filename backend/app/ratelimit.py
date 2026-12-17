@@ -18,6 +18,23 @@ from app.config import settings
 
 _LOCK = threading.Lock()
 _BUCKETS: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+# Every new session id / token / phone / IP creates a table entry. Without cleanup, a stranger
+# making up endless names could slowly eat the server's memory, so old entries are swept away.
+_SWEEP_ABOVE = 20000        # start sweeping when the table holds more entries than this ...
+_SWEEP_EVERY = 60.0         # ... at most once a minute ...
+_KEEP_SECONDS = 3600.0      # ... dropping entries that have been quiet for longer than any window (1 hour)
+_last_sweep = 0.0
+
+
+def _sweep_if_big(now: float) -> None:
+    """Caller holds _LOCK."""
+    global _last_sweep
+    if len(_BUCKETS) <= _SWEEP_ABOVE or now - _last_sweep < _SWEEP_EVERY:
+        return
+    _last_sweep = now
+    stale = [k for k, dq in _BUCKETS.items() if not dq or dq[-1] <= now - _KEEP_SECONDS]
+    for k in stale:
+        del _BUCKETS[k]
 _TRUSTED_PROXY_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -92,6 +109,7 @@ def enforce_rate_limit(
     now = time.monotonic()
     cutoff = now - window_seconds
     with _LOCK:
+        _sweep_if_big(now)
         if subject_key:
             subj_bucket = (f"{bucket}:subj", str(subject_key))
             dq_s = _BUCKETS[subj_bucket]
@@ -161,6 +179,7 @@ def record_login_failure(request: Request | None, account: str) -> None:
     now = time.monotonic()
     k_acc, k_ip = _login_keys(request, account)
     with _LOCK:
+        _sweep_if_big(now)
         _BUCKETS[k_acc].append(now)
         _BUCKETS[k_ip].append(now)
 
@@ -169,3 +188,30 @@ def clear_login_failures(request: Request | None, account: str) -> None:
     k_acc, _ = _login_keys(request, account)
     with _LOCK:
         _BUCKETS.pop(k_acc, None)
+
+
+# ---------------------------------------------------------------------------
+# Wrong shop-PC / webhook keys (only wrong guesses are counted; a correct key is never slowed)
+# ---------------------------------------------------------------------------
+BAD_KEY_LIMIT = 30              # wrong keys per IP ...
+BAD_KEY_WINDOW = 10 * 60        # ... within 10 minutes
+
+
+def reject_bad_api_key(request: Request | None):
+    """Call when an X-API-Key did not match: answers 401, or 429 once this IP has guessed too often."""
+    now = time.monotonic()
+    key = ("bad_api_key", get_client_ip(request))
+    with _LOCK:
+        _sweep_if_big(now)
+        dq = _BUCKETS[key]
+        while dq and dq[0] <= now - BAD_KEY_WINDOW:
+            dq.popleft()
+        if len(dq) >= BAD_KEY_LIMIT:
+            retry = max(1, int(BAD_KEY_WINDOW - (now - dq[0])) + 1)
+            raise HTTPException(
+                status_code=429,
+                detail="Too many wrong keys. Please wait a few minutes.",
+                headers={"Retry-After": str(retry)},
+            )
+        dq.append(now)
+    raise HTTPException(status_code=401, detail="Invalid API key")

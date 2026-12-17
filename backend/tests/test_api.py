@@ -4525,3 +4525,146 @@ def test_admin_create_shop_rejects_bad_input():
     made = r.json()
     assert made["name"] == "Good Print Shop" and made["owner_email"] == ok_email
     assert all(ch.isalnum() or ch == "-" for ch in made["slug"]) and made["slug"]
+
+
+def test_shop_name_cannot_break_out_of_the_page_config():
+    """Anyone can now sign up a shop, so the shop name must never be able to inject script into customer pages."""
+    import re as _re
+    from app.models import Shop
+    shop = _new_shop("xssname")
+    evil = '</script><script>alert(1)</script><!--<script> & "quote" \u2028'
+    db = _Session()
+    try:
+        db.query(Shop).filter(Shop.id == shop["id"]).update({"name": evil})
+        db.commit()
+    finally:
+        db.close()
+    html = requests.get(f"{BASE}/s/{shop['slug']}", headers={"Accept": "text/html"}).text
+    start = html.index("window.SHOP_CONFIG=") + len("window.SHOP_CONFIG=")
+    end = html.index(";</script>", start)
+    block = html[start:end]
+    assert "<" not in block and ">" not in block and "\u2028" not in block, block[:300]
+    cfg = json.loads(block)
+    assert cfg["name"] == evil or cfg.get("shop_name") == evil or evil in json.dumps(cfg)
+    assert html.count("<script>alert(1)</script>") == 0
+
+
+def test_chunk_upload_cannot_be_used_to_hang_or_fill_the_server():
+    base = f"{BASE}/s/test-shop/upload-chunk"
+    init = requests.post(f"{base}/init", json={"filename": "a.pdf", "total_size": 100})
+    assert init.status_code == 200, init.text
+    uid = init.json()["upload_id"]
+    t0 = time.time()
+    r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": 10 ** 9}, timeout=10)
+    assert r.status_code == 400 and time.time() - t0 < 3, (r.status_code, r.text[:200])
+    for junk in ("abc", None, [], {"a": 1}, -5, True, 1.5, 10 ** 30):
+        r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": junk}, timeout=10)
+        assert r.status_code == 400, (junk, r.status_code, r.text[:200])
+    r = requests.put(f"{base}/{uid}/999999999", data=b"x")
+    assert r.status_code == 400, r.status_code
+    # junk numbers at the start of an upload are a plain 4xx, never a server error
+    for body in ({"filename": "a.pdf", "total_size": "abc"}, {"filename": "a.pdf", "total_size": [1]},
+                 {"filename": "a.pdf", "total_size": 10, "chunk_size": "big"}, {"filename": ["a.pdf"], "total_size": 10}):
+        r = requests.post(f"{base}/init", json=body)
+        assert 400 <= r.status_code < 500, (body, r.status_code, r.text[:200])
+
+    # one upload session can never hold more bytes than the shop's file-size limit
+    from app.models import Shop
+    shop = _new_shop("chunkcap")
+    db = _Session()
+    try:
+        db.query(Shop).filter(Shop.id == shop["id"]).update({"max_file_size_mb": 1})
+        db.commit()
+    finally:
+        db.close()
+    base = f"{BASE}/s/{shop['slug']}/upload-chunk"
+    uid = requests.post(f"{base}/init", json={"filename": "a.pdf", "total_size": 100}).json()["upload_id"]
+    part = b"x" * (600 * 1024)
+    assert requests.put(f"{base}/{uid}/0", data=part).status_code == 200
+    assert requests.put(f"{base}/{uid}/0", data=part).status_code == 200        # re-sending the same chunk is fine
+    assert requests.put(f"{base}/{uid}/1", data=part).status_code == 400        # 1.2 MB > the 1 MB limit
+    assert requests.put(f"{base}/{uid}/1", data=b"y" * 100).status_code == 200  # the failed chunk left nothing behind
+
+
+def test_upload_filenames_are_made_safe():
+    from app.routers.shop_public import _safe_filename
+    assert _safe_filename("../../etc/passwd.pdf") == "passwd.pdf"
+    assert _safe_filename("C:\\Users\\me\\My Notes.pdf") == "My Notes.pdf"
+    assert _safe_filename("a\x00b\x01c.pdf") == "a b c.pdf"
+    assert _safe_filename("  report.pdf. ") == "report.pdf"
+    assert _safe_filename("") == "upload" and _safe_filename(None) == "upload" and _safe_filename("..") == "upload"
+    long = _safe_filename("x" * 300 + ".pdf")
+    assert long.endswith(".pdf") and len(long) <= 120
+    for ch in '<>:"|?*':
+        assert ch not in _safe_filename(f"a{ch}b.pdf")
+    # through the real endpoint: a very long name used to crash the server (file name too long)
+    import io, pypdf
+    buf = io.BytesIO(); w = pypdf.PdfWriter(); w.add_blank_page(595, 842); w.write(buf)
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("n" * 400 + ".pdf", buf.getvalue(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    # a form whose "file" is plain text, or that carries too many files, is a clean 4xx
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", data={"file": "just text"})
+    assert 400 <= r.status_code < 500, r.status_code
+    many = [("file", (f"f{i}.pdf", buf.getvalue(), "application/pdf")) for i in range(10)]
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", files=many)
+    assert 400 <= r.status_code < 500, r.status_code
+
+
+def test_my_orders_survives_malformed_bodies():
+    url = f"{BASE}/s/test-shop/my-orders"
+    for body in ({}, {"orders": "x"}, {"orders": [1, 2]}, {"orders": {"a": 1}}, {"orders": [{"token": 5, "phone": [1]}]},
+                 {"orders": [None, {"token": {"a": 1}}]}):
+        r = requests.post(url, json=body)
+        assert r.status_code == 200 and r.json() == {"orders": []}, (body, r.status_code, r.text)
+
+
+def test_guessing_order_tokens_and_api_keys_is_slowed_down():
+    from app import ratelimit
+    # order status: a single token cannot be hammered
+    codes = [requests.get(f"{BASE}/s/test-shop/jobs/ZZ-999/status").status_code for _ in range(130)]
+    assert 429 in codes and codes[0] == 404, set(codes)
+    for key in [k for k in ratelimit._BUCKETS if k[0].startswith("job_status")]:
+        ratelimit._BUCKETS.pop(key, None)
+
+    # wrong shop-PC keys: allowed a while, then refused; a correct key always keeps working
+    good = {"X-API-Key": TEST_API_KEY}
+    assert requests.get(f"{BASE}/api/jobs", headers=good).status_code == 200
+    codes = [requests.get(f"{BASE}/api/jobs", headers={"X-API-Key": f"wrong-{i}"}).status_code for i in range(ratelimit.BAD_KEY_LIMIT + 3)]
+    assert codes[0] == 401 and codes[-1] == 429, codes
+    assert requests.get(f"{BASE}/api/jobs", headers=good).status_code == 200
+    r = requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"amount": 1, "utr": "X1"}, headers={"X-API-Key": "wrong-again"})
+    assert r.status_code == 429
+    ratelimit._BUCKETS.pop(("bad_api_key", "127.0.0.1"), None)
+
+
+def test_rate_limit_tables_do_not_grow_forever():
+    from app import ratelimit
+    old = time.monotonic() - 7200
+    with ratelimit._LOCK:
+        for i in range(25000):
+            ratelimit._BUCKETS[("junk", f"k{i}")].append(old)
+        ratelimit._last_sweep = 0.0
+    ratelimit.enforce_rate_limit(None, "sweep_test", 1000)
+    assert not any(k[0] == "junk" for k in ratelimit._BUCKETS)
+
+
+def test_page_escape_helpers_neutralise_quotes_in_attributes():
+    """dashboard.html's esc() left quote marks alone, so a name containing " could break out of value="..."."""
+    import subprocess
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    frontend = os.path.join(os.path.dirname(__file__), "..", "..", "frontend")
+    js = r'''
+const fs = require("fs");
+const [file, name] = process.argv.slice(1);
+const src = fs.readFileSync(file, "utf8");
+const m = src.match(new RegExp("function " + name + "\\(\\w+\\) \\{[\\s\\S]*?\\n  \\}"));
+const fn = eval("(" + m[0].replace("function " + name, "function") + ")");
+console.log(JSON.stringify(fn("\"onfocus=alert(1) x=' <b>&")));
+'''
+    for page, name in (("dashboard.html", "esc"), ("index.html", "escHtml")):
+        out = subprocess.run(["node", "-e", js, os.path.join(frontend, page), name], capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        escaped = json.loads(out.stdout)
+        leftovers = escaped.replace("&amp;", "").replace("&lt;", "").replace("&gt;", "").replace("&quot;", "").replace("&#39;", "")
+        assert not any(ch in leftovers for ch in "\"'<>"), (page, escaped)

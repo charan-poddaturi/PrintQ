@@ -20,6 +20,7 @@ from app.models import Shop, User
 from app.platform_settings import signup_terms
 from app.ratelimit import enforce_rate_limit
 from app.routers.admin import seed_shop_defaults
+from app.textclean import clean_text
 
 router = APIRouter(prefix="/api/join", tags=["join"])
 
@@ -79,8 +80,8 @@ def signup(body: dict, request: Request, db: Session = Depends(get_db)):
     if not terms["open"]:
         raise HTTPException(status_code=409, detail="Signups are not open yet. Please try again later.")
 
-    name = " ".join(str(body.get("shop_name") or "").split())[:60]
-    owner_name = " ".join(str(body.get("owner_name") or "").split())[:60]
+    name = clean_text(body.get("shop_name") or "", 60)
+    owner_name = clean_text(body.get("owner_name") or "", 60)
     email = str(body.get("email") or "").strip().lower()
     phone = _phone10(body.get("phone"))
     password = str(body.get("password") or "")

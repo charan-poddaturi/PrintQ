@@ -10,10 +10,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.datastructures import Headers
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from starlette.middleware.gzip import GZipResponder
 from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 
 from app.config import settings
@@ -40,30 +38,6 @@ class _HealthAccessFilter(logging.Filter):
 _uvicorn_access_logger = logging.getLogger("uvicorn.access")
 if not any(isinstance(f, _HealthAccessFilter) for f in _uvicorn_access_logger.filters):
     _uvicorn_access_logger.addFilter(_HealthAccessFilter())
-
-
-class _SafeGZipResponder(GZipResponder):
-    """Always close gzip_file while gzip_buffer is open so Python GC never hits ValueError."""
-
-    async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            if not self.gzip_file.closed:
-                self.gzip_file.close()
-
-
-class _SafeGZipMiddleware(GZipMiddleware):
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] == "http":
-            headers = Headers(scope=scope)
-            if "gzip" in headers.get("Accept-Encoding", ""):
-                responder = _SafeGZipResponder(
-                    self.app, self.minimum_size, compresslevel=self.compresslevel
-                )
-                await responder(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
 
 
 def _start_cleanup_scheduler():
@@ -129,7 +103,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.middleware("http")

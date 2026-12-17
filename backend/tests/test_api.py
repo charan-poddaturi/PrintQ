@@ -1248,7 +1248,9 @@ def test_s7_rate_limits_and_page_caps(monkeypatch):
     pdf_6p = buf.getvalue()
 
     monkeypatch.setattr(settings, "MAX_PAGES_PER_FILE", 5)
-    client = TestClient(fastapi_app)
+    # The page-cap error is raised inside the background task after the 200 response was sent; newer Starlette
+    # re-raises such errors into the test client, so keep them out of the way (the file's "error" state is asserted below).
+    client = TestClient(fastapi_app, raise_server_exceptions=False)
     up = client.post(
         "/s/test-shop/upload-file",
         files={"file": ("too_long.pdf", pdf_6p, "application/pdf")},
@@ -4230,3 +4232,48 @@ def test_a_shop_still_waiting_for_approval_gets_no_app(app_zip):
     from app.auth import sign_agent_download
     sig, exp = sign_agent_download(sid)
     assert requests.get(f"{BASE}/api/agent/download/{sid}?exp={exp}&sig={sig}").status_code in (403, 404)
+
+
+# ===========================================================================
+# SECURITY AUDIT (Dec 2026) — tests for every fix below
+# ===========================================================================
+
+def _b64url(raw: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _hand_made_token(payload: dict, key: str | None, alg: str = "HS256") -> str:
+    """Build a JWT by hand (no JWT library), so the test does not depend on the library under test."""
+    import hashlib
+    import hmac
+    header = _b64url(json.dumps({"alg": alg, "typ": "JWT"}).encode())
+    body = _b64url(json.dumps(payload).encode())
+    signing_input = f"{header}.{body}".encode()
+    sig = b"" if key is None else hmac.new(key.encode(), signing_input, hashlib.sha256).digest()
+    return f"{header}.{body}.{_b64url(sig)}"
+
+
+def test_login_tokens_only_work_when_properly_signed_and_unexpired():
+    shop = _new_shop("jwt")
+    url = f"{BASE}/api/dashboard/printers"
+    good = _login(shop)
+    assert requests.get(url, headers=good).status_code == 200
+    now = int(time.time())
+    live = {"sub": shop["email"], "role": "shop_owner", "shop_id": shop["id"], "exp": now + 600}
+    # The same claims signed with the real key are accepted (proves the hand-made helper is right) ...
+    assert requests.get(url, headers={"Authorization": "Bearer " + _hand_made_token(live, os.environ["SECRET_KEY"])}).status_code == 200
+    # ... and every forgery is refused.
+    forged = {
+        "alg none": _hand_made_token(live, None, alg="none"),
+        "wrong key": _hand_made_token(live, "not-the-secret-key-at-all"),
+        "expired": _hand_made_token({**live, "exp": now - 10}, os.environ["SECRET_KEY"]),
+        "no expiry": _hand_made_token({k: v for k, v in live.items() if k != "exp"}, os.environ["SECRET_KEY"]),
+        "other algorithm": _hand_made_token(live, os.environ["SECRET_KEY"], alg="HS512"),
+        "tampered": good["Authorization"][:-3] + ("AAA" if not good["Authorization"].endswith("AAA") else "BBB"),
+        "garbage": "Bearer not.a.token",
+    }
+    for name, tok in forged.items():
+        hdr = {"Authorization": tok if tok.startswith("Bearer ") else "Bearer " + tok}
+        r = requests.get(url, headers=hdr)
+        assert r.status_code == 401, (name, r.status_code, r.text)

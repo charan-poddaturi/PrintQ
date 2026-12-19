@@ -135,3 +135,5 @@ Files included in repository root: `docker-compose.yml`, `Caddyfile`, `backend/.
 **One look for every page:** all colours, the font, corner radius and shadows live in one file, `frontend/theme.css`, and every page links it (change a value there and the whole product changes). Black and white do the work, blue is only for links, and green/amber/red are only for status. `/` is a short start page (open a shop, shop sign in, how customers use it) with no demo logins.
 
 **Quick Print:** the button asks first. It explains that Quick Print only works on the shop PC (the one running PrintQ), then opens `http://127.0.0.1:8766/`. It is hidden on phones.
+
+**Screen sizes:** every page fits a phone first. On a PC (900px and wider) the start page shows two columns with a phone preview, the sign-up page puts the pitch beside the form, and the dashboard header and tabs line up with the page. The customer order page stays one centred column because customers use it on a phone.

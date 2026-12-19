@@ -42,6 +42,21 @@
   .done .big{font-size:2.4rem}
   .small{font-size:.8rem;color:var(--mute);text-align:center;margin-top:18px}
   .small a{color:var(--mute)}
+  /* PC and tablet: pitch on the left, form on the right */
+  @media (min-width: 900px) {
+    .wrap{max-width:1000px;padding:32px 24px 48px}
+    .brand{margin-bottom:44px}
+    #s1.on{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:48px;align-items:start}
+    #s1 .pitch h1{font-size:2.6rem;letter-spacing:-.035em;line-height:1.08;margin-bottom:16px}
+    #s1 .pitch .lead{font-size:1.1rem;max-width:30em;margin-bottom:24px}
+    #s1 .card{margin-bottom:0}
+    #s1 .pitch .card{margin-bottom:14px}
+    #s2.on{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;align-items:start}
+    #s2 h1,#s2 .lead{grid-column:1/-1}
+    #s2 .card{margin-bottom:0}
+    #s3.on,#closed.on{max-width:520px;margin:40px auto 0}
+    .small{margin-top:36px}
+  }
 </style>
 </head>
 <body>
@@ -55,17 +70,20 @@
 
   <!-- Step 1: details -->
   <div id="s1" class="step">
+    <div class="pitch">
     <h1>Open your print shop on PrintQ</h1>
     <p class="lead">Customers scan your QR, send files from their phone, and your printer prints them by itself.</p>
     <ul class="card perks">
       <li>No more files on WhatsApp or pen drives</li>
-      <li>Orders print automatically and get marked ready</li>
+      <li>No more saving customers' numbers in your phone</li>
+      <li>Every order joins your queue and prints by itself, in order</li>
       <li>Customers' phones buzz when the print is ready</li>
       <li>Telugu, Hindi and English for your customers</li>
     </ul>
     <div class="price">
       <div><b id="fee">₹2,000</b><span>one-time setup fee</span></div>
       <div><b id="comm">5%</b><span>on each order</span></div>
+    </div>
     </div>
     <div class="card">
       <label for="shop_name">Shop name</label>

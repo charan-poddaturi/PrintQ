@@ -5000,3 +5000,27 @@ def test_owner_screens_have_no_auto_upi_box_no_portals_button_and_quick_print_ex
     import re
     assert re.search(r'<button[^>]*id="qp-btn"', dash), "Quick Print must be a button that explains first"
     assert 'id="qp-dialog"' in dash and "only works on the shop PC" in dash and 'href="http://127.0.0.1:8766/"' in dash
+
+
+def test_every_page_scales_to_the_screen_and_the_wide_ones_have_a_pc_layout():
+    front = _front_dir()
+    for name in ("portal.html", "dashboard.html", "index.html", "join.html", "terms.html", "admin.html"):
+        page = (front / name).read_text(encoding="utf-8")
+        assert 'name="viewport"' in page and "width=device-width" in page, name
+        assert "@media" in page, name
+    # the start page and the sign-up page use the width of a PC screen instead of one thin column
+    for name in ("portal.html", "join.html"):
+        assert "@media (min-width: 900px)" in (front / name).read_text(encoding="utf-8"), name
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    assert "calc((100% - 1140px) / 2" in dash, "header and tabs should line up with the page on wide screens"
+
+
+def test_home_and_signup_pages_sell_the_real_benefit_and_never_promise_no_queue():
+    """PrintQ's point: no files on WhatsApp and no saving customers' numbers. The queue stays, so never claim it goes away."""
+    front = _front_dir()
+    home = requests.get(f"{BASE}/").text
+    assert "WhatsApp" in home and "number" in home and "queue" in home.lower()
+    for promise in ("without waiting", "skip the queue", "skip the line", "no queue", "no waiting"):
+        assert promise not in home.lower(), promise
+    join = (front / "join.html").read_text(encoding="utf-8")
+    assert "WhatsApp" in join and "saving customers" in join and "queue" in join.lower()

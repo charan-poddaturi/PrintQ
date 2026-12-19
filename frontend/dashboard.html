@@ -31,7 +31,7 @@
     /* Header */
     .app-header {
       background: rgba(255,255,255,.92); backdrop-filter: blur(8px); color: var(--grey-800);
-      border-bottom: 1px solid var(--grey-200); padding: 0 20px;
+      border-bottom: 1px solid var(--grey-200); padding: 0 max(20px, calc((100% - 1140px) / 2));
       display: flex; align-items: center; gap: 10px; height: 56px;
       position: sticky; top: 0; z-index: 200;
     }
@@ -49,7 +49,7 @@
     .tab-bar {
       background: #fff; border-bottom: 1px solid var(--grey-200);
       display: flex; overflow-x: auto; position: sticky; top: 56px; z-index: 100;
-      scrollbar-width: none; padding: 0 12px;
+      scrollbar-width: none; padding: 0 max(12px, calc((100% - 1140px) / 2 - 16px));
     }
     .tab-bar::-webkit-scrollbar { display: none; }
     .tab-btn {

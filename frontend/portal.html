@@ -3,16 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PrintQ - Print without waiting in line</title>
-  <meta name="description" content="Scan the QR code at your print shop, send your files from your phone and collect them when they are ready.">
+  <title>PrintQ - Print orders without WhatsApp</title>
+  <meta name="description" content="Customers scan your QR code and send files straight to your printer. No files on WhatsApp, no customer numbers to save. Every order joins your queue and prints in order.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
   <link rel="stylesheet" href="/static/theme.css">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: var(--font); background: var(--bg); color: var(--ink); line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column; }
-    .wrap { width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 20px 24px; flex: 1; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; margin-bottom: 56px; }
+    .wrap { width: 100%; max-width: 640px; margin: 0 auto; padding: 0 20px 24px; flex: 1; }
+
+    /* top bar */
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 24px 0 0; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; }
     .mark { width: 34px; height: 34px; border-radius: 10px; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+    .nav { display: none; }
+    .nav a { color: var(--mute); text-decoration: none; font-size: 14px; font-weight: 550; }
+    .nav a:hover { color: var(--ink); }
+
+    /* hero */
+    .hero { padding-top: 48px; }
     h1 { font-size: clamp(2.1rem, 6vw, 3.1rem); line-height: 1.08; letter-spacing: -0.035em; font-weight: 700; }
     .lead { margin-top: 18px; font-size: 1.1rem; color: var(--mute); max-width: 34em; }
     .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 30px; }
@@ -22,34 +31,97 @@
     .btn-light { background: var(--card); color: var(--ink); border-color: var(--line-strong); }
     .btn-light:hover { background: var(--soft); }
     .note { margin-top: 18px; font-size: 14px; color: var(--faint); }
+
+    /* a small preview of the customer's phone, drawn with plain CSS (shown on bigger screens only) */
+    .preview { display: none; }
+    .phone { width: 300px; border: 9px solid var(--ink); border-radius: 38px; background: var(--card); padding: 18px 14px 16px; box-shadow: 0 24px 60px rgba(24,24,27,.16); }
+    .phone .bar { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    .phone .av { width: 34px; height: 34px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .phone .bar b { display: block; font-size: 14px; line-height: 1.2; }
+    .phone .bar small { font-size: 11px; color: var(--faint); }
+    .phone .order { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+    .phone .order .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; }
+    .phone .order small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--faint); font-weight: 400; }
+    .phone .chip { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--soft); color: var(--mute); }
+    .phone .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ghost); }
+    .phone .chip.ready { background: var(--green-light); color: var(--green-dark); }
+    .phone .chip.ready i { background: var(--green); }
+    .phone .drop { margin-top: 12px; border: 1px dashed var(--line-strong); border-radius: 12px; padding: 18px 10px; text-align: center; font-size: 12.5px; color: var(--mute); }
+    .phone .drop b { display: block; color: var(--ink); font-size: 13.5px; margin-bottom: 2px; }
+    .phone .go { margin-top: 12px; background: var(--ink); color: #fff; text-align: center; border-radius: 10px; padding: 11px; font-size: 13px; font-weight: 600; }
+
+    /* the three steps */
     .steps { list-style: none; margin-top: 64px; border-top: 1px solid var(--line); }
     .steps li { display: grid; grid-template-columns: 44px 1fr; gap: 4px 12px; padding: 22px 0; border-bottom: 1px solid var(--line); }
     .steps .n { font-size: 13px; font-weight: 650; color: var(--ghost); padding-top: 3px; letter-spacing: .04em; }
     .steps b { font-size: 17px; letter-spacing: -0.01em; }
     .steps span.t { grid-column: 2; color: var(--mute); font-size: 15px; }
+
     footer { text-align: center; padding: 28px 20px 36px; font-size: 13px; color: var(--ghost); }
     footer a { color: var(--faint); text-decoration: none; }
     footer a:hover { color: var(--ink); text-decoration: underline; }
-    @media (max-width: 480px) { .wrap { padding-top: 36px; } .brand { margin-bottom: 40px; } .btn { width: 100%; } }
+
+    @media (max-width: 480px) { .top { padding-top: 18px; } .hero { padding-top: 36px; } .btn { width: 100%; } }
+
+    /* PC and tablet: two columns, three steps side by side */
+    @media (min-width: 900px) {
+      .wrap { max-width: 1120px; padding: 0 40px 32px; }
+      .top { padding-top: 32px; }
+      .nav { display: block; }
+      .hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 64px; align-items: center; padding-top: 72px; }
+      h1 { font-size: clamp(3rem, 4.6vw, 4.2rem); }
+      .lead { font-size: 1.2rem; }
+      .preview { display: flex; justify-content: center; }
+      .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 40px; margin-top: 88px; border-bottom: 1px solid var(--line); }
+      .steps li { display: block; border-bottom: none; padding: 28px 0; }
+      .steps .n { display: block; margin-bottom: 10px; }
+      .steps span.t { display: block; margin-top: 4px; }
+    }
+    @media (min-width: 1500px) { .wrap { max-width: 1240px; } }
   </style>
 </head>
 <body>
   <main class="wrap">
-    <div class="brand"><span class="mark">P</span> PrintQ</div>
-
-    <h1>Print without waiting in line.</h1>
-    <p class="lead">Scan the QR code at your print shop, send your files from your phone, and collect them when they are ready.</p>
-
-    <div class="actions">
-      <a class="btn btn-dark" href="/join">Open your print shop</a>
-      <a class="btn btn-light" href="/dashboard">Shop sign in</a>
+    <div class="top">
+      <div class="brand"><span class="mark">P</span> PrintQ</div>
+      <nav class="nav"><a href="/dashboard">Shop sign in</a></nav>
     </div>
-    <p class="note">Customer? Scan the QR code at the shop counter to start. You do not need an account.</p>
+
+    <section class="hero">
+      <div>
+        <h1>No WhatsApp files. No saving numbers.</h1>
+        <p class="lead">Customers scan your QR code and send their files straight to your printer. You never save a number or share a file on WhatsApp. Every order joins your queue and prints in order.</p>
+
+        <div class="actions">
+          <a class="btn btn-dark" href="/join">Open your print shop</a>
+          <a class="btn btn-light" href="/dashboard">Shop sign in</a>
+        </div>
+        <p class="note">Customer? Scan the QR code at the shop counter to start. You do not need an account or to share your number on WhatsApp.</p>
+      </div>
+
+      <div class="preview" aria-hidden="true">
+        <div class="phone">
+          <div class="bar"><span class="av">YS</span><div><b>Your shop name</b><small>Print order</small></div></div>
+          <div class="order">
+            <div class="row"><span>Assignment.pdf</span><span>₹24</span></div>
+            <small>12 pages, black and white</small>
+            <span class="chip ready"><i></i>Ready to collect</span>
+          </div>
+          <div class="order">
+            <div class="row"><span>Notes.pdf</span><span>₹60</span></div>
+            <small>30 pages, double-sided</small>
+            <span class="chip"><i></i>In queue, 1 ahead</span>
+          </div>
+          <div class="drop"><b>Drop files to print</b>or tap to browse from phone</div>
+          <div class="go">New order</div>
+        </div>
+      </div>
+    </section>
 
     <ol class="steps">
-      <li><span class="n">01</span><b>Scan</b><span class="t">Point your phone camera at the QR code in the shop.</span></li>
-      <li><span class="n">02</span><b>Send</b><span class="t">Choose your files and print settings, and see the price before you send.</span></li>
-      <li><span class="n">03</span><b>Collect</b><span class="t">Your phone buzzes when the print is ready. You pay the shop at the counter.</span></li>
+      <li><span class="n">01</span><b>Scan</b><span class="t">The customer scans the QR code at your counter with their phone camera.</span></li>
+      <li><span class="n">02</span><b>Send</b><span class="t">They pick their files and print settings and see the price. No number to save, no WhatsApp.</span></li>
+      <li><span class="n">03</span><b>Print</b><span class="t">The order joins your queue and prints by itself, in order. Their phone buzzes when it is ready and they pay you at the counter.</span></li>
     </ol>
   </main>
   <footer><a href="/terms">Terms and Conditions</a></footer>

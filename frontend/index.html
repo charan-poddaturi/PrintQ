@@ -323,6 +323,41 @@
     .confirmation .token { font-size: 34px; font-weight: 700; color: var(--grey-800); letter-spacing: 3px; font-variant-numeric: tabular-nums; }
     .confirmation .token-label { font-size: 12px; color: var(--grey-600); margin-top: 4px; }
 
+    /* Queue tracker: the big number, the dots, the wait, the steps */
+    .tracker {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 24px 20px 6px;
+      margin: 0 0 14px;
+    }
+    .tracker.is-ready { border-color: #BBF7D0; background: var(--green-light); }
+    .tracker-pill { display: inline-block; margin-bottom: 10px; }
+    .tracker-count { font-size: 64px; font-weight: 700; letter-spacing: -0.04em; line-height: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .tracker-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; color: var(--ink); }
+    .tracker.is-ready .tracker-title { color: var(--green-dark); }
+    .tracker-label { font-size: 14px; color: var(--mute); margin-top: 8px; }
+    .queue-dots { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 7px; margin: 20px 0 2px; min-height: 16px; }
+    .queue-dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line-strong); display: block; }
+    .queue-dots i.me { width: 14px; height: 14px; background: var(--ink); box-shadow: 0 0 0 4px rgba(24, 24, 27, .12); }
+    .queue-dots .more { font-size: 11.5px; font-weight: 600; color: var(--faint); }
+    .tracker-stats { display: grid; grid-template-columns: 1fr 1fr; margin-top: 20px; padding: 14px 0; border-top: 1px solid var(--line); }
+    .tracker-stats > div + div { border-left: 1px solid var(--line); }
+    .stat-label { font-size: 11.5px; color: var(--faint); margin-bottom: 2px; }
+    .stat-value { font-size: 17px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .tracker .status-steps { margin: 4px 0 14px; padding-top: 16px; border-top: 1px solid var(--line); }
+    .tracker .status-steps::before { top: 31px; }
+    .tracker.is-ready .status-steps { border-top-color: #BBF7D0; }
+    .tracker.no-queue .status-steps { margin-top: 24px; }
+
+    /* Order details: label on the left, value on the right */
+    .order-details { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 20px; margin: 0 0 14px; text-align: left; }
+    .order-details h3 { font-size: 12px; font-weight: 600; color: var(--faint); letter-spacing: .04em; text-transform: uppercase; padding: 12px 0 4px; }
+    .od-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 14px; color: var(--mute); }
+    .od-row:first-of-type { border-top: 0; }
+    .od-row b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
     /* Status steps */
     .status-steps {
       display: flex;
@@ -534,39 +569,60 @@
       <div class="token-box">
         <div class="token" id="confirm-token">——</div>
         <div class="token-label">Order Token</div>
-        <div id="confirm-queue-eta" style="margin-top:8px;font-size:13px;font-weight:500;color:var(--grey-700);"></div>
+      </div>
+
+      <!-- Queue tracker: filled by renderTracker() -->
+      <div class="tracker" id="queue-card">
+        <div id="queue-hero"></div>
+        <div class="queue-dots" id="queue-dots" aria-hidden="true"></div>
+        <div class="tracker-stats" id="queue-stats">
+          <div>
+            <div class="stat-label">Your place</div>
+            <div class="stat-value" id="stat-place">—</div>
+          </div>
+          <div>
+            <div class="stat-label">Estimated wait</div>
+            <div class="stat-value" id="stat-wait">—</div>
+          </div>
+        </div>
+
+        <div class="status-steps" id="status-steps">
+          <div class="step done" id="step-uploaded">
+            <div class="step-dot">✓</div>
+            <div class="step-label">Uploaded</div>
+          </div>
+          <div class="step" id="step-queued">
+            <div class="step-dot">2</div>
+            <div class="step-label">Queued</div>
+          </div>
+          <div class="step" id="step-printing">
+            <div class="step-dot">3</div>
+            <div class="step-label">Printing</div>
+          </div>
+          <div class="step" id="step-ready">
+            <div class="step-dot">4</div>
+            <div class="step-label">Ready</div>
+          </div>
+          <div class="step" id="step-collected">
+            <div class="step-dot">5</div>
+            <div class="step-label">Collected</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="order-details" id="order-details">
+        <h3>Order details</h3>
+        <div class="od-row"><span>Files</span><b id="od-files">—</b></div>
+        <div class="od-row"><span>Pages</span><b id="od-pages">—</b></div>
+        <div class="od-row"><span>Total</span><b id="od-total">—</b></div>
+        <div class="od-row"><span>Placed at</span><b id="od-time">—</b></div>
       </div>
 
       <div class="alert alert-info" id="confirm-phone-msg"></div>
 
-      <!-- Status tracker -->
-      <div class="status-steps" id="status-steps">
-        <div class="step done" id="step-uploaded">
-          <div class="step-dot">✓</div>
-          <div class="step-label">Uploaded</div>
-        </div>
-        <div class="step" id="step-queued">
-          <div class="step-dot">2</div>
-          <div class="step-label">Queued</div>
-        </div>
-        <div class="step" id="step-printing">
-          <div class="step-dot">3</div>
-          <div class="step-label">Printing</div>
-        </div>
-        <div class="step" id="step-ready">
-          <div class="step-dot">4</div>
-          <div class="step-label">Ready</div>
-        </div>
-        <div class="step" id="step-collected">
-          <div class="step-dot">5</div>
-          <div class="step-label">Collected</div>
-        </div>
-      </div>
-
       <div id="notify-box" style="margin:0 0 4px;"></div>
 
-      <div id="confirm-pay-box" style="margin:14px 0;text-align:left;"></div>
-      <div id="status-message" style="font-size:13px;color:var(--grey-600);margin-bottom:16px;"></div>
+      <div id="confirm-pay-box" style="margin:14px 0 18px;text-align:left;"></div>
 
       <button class="btn btn-secondary" id="btn-new-order">Start New Order</button>
     </div>
@@ -1614,7 +1670,8 @@ if (!window.SHOP_CONFIG) {
     document.getElementById('confirm-phone-msg').textContent =
       `📱 Counter pickup updates linked to ${phone}.`;
 
-    renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.priority || 0);
+    renderTracker(data);
+    renderOrderDetails(data);
     renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
     updateStatusSteps(data.status || 'queued');
     _lastStatus = '';
@@ -1712,17 +1769,95 @@ if (!window.SHOP_CONFIG) {
     }
   };
 
-  function renderQueueEta(status, pos, prio) {
-    const el = document.getElementById('confirm-queue-eta');
-    if (!el) return;
-    if (!['queued','printing','uploaded'].includes(status)) {
-      el.innerHTML = '';
-      return;
+  /* ═══════════════════════════════════════
+     QUEUE TRACKER
+     The big number, the dots, the wait and the order details.
+     Every number comes from the server: nothing here is guessed on the phone.
+  ════════════════════════════════════════ */
+  const HERO_TEXT = {
+    printing:  ['Printing now', 'Your pages are coming out of the printer.'],
+    ready:     ['Ready to collect', 'Show your token at the counter to collect.'],
+    collected: ['Order collected', 'Thank you for printing with us.'],
+    cancelled: ['Order cancelled', 'Please ask at the shop counter.'],
+    failed:    ['Something went wrong', 'Please ask at the shop counter.']
+  };
+
+  // Older or rarer statuses read as the nearest step the customer understands.
+  const TRACK_ALIAS = { printed: 'printing', awaiting_payment: 'queued', done: 'collected', error: 'failed' };
+  const trackStatus = st => TRACK_ALIAS[st] || st || 'queued';
+
+  // Set text only when the English changed, so a translated line is not rewritten every 5 seconds.
+  function setOnce(id, text) {
+    const el = document.getElementById(id);
+    if (el && el.dataset.src !== text) { el.dataset.src = text; el.textContent = text; }
+  }
+
+  function waitText(minutes) {
+    const m = Number(minutes) || 0;
+    if (m < 1) return 'Under 5 min';
+    const h = Math.floor(m / 60), r = m % 60;
+    if (!h) return `About ${r} min`;
+    return r ? `About ${h} hr ${r} min` : `About ${h} hr`;
+  }
+
+  function timeText(iso) {
+    if (!iso) return '';
+    // The server sends UTC without a Z; without it the phone would read it as local time.
+    const d = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + 'Z');
+    return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function renderTracker(data) {
+    const card = document.getElementById('queue-card');
+    if (!card) return;
+    const status = trackStatus(data.status);
+    const waiting = ['uploaded', 'queued'].includes(status);
+    const ahead = Math.max(0, Number(data.queue_position) || 0);
+    const prio = data.priority || 0;
+
+    const pill = prio === 2 ? '<span class="prio-pill prio-pill-2 tracker-pill">⚡ Urgent</span>'
+      : (prio === 1 ? '<span class="prio-pill prio-pill-1 tracker-pill">⏫ Express</span>' : '');
+    let hero;
+    if (waiting && ahead > 0) {
+      hero = `<div class="tracker-count">${ahead}</div><div class="tracker-label">${ahead === 1 ? 'order ahead of you' : 'orders ahead of you'}</div>`;
+    } else if (waiting) {
+      hero = '<div class="tracker-title">You are next</div><div class="tracker-label">Your print starts as soon as the printer is free.</div>';
+    } else {
+      const t = HERO_TEXT[status] || HERO_TEXT.failed;
+      hero = `<div class="tracker-title">${t[0]}</div><div class="tracker-label">${t[1]}</div>`;
     }
-    const prioBadge = prio === 2 ? '<span class="prio-pill prio-pill-2">⚡ Urgent</span> '
-      : (prio === 1 ? '<span class="prio-pill prio-pill-1">⏫ Express</span> ' : '');
-    const waitTxt = pos === 0 ? 'Next in queue' : `Orders ahead of you: ${pos}`;
-    el.innerHTML = prioBadge + escHtml(waitTxt);
+    const heroEl = document.getElementById('queue-hero');
+    const key = `${status}|${ahead}|${prio}`;
+    if (heroEl.dataset.key !== key) {          // redraw only on a change, so translated text is not rebuilt every 5 s
+      heroEl.dataset.key = key;
+      heroEl.innerHTML = pill + hero;
+    }
+
+    card.classList.toggle('is-ready', status === 'ready');
+    card.classList.toggle('no-queue', !waiting);
+
+    // Dots: one per order ahead, then you. More than 9 ahead shows "+N".
+    const dots = document.getElementById('queue-dots');
+    dots.style.display = waiting ? '' : 'none';
+    if (waiting && dots.dataset.ahead !== String(ahead)) {
+      dots.dataset.ahead = String(ahead);
+      const shown = Math.min(ahead, 9);
+      dots.innerHTML = '<i></i>'.repeat(shown) + (ahead > 9 ? `<span class="more">+${ahead - 9}</span>` : '') + '<i class="me"></i>';
+    }
+
+    const stats = document.getElementById('queue-stats');
+    stats.style.display = waiting ? '' : 'none';
+    if (waiting) {
+      setOnce('stat-place', '#' + (ahead + 1));
+      setOnce('stat-wait', waitText(data.estimated_minutes));
+    }
+  }
+
+  function renderOrderDetails(data) {
+    if (data.files_count != null) setOnce('od-files', String(data.files_count));
+    if (data.total_pages != null) setOnce('od-pages', String(data.total_pages));
+    if (data.total_price != null) setOnce('od-total', '₹' + Number(data.total_price).toFixed(2));
+    setOnce('od-time', timeText(data.created_at) || timeText(new Date().toISOString()));
   }
 
   let _statusEtag = '';
@@ -1736,7 +1871,8 @@ if (!window.SHOP_CONFIG) {
       const data = await res.json();
       const phone = document.getElementById('cust-phone').value.trim();
       saveActiveOrder(data, phone);
-      renderQueueEta(data.status || 'queued', data.queue_position ?? 0, data.priority || 0);
+      renderTracker(data);
+      renderOrderDetails(data);
       renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
       updateStatusSteps(data.status || 'queued');
       trackReady(data.status || 'queued');
@@ -1756,7 +1892,7 @@ if (!window.SHOP_CONFIG) {
 
   function updateStatusSteps(status) {
     const stepIds = ['step-uploaded','step-queued','step-printing','step-ready','step-collected'];
-    const statusIdx = STATUS_ORDER.indexOf(status);
+    const statusIdx = STATUS_ORDER.indexOf(trackStatus(status));
 
     stepIds.forEach((id, i) => {
       const el = document.getElementById(id);
@@ -1764,17 +1900,6 @@ if (!window.SHOP_CONFIG) {
       if (i < statusIdx)      el.classList.add('done');
       else if (i === statusIdx) el.classList.add('active');
     });
-
-    const msgs = {
-      uploaded:  'Your files have been uploaded successfully.',
-      queued:    '📋 Your order is in the queue.',
-      printing:  '🖨 Currently being printed…',
-      ready:     '✅ Ready for collection! Head to the shop.',
-      collected: '🎉 Order collected. Thank you!',
-      cancelled: '❌ This order was cancelled.',
-      failed:    '⚠️ An error occurred. Please contact the shop.'
-    };
-    document.getElementById('status-message').textContent = msgs[status] || '';
   }
 
   /* ═══════════════════════════════════════

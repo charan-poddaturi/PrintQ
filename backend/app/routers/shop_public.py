@@ -815,6 +815,17 @@ def _count_queue_ahead(db: Session, shop_id: int, job: Job) -> int:
     )
 
 
+def _tracking_numbers(db: Session, shop_id: int, job: Job) -> dict:
+    """What the customer's tracker card shows. Numbers only: the status link works with the token alone."""
+    ahead = _count_queue_ahead(db, shop_id, job)
+    return {
+        "queue_position": ahead,
+        "estimated_minutes": ahead * 5,
+        "total_pages": int(job.total_pages or 0),
+        "files_count": db.query(JobFile).filter(JobFile.job_id == job.id).count(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # POST "/jobs"
 # ---------------------------------------------------------------------------
@@ -1022,14 +1033,12 @@ def create_job(
     db.refresh(job)
 
     # Queue position computed inside the same atomic commit transaction
-    queue_position = _count_queue_ahead(db, shop.id, job)
-
     resp_data = {
         "token": token,
         "job_id": job.id,
         "total_price": total_price,
         "status": status_val,
-        "queue_position": queue_position,
+        **_tracking_numbers(db, shop.id, job),
     }
     finish_idempotent(claim, 200, resp_data)
     db.commit()
@@ -1053,9 +1062,6 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    queue_position = _count_queue_ahead(db, shop.id, job)
-    estimated_minutes = queue_position * 5
-
     out = JobStatusOut(
         token=job.token,
         status=job.status,
@@ -1063,11 +1069,13 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
         payment_status=job.payment_status or "unpaid",
         payment_method=job.payment_method,
         total_price=float(job.total_price or 0.0),
-        queue_position=queue_position,
-        estimated_minutes=estimated_minutes,
         created_at=job.created_at,
+        **_tracking_numbers(db, shop.id, job),
     )
-    etag_src = f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}:{queue_position}"
+    etag_src = (
+        f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}"
+        f":{out.queue_position}:{out.total_pages}:{out.files_count}"
+    )
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})

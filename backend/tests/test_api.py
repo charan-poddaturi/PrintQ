@@ -246,6 +246,76 @@ def test_job_status_404():
     assert r.status_code == 404
 
 
+def test_order_tracking_numbers_come_with_the_order_and_the_status():
+    """The tracker card shows orders ahead, wait, files and pages, from the first screen onwards."""
+    r = requests.post(f"{BASE}/s/test-shop/jobs", json={
+        "customer_name": "Tracker Tester",
+        "customer_phone": "9876543299",
+        "payment_method": "counter",
+        "files": [_up_pdf(5), _up_pdf(3)],
+    })
+    assert r.status_code == 200, r.text
+    placed = r.json()
+    assert placed["files_count"] == 2 and placed["total_pages"] == 8
+    assert placed["estimated_minutes"] == placed["queue_position"] * 5
+
+    st = requests.get(f"{BASE}/s/test-shop/jobs/{placed['token']}/status").json()
+    assert st["files_count"] == 2 and st["total_pages"] == 8
+    assert st["estimated_minutes"] == st["queue_position"] * 5
+    # The status link works with the token alone, so it must not show names, numbers or file names.
+    assert not {"customer_name", "customer_phone", "files", "notes"} & set(st)
+
+
+def test_a_new_order_with_more_files_changes_the_status_etag():
+    """The status page polls with If-None-Match, so every number it shows must be part of the ETag."""
+    first = requests.post(f"{BASE}/s/test-shop/jobs", json={
+        "customer_name": "Etag Tester", "customer_phone": "9876543288",
+        "payment_method": "counter", "files": [_up_pdf(2)],
+    }).json()
+    url = f"{BASE}/s/test-shop/jobs/{first['token']}/status"
+    r1 = requests.get(url)
+    assert r1.status_code == 200 and r1.headers["ETag"]
+    assert requests.get(url, headers={"If-None-Match": r1.headers["ETag"]}).status_code == 304
+    # A more urgent order joins: this customer's place in line changes, so the old ETag must stop matching.
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    second = requests.post(f"{BASE}/s/test-shop/jobs", json={
+        "customer_name": "Etag Urgent", "customer_phone": "9876543277",
+        "payment_method": "counter", "files": [_up_pdf(1)],
+    }).json()
+    try:
+        assert requests.patch(f"{BASE}/api/dashboard/jobs/{second['job_id']}/priority", headers=owner_h, json={"priority": 2}).status_code == 200
+        r2 = requests.get(url, headers={"If-None-Match": r1.headers["ETag"]})
+        assert r2.status_code == 200 and r2.json()["queue_position"] == r1.json()["queue_position"] + 1
+    finally:
+        # Leave no Urgent order in the shared test shop: other tests count places in the queue.
+        for job in (first, second):
+            requests.patch(f"{BASE}/api/dashboard/queue/{job['job_id']}/status", headers=owner_h, json={"status": "cancelled"})
+
+
+def test_customer_page_has_a_queue_tracker_and_every_line_of_it_is_translated():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    words = (root / "i18n.js").read_text(encoding="utf-8")
+    for el in ('id="queue-card"', 'id="queue-dots"', 'id="order-details"'):
+        assert el in page, el
+    # Everything the tracker can say must have Telugu and Hindi, or those customers see English only.
+    for text in (
+        "orders ahead of you", "order ahead of you", "You are next",
+        "Your print starts as soon as the printer is free.", "Printing now",
+        "Your pages are coming out of the printer.", "Ready to collect",
+        "Show your token at the counter to collect.", "Order collected",
+        "Thank you for printing with us.", "Order cancelled", "Something went wrong",
+        "Please ask at the shop counter.", "Your place", "Estimated wait", "Under 5 min",
+        "Placed at", "Order details", "Files", "Pages", "Total",
+    ):
+        assert f"'{text}':" in words, text
+        assert text in page, text
+    for pattern in ("About (\\d+) min", "About (\\d+) hr (\\d+) min", "About (\\d+) hr"):
+        assert pattern in words, pattern
+
+
 def test_heartbeat_no_key():
     r = requests.post(f"{BASE}/api/jobs/heartbeat",
                       json={"printer_names": []})

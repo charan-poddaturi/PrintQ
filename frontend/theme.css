@@ -1,0 +1,58 @@
+/* PrintQ theme: the one place for colours, font, corners and shadows.
+   Every page links this file, so changing a value here changes the whole product.
+   Black and white do the work; blue is for links; green, amber and red are only for status. */
+:root {
+  /* ink and paper */
+  --ink: #18181B;
+  --ink-soft: #27272A;
+  --bg: #FAFAFA;
+  --card: #FFFFFF;
+  --soft: #F4F4F5;
+  --line: #E4E4E7;
+  --line-strong: #D4D4D8;
+  --mute: #52525B;
+  --faint: #71717A;
+  --ghost: #A1A1AA;
+
+  /* links */
+  --accent: #2563EB;
+  --accent-light: #EFF6FF;
+
+  /* status only */
+  --green: #16A34A;
+  --green-dark: #15803D;
+  --green-light: #F0FDF4;
+  --red: #DC2626;
+  --red-light: #FEF2F2;
+  --amber: #D97706;
+  --amber-light: #FFFBEB;
+
+  /* shape and depth */
+  --radius: 14px;
+  --shadow: 0 1px 2px rgba(24, 24, 27, .04);
+  --shadow-md: 0 8px 24px rgba(24, 24, 27, .07);
+  --font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+
+  /* older names the pages still use, pointing at the values above */
+  --indigo: var(--ink);
+  --indigo-dark: var(--ink-soft);
+  --indigo-light: var(--soft);
+  --indigo-mid: var(--ghost);
+  --grey-50: var(--bg);
+  --grey-100: var(--soft);
+  --grey-200: var(--line);
+  --grey-300: var(--line-strong);
+  --grey-400: var(--ghost);
+  --grey-500: var(--faint);
+  --grey-600: var(--mute);
+  --grey-700: #3F3F46;
+  --grey-800: var(--ink);
+  --blue: var(--accent);
+  --blue-light: var(--accent-light);
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+button, input, select, textarea { font-family: inherit; }
+::selection { background: var(--ink); color: #fff; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }

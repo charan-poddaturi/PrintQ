@@ -167,7 +167,7 @@ function feeCell(s) {
   }
   return `
     <div style="display:flex;align-items:center;gap:4px;margin-bottom:.35rem">
-      <span style="color:#64748b;font-size:.8rem">₹</span>
+      <span style="color:var(--faint);font-size:.8rem">₹</span>
       <input id="fee-${id}" data-action="fee-input" data-shop-id="${id}" data-shop-name="${esc(s.name)}" type="number" min="0" max="100000" step="1"
         value="${esc(Number(s.onboarding_fee || 0))}" style="width:90px;padding:.3rem .45rem;font-size:.82rem">
     </div>
@@ -181,7 +181,7 @@ async function loadShops() {
     const shops = await r.json();
     const tbody = document.getElementById('shopsBody');
     if (!shops.length) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:2rem">No shops yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--ghost);padding:2rem">No shops yet.</td></tr>';
       return;
     }
     tbody.innerHTML = shops.map((s, i) => `
@@ -193,13 +193,13 @@ async function loadShops() {
           <div class="hint" style="margin-top:.1rem">${esc(s.phone || 'no phone')}${s.address ? ' • ' + esc(s.address) : ''}</div>
           <div class="hint" style="margin-top:.1rem">${s.terms_accepted_at ? '✅ Agreed to Terms ' + esc(fmtDate(s.terms_accepted_at)) : '⚠️ Has not agreed to Terms yet'}</div>
         </td>
-        <td data-label="Link"><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:#4f46e5;text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
+        <td data-label="Link"><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:var(--ink);text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
         <td data-label="Commission %">
           <div style="display:flex;align-items:center;gap:4px">
             <input id="comm-${Number(s.id)}" data-action="comm-input" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}" type="number" min="0" max="50" step="0.25"
               value="${esc(Number(s.commission_pct ?? 5).toFixed(2))}"
               style="width:76px;padding:.3rem .45rem;font-size:.82rem">
-            <span style="color:#64748b;font-size:.8rem">%</span>
+            <span style="color:var(--faint);font-size:.8rem">%</span>
           </div>
         </td>
         <td data-label="Setup fee (Rs.)">${feeCell(s)}</td>
@@ -324,7 +324,7 @@ async function loadCommission() {
 
     const tbody = document.getElementById('commBody');
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:1.5rem">No commission data yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--ghost);padding:1.5rem">No commission data yet.</td></tr>';
       return;
     }
     tbody.innerHTML = rows.map(s => {
@@ -335,7 +335,7 @@ async function loadCommission() {
         <td>${esc(fmt(s.gmv))}</td>
         <td>${esc(fmt(s.commission))}</td>
         <td>${esc(fmt(s.settled || 0))}</td>
-        <td style="color:${pend > 0 ? '#dc2626' : '#059669'}">${esc(fmt(pend))}</td>
+        <td style="color:${pend > 0 ? 'var(--red)' : 'var(--green-dark)'}">${esc(fmt(pend))}</td>
         <td>
           ${pend > 0
             ? `<button type="button" class="btn btn-sm btn-success" data-action="settle" data-shop-id="${Number(s.shop_id)}" data-shop-name="${esc(s.shop_name)}" data-amount="${esc(pend.toFixed(2))}">✅ Mark Settled</button>`

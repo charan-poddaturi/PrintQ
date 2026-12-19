@@ -245,6 +245,11 @@ async def service_worker():
     return FileResponse(str(FRONTEND_DIR / "sw.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/static/theme.css", include_in_schema=False)
+async def theme_css():
+    return FileResponse(str(FRONTEND_DIR / "theme.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/static/idcard.js", include_in_schema=False)
 async def idcard_js():
     return FileResponse(str(FRONTEND_DIR / "idcard.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})

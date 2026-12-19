@@ -1989,12 +1989,13 @@ QUICK_PRINT_MAX_COPIES = 500
 
 _QUICK_PRINT_HTML = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="qp-token" content="__QP_TOKEN__">
-<title>PrintQ Quick Print (Offline)</title>
-<style>body{font-family:system-ui,sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#f8fafc;color:#0f172a}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-label{display:block;font-weight:600;margin:.75rem 0 .25rem}select,input,button{width:100%;padding:.65rem;border-radius:8px;border:1px solid #cbd5e1;font-size:1rem}
-button{background:#4f46e5;color:#fff;border:none;font-weight:700;margin-top:1rem;cursor:pointer}.msg{margin-top:.75rem;font-weight:600}</style>
-<div class="card"><h2>🖨️ Quick Print (No Internet Needed)</h2>
+<title>PrintQ Quick Print</title>
+<style>body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#FAFAFA;color:#18181B;-webkit-font-smoothing:antialiased}
+.card{background:#fff;border:1px solid #E4E4E7;border-radius:14px;padding:1.5rem;box-shadow:0 1px 2px rgba(24,24,27,.04)}
+h2{margin:0 0 .15rem;font-size:1.3rem;letter-spacing:-.02em}.sub{margin:0 0 .5rem;color:#52525B;font-size:.9rem}
+label{display:block;font-weight:600;margin:.85rem 0 .3rem;font-size:.85rem;color:#52525B}select,input,button{width:100%;padding:.7rem;border-radius:10px;border:1px solid #D4D4D8;font-size:1rem;font-family:inherit;background:#fff;color:#18181B}
+button{background:#18181B;color:#fff;border:none;font-weight:700;margin-top:1.1rem;cursor:pointer}button:hover{background:#27272A}.msg{margin-top:.75rem;font-weight:600}</style>
+<div class="card"><h2>Quick Print</h2><p class="sub">Works without internet. Use it on this shop PC.</p>
 <form id="qp"><label>File (PDF / Photo)</label><input type="file" name="file" accept=".pdf,image/*" required>
 <label>Colour</label><select name="color_mode"><option value="bw">Black &amp; White</option><option value="color">Colour</option></select>
 <label>Sides</label><select name="sides"><option value="single">Single-sided</option><option value="double">Double-sided</option></select>

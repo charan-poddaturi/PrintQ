@@ -5,34 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PrintQ — Shop Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
-  <style>
+  <link rel="stylesheet" href="/static/theme.css">
+<style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --indigo: #18181B;
-      --indigo-dark: #27272A;
-      --indigo-light: #F4F4F5;
-      --grey-50: #FAFAFA;
-      --grey-100: #F4F4F5;
-      --grey-200: #E4E4E7;
-      --grey-300: #D4D4D8;
-      --grey-400: #A1A1AA;
-      --grey-600: #52525B;
-      --grey-700: #3F3F46;
-      --grey-800: #18181B;
-      --green: #16A34A;
-      --green-dark: #15803D;
-      --green-light: #F0FDF4;
-      --red: #DC2626;
-      --red-light: #FEF2F2;
-      --amber: #D97706;
-      --amber-light: #FFFBEB;
-      --blue: #2563EB;
-      --blue-light: #EFF6FF;
-      --radius: 14px;
-      --shadow: 0 1px 2px rgba(0,0,0,.03);
-      --shadow-md: 0 8px 24px rgba(0,0,0,.06);
-    }
 
     body { font-family: system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background: var(--grey-50); color: var(--grey-800); min-height: 100vh; -webkit-font-smoothing: antialiased; }
 
@@ -68,6 +43,7 @@
     }
     .agent-dot.offline { background: #EF4444; }
     .agent-label { font-size: 12px; color: var(--grey-600); font-weight: 500; }
+    .status-pair { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin-left: 10px; }
 
     /* Tabs */
     .tab-bar {
@@ -134,7 +110,7 @@
     /* Terms agreed with PrintQ (owner only) */
     #billing-wrap { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
     #billing-wrap:empty, #billing-wrap[hidden] { display: none; }
-    .billing-due { background: var(--amber-light); border: 1px solid #FCD34D; border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .billing-due { background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
     .billing-due .amt { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
     .billing-due .lbl { font-size: 12px; color: var(--grey-600); }
     .billing-due .upi { font-weight: 600; word-break: break-all; }
@@ -143,33 +119,30 @@
     @media (max-width: 600px) { #billing-wrap { padding: 12px 14px 0; } }
 
     /* Terms strip: shown to the owner until they tap "I agree" */
-    #terms-strip { display: flex; gap: 8px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--blue-light); border: 1px solid #BFDBFE; border-radius: var(--radius); padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
+    #terms-strip { display: flex; gap: 8px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
     #terms-strip[hidden] { display: none; }
-    #terms-strip a { color: var(--blue); font-weight: 600; }
+    #terms-strip a { color: var(--ink); font-weight: 600; text-decoration: underline; }
     #terms-err { color: var(--red); font-size: 12px; flex-basis: 100%; }
 
-    /* Big "connect your shop PC" prompt: owner only, until the PC is connected */
+    /* Big "connect your shop PC" prompt: owner only, until the PC is connected. Black card, white button. */
     #connect-banner { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
     #connect-banner[hidden], body[data-tab="settings"] #connect-banner { display: none; }
-    #connect-banner .cb-inner { display: flex; align-items: center; justify-content: space-between; gap: 18px 28px; flex-wrap: wrap; background: linear-gradient(180deg, #EFF6FF, #DBEAFE); border: 2px solid var(--blue); border-radius: 18px; padding: 22px 26px; box-shadow: 0 10px 30px rgba(37,99,235,.18); }
-    #connect-banner.cb-lost .cb-inner { background: linear-gradient(180deg, #FFFBEB, #FEF3C7); border-color: var(--amber); box-shadow: 0 10px 30px rgba(217,119,6,.18); }
+    #connect-banner .cb-inner { display: flex; align-items: center; justify-content: space-between; gap: 18px 28px; flex-wrap: wrap; background: var(--ink); color: #fff; border-radius: 18px; padding: 24px 28px; box-shadow: 0 12px 32px rgba(24,24,27,.22); }
     .cb-text { flex: 1; min-width: 240px; }
-    .cb-title { font-size: 24px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.2; }
-    .cb-sub { font-size: 15px; color: var(--grey-700); margin-top: 6px; line-height: 1.45; }
+    .cb-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+    #connect-banner.cb-lost .cb-title::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--red); margin-right: 10px; vertical-align: 2px; }
+    .cb-sub { font-size: 15px; color: var(--line-strong); margin-top: 6px; line-height: 1.45; }
     .cb-action { display: flex; align-items: center; gap: 14px; }
     .cb-hand { font-size: 52px; line-height: 1; display: inline-block; animation: cb-nudge 1s ease-in-out infinite; }
-    .cb-btn { font-family: inherit; font-size: 22px; font-weight: 700; padding: 18px 34px; border-radius: 16px; border: none; background: var(--blue); color: #fff; cursor: pointer; animation: cb-pulse 1.8s ease-out infinite; }
-    .cb-btn:hover { background: #1D4ED8; }
-    .cb-btn:focus-visible { outline: 3px solid var(--grey-800); outline-offset: 3px; }
-    #connect-banner.cb-lost .cb-btn { background: var(--amber); animation-name: cb-pulse-amber; }
-    #connect-banner.cb-lost .cb-btn:hover { background: #B45309; }
+    .cb-btn { font-family: inherit; font-size: 22px; font-weight: 700; padding: 18px 34px; border-radius: 14px; border: none; background: #fff; color: var(--ink); cursor: pointer; animation: cb-pulse 1.8s ease-out infinite; }
+    .cb-btn:hover { background: var(--soft); }
+    .cb-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
     @keyframes cb-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
     @keyframes cb-nudge-down { 0%, 100% { transform: rotate(90deg) translateX(0); } 50% { transform: rotate(90deg) translateX(14px); } }
-    @keyframes cb-pulse { 0% { box-shadow: 0 0 0 0 rgba(37,99,235,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(37,99,235,0); } }
-    @keyframes cb-pulse-amber { 0% { box-shadow: 0 0 0 0 rgba(217,119,6,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(217,119,6,0); } }
+    @keyframes cb-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(255,255,255,0); } }
     @media (max-width: 600px) {
       #connect-banner { padding: 12px 14px 0; }
-      #connect-banner .cb-inner { padding: 18px 16px; text-align: center; }
+      #connect-banner .cb-inner { padding: 20px 16px; text-align: center; }
       .cb-title { font-size: 21px; }
       .cb-action { flex-direction: column; width: 100%; gap: 4px; }
       .cb-hand { font-size: 46px; transform: rotate(90deg); animation-name: cb-nudge-down; margin: 8px 0 14px; }
@@ -177,10 +150,10 @@
     }
     #connect-card { scroll-margin-top: 130px; }
     #connect-card.cb-flash { animation: cb-flash 2.6s ease-out 1; }
-    @keyframes cb-flash { 0%, 55% { box-shadow: 0 0 0 4px var(--blue); } 100% { box-shadow: 0 0 0 4px rgba(37,99,235,0); } }
+    @keyframes cb-flash { 0%, 55% { box-shadow: 0 0 0 4px var(--ink); } 100% { box-shadow: 0 0 0 4px rgba(24,24,27,0); } }
     @media (prefers-reduced-motion: reduce) {
       .cb-hand, .cb-btn { animation: none !important; }
-      #connect-card.cb-flash { animation: none; box-shadow: 0 0 0 4px var(--blue); }
+      #connect-card.cb-flash { animation: none; box-shadow: 0 0 0 4px var(--ink); }
     }
 
     /* Toggle switch */
@@ -316,9 +289,8 @@
       .tab-panel { padding: 14px; }
       .app-header { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 12px; row-gap: 6px; }
       .app-header .header-spacer { display: none; }
-      .app-header a[href^="http://127."] { display: none; }   /* Quick Print only works on the shop PC */
+      .app-header #qp-btn { display: none; }   /* Quick Print only works on the shop PC, never on a phone */
       .app-header .agent-label { font-size: 12px; }
-      #set-api-key { word-break: break-all; }
     }
   </style>
 </head>
@@ -362,17 +334,12 @@
       <div class="shop-name" id="header-shop-name">Dashboard</div>
     </div>
     <div class="header-spacer"></div>
-    <div class="agent-dot" id="link-dot" style="background:#22c55e;"></div>
-    <div class="agent-label" id="link-label" style="margin-right:10px;">Internet OK</div>
-    <div class="agent-dot" id="agent-dot"></div>
-    <div class="agent-label" id="agent-label">Agent</div>
-    <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener" class="btn btn-secondary btn-sm"
-      style="margin-left:8px;text-decoration:none;" title="Print walk-in files directly without internet">
+    <span class="status-pair"><span class="agent-dot" id="link-dot" style="background:#22c55e;"></span><span class="agent-label" id="link-label">Internet OK</span></span>
+    <span class="status-pair"><span class="agent-dot" id="agent-dot"></span><span class="agent-label" id="agent-label">Agent</span></span>
+    <button type="button" class="btn btn-secondary btn-sm" id="qp-btn" style="margin-left:8px;"
+      title="Print walk-in files straight from the shop PC">
       Quick Print
-    </a>
-    <a href="/" class="btn btn-secondary btn-sm" style="margin-left:4px;text-decoration:none;">
-      Portals
-    </a>
+    </button>
     <button class="btn btn-secondary btn-sm" id="btn-logout" style="margin-left:4px;">
       Logout
     </button>
@@ -508,16 +475,6 @@
         </div>
       </div>
       <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
-
-      <div style="margin-top:20px;padding:12px;background:var(--grey-50);border:1px solid var(--grey-200);border-radius:8px;font-size:12px;">
-        <div style="font-weight:700;color:var(--grey-700);margin-bottom:4px;">📲 Auto-UPI SMS Webhook (Optional Add-On, Zero KYC)</div>
-        <div style="color:var(--grey-600);margin-bottom:6px;">Use 1-click <strong>✓ Confirm UPI / 💵 Cash</strong> in the Queue as your reliable daily flow. Optionally forward UPI bank alerts from Android (disable battery optimization for forwarder apps) to auto-confirm:</div>
-        <div style="font-family:monospace;font-size:11px;word-break:break-all;background:#fff;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;margin-bottom:6px;" id="set-webhook-url">—</div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span style="color:var(--grey-600);">Header <code>X-API-Key</code>:</span>
-          <code id="set-api-key" style="font-size:11px;background:#fff;padding:2px 6px;border:1px solid var(--grey-200);border-radius:4px;">—</code>
-        </div>
-      </div>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="connect-card">
@@ -724,6 +681,21 @@
   </div>
 
   <!-- ── Job Detail Modal ── -->
+  <div class="modal-backdrop" id="qp-dialog" role="dialog" aria-modal="true" aria-labelledby="qp-title">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <h3 id="qp-title" style="font-size:18px;font-weight:700;">Quick Print</h3>
+      </div>
+      <p style="color:var(--grey-700);font-size:14px;line-height:1.55;margin-bottom:10px;">Print a walk-in customer's file from a pen drive or phone, even when the internet is down.</p>
+      <p style="font-size:14px;line-height:1.55;margin-bottom:10px;"><b>Quick Print only works on the shop PC</b>, the PC where PrintQ is running. On any other device it will not open.</p>
+      <p id="qp-warn" hidden style="font-size:13px;color:var(--red);margin-bottom:10px;">PrintQ is not connected right now. Turn on the shop PC and open PrintQ there first.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
+        <a class="btn btn-primary" id="qp-open" href="http://127.0.0.1:8766/" target="_blank" rel="noopener" style="text-decoration:none;">Open Quick Print</a>
+        <button type="button" class="btn btn-secondary" id="qp-close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="job-modal">
     <div class="modal-card">
       <div class="modal-head">
@@ -1009,6 +981,10 @@
     });
 
     document.getElementById('cb-btn').onclick = goToConnectCard;
+    document.getElementById('qp-btn').onclick = openQuickPrint;
+    document.getElementById('qp-close').onclick = closeQuickPrint;
+    document.getElementById('qp-open').onclick = closeQuickPrint;
+    document.getElementById('qp-dialog').onclick = e => { if (e.target.id === 'qp-dialog') closeQuickPrint(); };
     document.getElementById('terms-agree').onclick = agreeToTerms;
 
     // Auto-print toggle (persisted to server)
@@ -1573,6 +1549,14 @@
     el.hidden = false;
   }
 
+  function openQuickPrint() {
+    document.getElementById('qp-warn').hidden = pcState.online !== false;   // known offline: say so
+    document.getElementById('qp-dialog').classList.add('open');
+    document.getElementById('qp-open').focus();
+  }
+  function closeQuickPrint() { document.getElementById('qp-dialog').classList.remove('open'); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeQuickPrint(); });
+
   function goToConnectCard() {
     const tab = document.querySelector('.tab-btn[data-tab="settings"]');
     if (tab) tab.click();
@@ -1794,10 +1778,6 @@
       document.getElementById('set-shop-name').value = data.name || data.shop_name || '';
       document.getElementById('set-upi-id').value    = data.upi_id || '';
       document.getElementById('set-open').checked    = !!(data.open ?? data.is_open);
-      const whEl = document.getElementById('set-webhook-url');
-      if (whEl && data.slug) whEl.textContent = `${location.origin}/api/upi-webhook/${data.slug}`;
-      const keyEl = document.getElementById('set-api-key');
-      if (keyEl && data.api_key) keyEl.textContent = data.api_key;
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
     }

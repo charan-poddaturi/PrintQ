@@ -451,3 +451,13 @@ def test_1_agent_tests_run_without_repo_config_ini(tmp_path):
     )
     assert r.returncode == 0, f"pytest without config.ini failed:\n{r.stdout}\n{r.stderr}"
 
+
+
+def test_quick_print_page_uses_the_same_black_and_white_look_as_the_website():
+    """The page owners open on the shop PC must match the website: no blue-grey or indigo leftovers."""
+    import agent as ag
+    html = ag._QUICK_PRINT_HTML.lower()
+    for old in ("#4f46e5", "#f8fafc", "#0f172a", "#e2e8f0", "#cbd5e1"):
+        assert old not in html, old
+    assert "#18181b" in html and "#fafafa" in html
+    assert "__qp_token__" in html                       # the page still gets its one-time token

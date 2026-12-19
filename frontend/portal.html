@@ -1,158 +1,57 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PrintQ — Fast Print Orders</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrintQ - Print without waiting in line</title>
+  <meta name="description" content="Scan the QR code at your print shop, send your files from your phone and collect them when they are ready.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+  <link rel="stylesheet" href="/static/theme.css">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: #FAFAFA; color: #18181B; min-height: 100vh;
-      -webkit-font-smoothing: antialiased;
-      display: flex; align-items: center; justify-content: center; padding: 28px 20px;
-    }
-    .wrap { max-width: 960px; width: 100%; }
-    .hero { text-align: center; margin-bottom: 36px; }
-    .hero-mark {
-      width: 40px; height: 40px; border-radius: 10px; background: #18181B; color: #fff;
-      font-weight: 700; font-size: 18px; display: inline-flex; align-items: center;
-      justify-content: center; margin-bottom: 14px;
-    }
-    .hero h1 { font-size: 1.75rem; font-weight: 700; letter-spacing: -0.025em; color: #18181B; }
-    .hero p { color: #71717A; margin-top: 6px; font-size: 0.95rem; }
-    .net-banner {
-      display: none; margin: 16px auto 0; max-width: 560px; background: #FFFFFF;
-      border: 1px solid #E4E4E7; color: #27272A; padding: 8px 14px;
-      border-radius: 999px; font-size: 12.5px;
-    }
-    .net-copy {
-      margin-left: 8px; padding: 3px 10px; border: 1px solid #D4D4D8; border-radius: 999px;
-      background: #FAFAFA; color: #18181B; cursor: pointer; font-size: 12px; font-weight: 500;
-    }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
-    .card {
-      background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 16px;
-      padding: 24px; transition: border-color .15s ease, transform .15s ease;
-      display: flex; flex-direction: column; justify-content: space-between;
-    }
-    .card:hover { border-color: #A1A1AA; transform: translateY(-1px); }
-    .badge {
-      display: inline-block; font-size: 11px; font-weight: 600;
-      padding: 3px 10px; border-radius: 999px; margin-bottom: 14px; width: fit-content;
-      border: 1px solid #E4E4E7; background: #FAFAFA; color: #52525B;
-    }
-    .b-blue { color: #1D4ED8; background: #EFF6FF; border-color: #DBEAFE; }
-    .b-green { color: #15803D; background: #F0FDF4; border-color: #DCFCE7; }
-    .b-purple { color: #6D28D9; background: #F5F3FF; border-color: #EDE9FE; }
-    h2 { font-size: 1.08rem; font-weight: 600; letter-spacing: -0.015em; margin-bottom: 8px; }
-    p.desc { font-size: 0.875rem; color: #71717A; line-height: 1.55; margin-bottom: 16px; }
-    ul { font-size: 0.825rem; color: #52525B; margin: 0 0 22px 16px; line-height: 1.75; }
-    .btn {
-      display: block; text-align: center; text-decoration: none;
-      padding: 10px 16px; border-radius: 10px; font-weight: 500; font-size: 0.875rem;
-      background: #18181B; color: #FFFFFF; transition: background .15s;
-    }
-    .btn:hover { background: #27272A; }
-    .meta { margin-top: 10px; font-size: 12px; color: #71717A; text-align: center; }
-    code { background: #F4F4F5; padding: 2px 6px; border-radius: 5px; font-size: 11.5px; color: #27272A; }
-    .footer { text-align: center; margin-top: 28px; font-size: 12.5px; color: #71717A; }
-    .footer a { color: #18181B; text-decoration: none; font-weight: 500; }
-    .footer a:hover { text-decoration: underline; }
+    body { font-family: var(--font); background: var(--bg); color: var(--ink); line-height: 1.6; min-height: 100vh; display: flex; flex-direction: column; }
+    .wrap { width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 20px 24px; flex: 1; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; margin-bottom: 56px; }
+    .mark { width: 34px; height: 34px; border-radius: 10px; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+    h1 { font-size: clamp(2.1rem, 6vw, 3.1rem); line-height: 1.08; letter-spacing: -0.035em; font-weight: 700; }
+    .lead { margin-top: 18px; font-size: 1.1rem; color: var(--mute); max-width: 34em; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 30px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 600; font-size: 15px; padding: 14px 22px; border-radius: 12px; border: 1px solid var(--ink); transition: background .15s, border-color .15s; }
+    .btn-dark { background: var(--ink); color: #fff; }
+    .btn-dark:hover { background: var(--ink-soft); }
+    .btn-light { background: var(--card); color: var(--ink); border-color: var(--line-strong); }
+    .btn-light:hover { background: var(--soft); }
+    .note { margin-top: 18px; font-size: 14px; color: var(--faint); }
+    .steps { list-style: none; margin-top: 64px; border-top: 1px solid var(--line); }
+    .steps li { display: grid; grid-template-columns: 44px 1fr; gap: 4px 12px; padding: 22px 0; border-bottom: 1px solid var(--line); }
+    .steps .n { font-size: 13px; font-weight: 650; color: var(--ghost); padding-top: 3px; letter-spacing: .04em; }
+    .steps b { font-size: 17px; letter-spacing: -0.01em; }
+    .steps span.t { grid-column: 2; color: var(--mute); font-size: 15px; }
+    footer { text-align: center; padding: 28px 20px 36px; font-size: 13px; color: var(--ghost); }
+    footer a { color: var(--faint); text-decoration: none; }
+    footer a:hover { color: var(--ink); text-decoration: underline; }
+    @media (max-width: 480px) { .wrap { padding-top: 36px; } .brand { margin-bottom: 40px; } .btn { width: 100%; } }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="hero">
-      <div class="hero-mark">P</div>
-      <h1>PrintQ</h1>
-      <p>Fast QR-based printing designed for low-bandwidth mobile &amp; shop networks</p>
-      <div id="net-banner" class="net-banner">
-        LAN URL: <code id="net-url"></code>
-        <button class="net-copy" onclick="copyNetUrl()">Copy</button>
-      </div>
+  <main class="wrap">
+    <div class="brand"><span class="mark">P</span> PrintQ</div>
+
+    <h1>Print without waiting in line.</h1>
+    <p class="lead">Scan the QR code at your print shop, send your files from your phone, and collect them when they are ready.</p>
+
+    <div class="actions">
+      <a class="btn btn-dark" href="/join">Open your print shop</a>
+      <a class="btn btn-light" href="/dashboard">Shop sign in</a>
     </div>
+    <p class="note">Customer? Scan the QR code at the shop counter to start. You do not need an account.</p>
 
-    <div class="grid">
-      <div class="card">
-        <div>
-          <span class="badge b-blue">1. Consumer Dashboard</span>
-          <h2>Upload &amp; Track Prints</h2>
-          <p class="desc">Open via shop QR code on mobile data. Zero app install, zero login.</p>
-          <ul>
-            <li>Instant photo compression &amp; resumable chunks</li>
-            <li>Live counter-price breakdown</li>
-            <li>Personal <strong>My Orders</strong> status tracker</li>
-            <li>Works cleanly on flaky 3G/4G links</li>
-          </ul>
-        </div>
-        <div>
-          <a class="btn" href="/s/test-shop">Open Customer Page</a>
-          <div class="meta">Shop link: <code>/s/&lt;shop-slug&gt;</code></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div>
-          <span class="badge b-green">2. Shop Owner / Staff</span>
-          <h2>Queue &amp; Pricing Desk</h2>
-          <p class="desc">One-screen queue isolated per shop with offline queuing &amp; status indicator.</p>
-          <ul>
-            <li>1-tap Waiting, Printing, Ready &amp; Payment</li>
-            <li>Custom paper, binding &amp; min-order pricing</li>
-            <li>Daily earnings &amp; platform fee summary</li>
-            <li>One-time agent pairing &amp; printable QR sheet</li>
-          </ul>
-        </div>
-        <div>
-          <a class="btn" href="/dashboard">Open Shop Dashboard</a>
-          <div class="meta dev-only" hidden>Dev demo: <code>staff@test-shop.local</code> / <code>staff123</code></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div>
-          <span class="badge b-purple">3. Platform Admin</span>
-          <h2>SaaS Control Center</h2>
-          <p class="desc">Onboard print shops, issue one-time pairing codes, and settle commissions.</p>
-          <ul>
-            <li>Create &amp; enable/disable print shops</li>
-            <li>Negotiate per-shop commission %</li>
-            <li>Manage shop plans &amp; pairing codes</li>
-            <li>Collected-only commission ledger</li>
-          </ul>
-        </div>
-        <div>
-          <a class="btn" href="/admin">Open Admin Portal</a>
-          <div class="meta dev-only" hidden>Dev demo: <code>admin@printq.local</code> / <code>admin123</code></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="footer">
-      <a href="/health">Health</a>
-    </div>
-  </div>
-  <script>
-    // Demo logins are shown only when the page is opened on the developer's own machine.
-    if (['localhost', '127.0.0.1'].includes(location.hostname)) {
-      document.querySelectorAll('.dev-only').forEach(el => { el.hidden = false; });
-    }
-    let _netCustomerUrl = '';
-    fetch('/api/network-info').then(r => r.json()).then(d => {
-      const base = d.effective_url || d.lan_url;
-      if (base) {
-        _netCustomerUrl = base + '/s/test-shop';
-        document.getElementById('net-url').textContent = _netCustomerUrl;
-        document.getElementById('net-banner').style.display = 'inline-block';
-      }
-    }).catch(() => {});
-    function copyNetUrl() {
-      if (_netCustomerUrl && navigator.clipboard) {
-        navigator.clipboard.writeText(_netCustomerUrl);
-      }
-    }
-  </script>
+    <ol class="steps">
+      <li><span class="n">01</span><b>Scan</b><span class="t">Point your phone camera at the QR code in the shop.</span></li>
+      <li><span class="n">02</span><b>Send</b><span class="t">Choose your files and print settings, and see the price before you send.</span></li>
+      <li><span class="n">03</span><b>Collect</b><span class="t">Your phone buzzes when the print is ready. You pay the shop at the counter.</span></li>
+    </ol>
+  </main>
+  <footer><a href="/terms">Terms and Conditions</a></footer>
 </body>
 </html>

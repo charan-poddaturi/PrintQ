@@ -537,13 +537,13 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=admin_h, json={"open": True})
 
     # 5. Portal separation:
-    #    - Root "/" serves Portal directory page
+    #    - Root "/" serves the public start page (open a shop, shop sign in)
     #    - Consumer /my-orders requires matching token + phone (wrong phone returns empty)
     #    - New shop owner can login to /dashboard (gets their own shop_id), CANNOT access /admin (403)
     #    - Shop A cannot see Shop B's jobs
     root_res = requests.get(f"{BASE}/")
     assert root_res.status_code == 200
-    assert "Consumer Dashboard" in root_res.text
+    assert 'href="/dashboard"' in root_res.text and 'href="/join"' in root_res.text
 
     test_job = requests.post(
         f"{BASE}/s/fresh-xerox/jobs",
@@ -4949,3 +4949,54 @@ def test_dashboard_join_and_admin_pages_have_the_terms_and_connect_prompt():
     join = (front / "join.html").read_text(encoding="utf-8")
     assert 'id="agree"' in join and "accepted_terms" in join and 'href="/terms"' in join
     assert "/terms" in (front / "admin.js").read_text(encoding="utf-8"), "the WhatsApp message should link the terms"
+
+
+# ---------------------------------------------------------------------------
+# One look for every page, a clean start page, Quick Print explained, no Auto-UPI box
+# ---------------------------------------------------------------------------
+
+def _front_dir():
+    import pathlib
+    return pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+
+
+def test_one_shared_theme_file_is_served_and_every_page_uses_it():
+    import re
+    css = requests.get(f"{BASE}/static/theme.css")
+    assert css.status_code == 200 and css.headers["content-type"].startswith("text/css"), css.headers
+    for token in ("--ink:", "--line:", "--bg:", "--accent:", "--green:", "--red:", "--radius:"):
+        assert token in css.text, token
+    for path in ("/", "/join", "/terms", "/dashboard", "/admin"):
+        assert "/static/theme.css" in requests.get(f"{BASE}{path}").text, path
+    front = _front_dir()
+    assert "/static/theme.css" in (front / "index.html").read_text(encoding="utf-8")
+    for name in ("portal.html", "dashboard.html", "index.html", "join.html", "terms.html"):
+        page = (front / name).read_text(encoding="utf-8")
+        assert not re.search(r":root\s*\{[^}]*#[0-9a-fA-F]{3,6}", page), f"{name} keeps its own copy of the colours"
+
+
+def test_pages_use_no_colours_from_other_palettes():
+    banned = {"#94A3B8", "#64748B", "#4F46E5", "#6D28D9", "#EDE9FE", "#F5F3FF", "#059669", "#1D4ED8"}
+    import re
+    front = _front_dir()
+    for name in ("admin.html", "admin.js", "dashboard.html", "index.html", "portal.html", "join.html", "terms.html", "theme.css"):
+        used = {h.upper() for h in re.findall(r"#[0-9a-fA-F]{6}\b", (front / name).read_text(encoding="utf-8"))}
+        assert not (used & banned), (name, used & banned)
+
+
+def test_home_page_is_a_clean_start_page_without_dev_logins():
+    html = requests.get(f"{BASE}/").text
+    for bad in ("admin123", "staff123", "printq.local", "LAN URL", "192.0.2", "Consumer Dashboard", "SaaS Control"):
+        assert bad not in html, bad
+    for good in ('href="/join"', 'href="/dashboard"', 'href="/terms"'):
+        assert good in html, good
+
+
+def test_owner_screens_have_no_auto_upi_box_no_portals_button_and_quick_print_explains_itself():
+    front = _front_dir()
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    assert "Auto-UPI" not in dash and "set-api-key" not in dash and "set-webhook-url" not in dash
+    assert "Portals" not in dash and "Portals" not in (front / "admin.html").read_text(encoding="utf-8")
+    import re
+    assert re.search(r'<button[^>]*id="qp-btn"', dash), "Quick Print must be a button that explains first"
+    assert 'id="qp-dialog"' in dash and "only works on the shop PC" in dash and 'href="http://127.0.0.1:8766/"' in dash

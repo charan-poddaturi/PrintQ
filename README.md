@@ -26,7 +26,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Rush-Proof Counter Payments & Optional Auto-UPI:**
   - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order with 1-click **`✓ Confirm UPI`** & **`💵 Cash`** primary controls, an `🔴 Unpaid (N)` filter chip, and an Unpaid guard before marking `Collected`.
   - Setting a **Shop UPI ID** displays a dynamic pre-filled UPI QR (`/s/{slug}/jobs/{token}/upi-qr.svg`) and `upi://pay` button directly to customers without gateway KYC or MDR fees.
-  - Optional `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) for Android SMS/notification forwarders alongside manual 1-click confirm.
+  - Advanced, not shown in the owner UI: `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) for Android SMS/notification forwarders alongside manual 1-click confirm.
 - **Production Seeding Guard (`seed.py`):** `docker-compose.yml` sets `APP_ENV=production` & `ENABLE_SEED=false` so demo shops/passwords (`admin123`) are never created on a live VPS; supports `ADMIN_EMAIL` + `ADMIN_PASSWORD` clean admin bootstrapping instead.
 - **Strict 3-Role Portals & Commission Tracking:**
   - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.

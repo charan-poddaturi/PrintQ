@@ -49,6 +49,8 @@ class Shop(Base):
     # Terms the admin agrees with each owner: where the shop is, and when the setup fee was received (empty = not paid yet).
     address = Column(String, nullable=True)
     onboarding_paid_at = Column(DateTime, nullable=True)
+    # When the owner ticked "I agree" to the Terms and Conditions (empty = not yet).
+    terms_accepted_at = Column(DateTime, nullable=True)
 
 
 class PlatformSetting(Base):

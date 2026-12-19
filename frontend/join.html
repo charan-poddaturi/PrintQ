@@ -25,6 +25,9 @@
   input{width:100%;padding:12px 13px;border:1px solid #D4D4D8;border-radius:10px;font-size:1rem;font-family:inherit;background:#fff;color:var(--ink);outline:none}
   input:focus{border-color:var(--ink)}
   .hint{font-size:.78rem;color:var(--mute);margin-top:4px}
+  .agree{display:flex;gap:10px;align-items:flex-start;font-size:.92rem;font-weight:400;color:var(--ink);margin:16px 0 0;line-height:1.4}
+  .agree input{width:22px;height:22px;flex:none;margin-top:1px;padding:0;accent-color:var(--ink)}
+  .agree a{color:var(--accent)}
   .btn{display:block;width:100%;text-align:center;text-decoration:none;padding:13px 16px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:1rem;font-weight:600;font-family:inherit;cursor:pointer;margin-top:16px}
   .btn.alt{background:#fff;color:var(--ink);border-color:#D4D4D8}
   .btn[disabled]{opacity:.55;cursor:default}
@@ -77,6 +80,7 @@
       <label for="password">Choose a password</label>
       <input id="password" type="password" autocomplete="new-password" placeholder="At least 8 characters" maxlength="72">
       <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px"><input id="show" type="checkbox" style="width:auto"> Show password</label>
+      <label class="agree" for="agree"><input id="agree" type="checkbox"> <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></span></label>
       <div id="e1" class="err"></div>
       <button id="next" class="btn" type="button">Continue to payment</button>
     </div>
@@ -114,7 +118,7 @@
     </div>
   </div>
 
-  <p class="small">Already have a shop? <a href="/dashboard">Sign in</a></p>
+  <p class="small">Already have a shop? <a href="/dashboard">Sign in</a> &middot; <a href="/terms">Terms</a></p>
 </div>
 
 <script>
@@ -164,6 +168,7 @@
     if ($('phone').value.replace(/\D/g, '').length < 10) return fail('e1', 'Enter your 10-digit phone number.');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('email').value.trim())) return fail('e1', 'Enter a valid email address.');
     if ($('password').value.length < 8) return fail('e1', 'Your password needs at least 8 characters.');
+    if (!$('agree').checked) return fail('e1', 'Please tick the box to agree to the Terms and Conditions.');
     keep();
     show('s2');
   };
@@ -181,7 +186,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           shop_name: $('shop_name').value, owner_name: $('owner_name').value, phone: $('phone').value,
-          email: $('email').value, password: $('password').value, utr,
+          email: $('email').value, password: $('password').value, utr, accepted_terms: $('agree').checked,
         }),
       });
       const d = await r.json().catch(() => ({}));

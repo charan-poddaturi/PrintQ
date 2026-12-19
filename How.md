@@ -83,8 +83,8 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 
 ### A. Shop Owner Setup (5 Minutes at Shop)
 1. **Add the shop.** Either:
-   - **You, from any phone:** log in to `/admin`, use **Create Shop**: shop name, owner email (their login), phone, address, setup fee and commission % (both agreed with the owner, so each shop can differ). Send the owner their login with the **Send on WhatsApp** button. When the owner pays the setup fee, tap **Mark paid** in the shops list; the fee disappears from their dashboard (**Undo** brings it back). You can change a shop's fee, commission, name, phone or address later in the same list.
-   - **The owner, by themselves:** send them `/join`. They enter their details, pay the setup fee (default ₹2,000) to your UPI ID and enter the payment ID. Check the payment in your UPI app, then tap **Approve** under **New shop signups** on `/admin`. The shop goes live at 5% commission.
+   - **You, from any phone:** log in to `/admin`, use **Create Shop**: shop name, owner email (their login), phone, address, setup fee and commission % (both agreed with the owner, so each shop can differ). Send the owner their login with the **Send on WhatsApp** button. When the owner pays the setup fee, tap **Mark paid** in the shops list; the fee disappears from their dashboard (**Undo** brings it back). You can change a shop's fee, commission, name, phone or address later in the same list. Each shop row also says whether the owner has agreed to the Terms; new owners see an **I agree** bar on their dashboard until they tap it, and the WhatsApp message links `/terms`.
+   - **The owner, by themselves:** send them `/join`. They enter their details, pay the setup fee (default ₹2,000) to your UPI ID and enter the payment ID. Check the payment in your UPI app, then tap **Approve** under **New shop signups** on `/admin`. The shop goes live at 5% commission. Owners must tick "I agree" to the Terms and Conditions (`/terms`, a plain page for shop owners and customers) before they can sign up.
    - Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved.
 2. **Configure Shop Dashboard (`/dashboard`):**
    - Log in with the owner credentials.
@@ -129,3 +129,5 @@ Files included in repository root: `docker-compose.yml`, `Caddyfile`, `backend/.
    - `db`: PostgreSQL 16.
    - `caddy`: Caddy 2 HTTPS reverse proxy.
 4. Once `ADMIN_EMAIL` is created, remove `ADMIN_PASSWORD` from `.env` if desired and manage shops at `https://your-domain.com/admin`.
+
+**Connect-PC prompt:** until a shop's PC has connected, the owner sees a big blue "Connect your PC" button with a pointing hand at the top of the dashboard. It takes them straight to the download steps in Settings and goes away by itself once the PC is connected. If the PC was connected before and goes offline, the button turns orange ("Fix the connection"). Staff do not see it.

@@ -203,6 +203,12 @@ async def join_page():
     return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 
+@app.get("/terms", include_in_schema=False)
+async def terms_page():
+    p = FRONTEND_DIR / "terms.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
 @app.get("/dashboard", include_in_schema=False)
 async def dashboard_page():
     p = FRONTEND_DIR / "dashboard.html"

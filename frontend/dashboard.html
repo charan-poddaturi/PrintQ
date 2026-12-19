@@ -142,6 +142,47 @@
     .billing-line { background: #fff; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 9px 14px; font-size: 12.5px; color: var(--grey-600); display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; }
     @media (max-width: 600px) { #billing-wrap { padding: 12px 14px 0; } }
 
+    /* Terms strip: shown to the owner until they tap "I agree" */
+    #terms-strip { display: flex; gap: 8px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--blue-light); border: 1px solid #BFDBFE; border-radius: var(--radius); padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
+    #terms-strip[hidden] { display: none; }
+    #terms-strip a { color: var(--blue); font-weight: 600; }
+    #terms-err { color: var(--red); font-size: 12px; flex-basis: 100%; }
+
+    /* Big "connect your shop PC" prompt: owner only, until the PC is connected */
+    #connect-banner { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
+    #connect-banner[hidden], body[data-tab="settings"] #connect-banner { display: none; }
+    #connect-banner .cb-inner { display: flex; align-items: center; justify-content: space-between; gap: 18px 28px; flex-wrap: wrap; background: linear-gradient(180deg, #EFF6FF, #DBEAFE); border: 2px solid var(--blue); border-radius: 18px; padding: 22px 26px; box-shadow: 0 10px 30px rgba(37,99,235,.18); }
+    #connect-banner.cb-lost .cb-inner { background: linear-gradient(180deg, #FFFBEB, #FEF3C7); border-color: var(--amber); box-shadow: 0 10px 30px rgba(217,119,6,.18); }
+    .cb-text { flex: 1; min-width: 240px; }
+    .cb-title { font-size: 24px; font-weight: 750; letter-spacing: -0.02em; line-height: 1.2; }
+    .cb-sub { font-size: 15px; color: var(--grey-700); margin-top: 6px; line-height: 1.45; }
+    .cb-action { display: flex; align-items: center; gap: 14px; }
+    .cb-hand { font-size: 52px; line-height: 1; display: inline-block; animation: cb-nudge 1s ease-in-out infinite; }
+    .cb-btn { font-family: inherit; font-size: 22px; font-weight: 700; padding: 18px 34px; border-radius: 16px; border: none; background: var(--blue); color: #fff; cursor: pointer; animation: cb-pulse 1.8s ease-out infinite; }
+    .cb-btn:hover { background: #1D4ED8; }
+    .cb-btn:focus-visible { outline: 3px solid var(--grey-800); outline-offset: 3px; }
+    #connect-banner.cb-lost .cb-btn { background: var(--amber); animation-name: cb-pulse-amber; }
+    #connect-banner.cb-lost .cb-btn:hover { background: #B45309; }
+    @keyframes cb-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
+    @keyframes cb-nudge-down { 0%, 100% { transform: rotate(90deg) translateX(0); } 50% { transform: rotate(90deg) translateX(14px); } }
+    @keyframes cb-pulse { 0% { box-shadow: 0 0 0 0 rgba(37,99,235,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(37,99,235,0); } }
+    @keyframes cb-pulse-amber { 0% { box-shadow: 0 0 0 0 rgba(217,119,6,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(217,119,6,0); } }
+    @media (max-width: 600px) {
+      #connect-banner { padding: 12px 14px 0; }
+      #connect-banner .cb-inner { padding: 18px 16px; text-align: center; }
+      .cb-title { font-size: 21px; }
+      .cb-action { flex-direction: column; width: 100%; gap: 4px; }
+      .cb-hand { font-size: 46px; transform: rotate(90deg); animation-name: cb-nudge-down; margin: 8px 0 14px; }
+      .cb-btn { width: 100%; font-size: 21px; padding: 18px 16px; }
+    }
+    #connect-card { scroll-margin-top: 130px; }
+    #connect-card.cb-flash { animation: cb-flash 2.6s ease-out 1; }
+    @keyframes cb-flash { 0%, 55% { box-shadow: 0 0 0 4px var(--blue); } 100% { box-shadow: 0 0 0 4px rgba(37,99,235,0); } }
+    @media (prefers-reduced-motion: reduce) {
+      .cb-hand, .cb-btn { animation: none !important; }
+      #connect-card.cb-flash { animation: none; box-shadow: 0 0 0 4px var(--blue); }
+    }
+
     /* Toggle switch */
     .toggle-wrap { display: flex; align-items: center; gap: 10px; }
     .toggle-label { font-size: 13.5px; font-weight: 500; color: var(--grey-700); }
@@ -338,7 +379,28 @@
   </div>
 
   <!-- What this shop agreed with PrintQ: fixed commission, and the setup fee until it is marked paid (owner only) -->
-  <div id="billing-wrap" hidden><div id="billing-card"></div></div>
+  <!-- Big prompt for the owner while the shop PC is not connected (the hand points at the button) -->
+  <div id="connect-banner" hidden>
+    <div class="cb-inner">
+      <div class="cb-text">
+        <div class="cb-title" id="cb-title">Connect your shop PC to start printing</div>
+        <div class="cb-sub" id="cb-sub">Do this once, on the shop's Windows PC. It takes about 2 minutes.</div>
+      </div>
+      <div class="cb-action">
+        <span class="cb-hand" aria-hidden="true">👉</span>
+        <button type="button" class="cb-btn" id="cb-btn">Connect your PC</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="billing-wrap" hidden>
+    <div id="terms-strip" hidden>
+      <span>Please read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.</span>
+      <button type="button" class="btn btn-primary btn-sm" id="terms-agree">I agree</button>
+      <div id="terms-err" hidden></div>
+    </div>
+    <div id="billing-card"></div>
+  </div>
 
   <!-- Tab bar -->
   <div class="tab-bar">
@@ -672,6 +734,7 @@
     </div>
   </div>
 
+  <div style="text-align:center;padding:28px 0 36px;font-size:12px;"><a href="/terms" target="_blank" rel="noopener" style="color:var(--grey-500);">Terms and Conditions</a></div>
 </div><!-- /app-screen -->
 
 <script>
@@ -687,6 +750,7 @@
   const prevStatuses = new Map();
   let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
+  const pcState = { owner: false, online: null, ever: false };   // is the shop PC connected? (drives the big connect prompt)
   let autoPrint   = false;
   let enableOfflineQueue = true;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
@@ -916,6 +980,7 @@
     const roleBadge = document.getElementById('header-role-badge');
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
 
+    pcState.owner = savedRole === 'owner';   // only the owner can set up the shop PC
     fetchBilling();
     fetchQueue();
     queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
@@ -933,6 +998,7 @@
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('tab-' + tab).classList.add('active');
+        document.body.dataset.tab = tab;          // the big connect prompt hides itself while Settings is open
 
         if (tab === 'reports')    fetchReports();
         if (tab === 'commission') fetchCommission();
@@ -941,6 +1007,9 @@
         if (tab === 'pricing')    fetchPricing();
       });
     });
+
+    document.getElementById('cb-btn').onclick = goToConnectCard;
+    document.getElementById('terms-agree').onclick = agreeToTerms;
 
     // Auto-print toggle (persisted to server)
     document.getElementById('auto-print').addEventListener('change', async e => {
@@ -1016,6 +1085,11 @@
       const jobs = Array.isArray(data) ? data : (data.jobs || []);
 
       // Update agent online indicator & persisted auto_print
+      if (typeof data.agent_online === 'boolean') {
+        pcState.online = data.agent_online;
+        pcState.ever = !!data.agent_ever_connected;
+        showConnectBanner();
+      }
       const dot = document.getElementById('agent-dot');
       const lbl = document.getElementById('agent-label');
       if (dot && lbl && typeof data.agent_online === 'boolean') {
@@ -1484,6 +1558,50 @@
     setTimeout(() => { btn.textContent = 'Copy UPI ID'; }, 2500);
   }
 
+  /* ── Big "connect your shop PC" prompt ── */
+  function showConnectBanner() {
+    const el = document.getElementById('connect-banner');
+    if (!el) return;
+    if (!(pcState.owner && pcState.online === false)) { el.hidden = true; return; }   // staff, or the PC is connected
+    const lost = pcState.ever;                       // it worked before, so something just needs a nudge
+    el.classList.toggle('cb-lost', lost);
+    document.getElementById('cb-title').textContent = lost ? 'Your shop PC is offline' : 'Connect your shop PC to start printing';
+    document.getElementById('cb-sub').textContent = lost
+      ? 'Turn on the shop PC and open PrintQ there. If it still does not connect, tap the button.'
+      : "Do this once, on the shop's Windows PC. It takes about 2 minutes.";
+    document.getElementById('cb-btn').textContent = lost ? 'Fix the connection' : 'Connect your PC';
+    el.hidden = false;
+  }
+
+  function goToConnectCard() {
+    const tab = document.querySelector('.tab-btn[data-tab="settings"]');
+    if (tab) tab.click();
+    const card = document.getElementById('connect-card');
+    if (!card) return;
+    const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+    card.classList.remove('cb-flash');
+    void card.offsetWidth;                          // restart the highlight if it is tapped twice
+    card.classList.add('cb-flash');
+  }
+
+  async function agreeToTerms() {
+    const btn = document.getElementById('terms-agree');
+    const err = document.getElementById('terms-err');
+    err.hidden = true;
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/dashboard/terms/accept', { method: 'POST', headers: authHeaders() });
+      if (!res.ok) throw new Error('x');
+      document.getElementById('terms-strip').hidden = true;
+    } catch (_) {
+      err.textContent = 'Could not save. Check your internet and tap I agree again.';
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function fetchBilling() {
     const wrap = document.getElementById('billing-wrap');
     const card = document.getElementById('billing-card');
@@ -1491,6 +1609,7 @@
       const res = await fetch('/api/dashboard/billing', { headers: authHeaders() });
       if (!res.ok) { wrap.hidden = true; return; }          // staff accounts do not see money terms
       const b = await res.json();
+      document.getElementById('terms-strip').hidden = b.terms_accepted !== false;
       const due = Number(b.fee_due || 0);
       const upi = b.upi_id || '';
       const pay = esc(upi);

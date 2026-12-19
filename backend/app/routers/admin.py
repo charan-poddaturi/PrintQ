@@ -178,6 +178,7 @@ def _terms_out(shop: Shop) -> dict:
         "phone": shop.owner_phone,
         "owner_name": shop.owner_name,
         "commission_pct": shop.commission_pct,
+        "terms_accepted_at": shop.terms_accepted_at.isoformat() if shop.terms_accepted_at else None,
         **fee_fields(shop),
     }
 

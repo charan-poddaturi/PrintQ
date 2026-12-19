@@ -190,13 +190,14 @@ def get_queue(
         f"{p['id']}:{p['name']}:{int(p['is_enabled'])}:{int(p['is_default'])}:{p['status']}:{'/'.join(p['faults'])}"
         for p in printers_out
     )
-    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}"
+    etag_src = f"{shop.id}|{agent_online}|{hb is not None}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
     payload = {
         "agent_online": agent_online,
+        "agent_ever_connected": hb is not None,
         "agent_paused": agent_paused,
         "paused_reason": paused_reason,
         "stalled_jobs": stalled_jobs,
@@ -1134,7 +1135,21 @@ def billing_terms(
 ):
     from app.platform_settings import fee_fields, payment_details
     shop = _require_owner(current_user, db)
-    return {"commission_pct": shop.commission_pct, **fee_fields(shop), **payment_details(db)}
+    return {"commission_pct": shop.commission_pct, "terms_accepted": shop.terms_accepted_at is not None,
+            **fee_fields(shop), **payment_details(db)}
+
+
+@router.post("/terms/accept")
+def accept_terms(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The owner taps "I agree" under the Terms and Conditions. The first time is kept; later taps change nothing."""
+    shop = _require_owner(current_user, db)
+    if shop.terms_accepted_at is None:
+        shop.terms_accepted_at = datetime.utcnow()
+        db.commit()
+    return {"accepted": True}
 
 
 @router.get("/billing/qr.svg")

@@ -3935,7 +3935,8 @@ def _open_signups(admin, upi="printq@okbank", fee=2000):
 def _signup_body(tag: str, **over) -> dict:
     n = secrets.token_hex(3)
     body = {"shop_name": f"Join Xerox {tag} {n}", "owner_name": "Ravi Kumar", "phone": "98765" + str(int(n, 16) % 100000).zfill(5),
-            "email": f"join-{tag}-{n}@example.com", "password": "my-own-pass-1", "utr": "4" + str(int(n, 16)).zfill(11)[:11]}
+            "email": f"join-{tag}-{n}@example.com", "password": "my-own-pass-1", "utr": "4" + str(int(n, 16)).zfill(11)[:11],
+            "accepted_terms": True}
     body.update(over)
     return body
 
@@ -4867,3 +4868,84 @@ def test_admin_and_owner_pages_have_the_new_fields_and_buttons():
         assert token in js, token
     dash = (front / "dashboard.html").read_text(encoding="utf-8")
     assert 'id="billing-card"' in dash and "/api/dashboard/billing" in dash and "fee_due" in dash
+
+
+# ---------------------------------------------------------------------------
+# Terms and Conditions page, agreeing to it, and the "connect your shop PC" prompt
+# ---------------------------------------------------------------------------
+
+def test_terms_page_is_public_plain_and_covers_the_agreed_points():
+    r = requests.get(f"{BASE}/terms")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    html = r.text
+    for needle in ('id="shop-owners"', 'id="customers"', "Terms and Conditions", "Setup fee", "Commission", "UPI",
+                   "24 hours", "pay the shop directly", "Telangana", "Last updated"):
+        assert needle in html, needle
+    assert "<script" not in html.lower(), "the terms page needs no JavaScript"
+    assert requests.get(f"{BASE}/terms", allow_redirects=False).headers.get("X-Content-Type-Options") == "nosniff"
+
+
+def test_signup_needs_the_agree_box_and_remembers_when_it_was_ticked():
+    admin = _terms_admin()
+    for bad in (None, False, "yes", 1, "true"):
+        body = _signup_body("noagree")
+        if bad is None:
+            body.pop("accepted_terms")
+        else:
+            body["accepted_terms"] = bad
+        r = requests.post(f"{BASE}/api/join/signup", json=body)
+        assert r.status_code == 422 and "Terms" in r.json()["detail"], (bad, r.status_code, r.text)
+    body = _signup_body("agree")
+    r = requests.post(f"{BASE}/api/join/signup", json=body)
+    assert r.status_code == 200, r.text
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == r.json()["slug"]][0]
+    assert admin.post(f"{BASE}/api/admin/signups/{pending['id']}/approve").status_code == 200
+    row = _shop_row(admin, pending["id"])
+    assert row["terms_accepted_at"], "the time the box was ticked must be stored"
+    assert _billing({"email": body["email"], "password": body["password"]})["terms_accepted"] is True
+
+
+def test_owner_agrees_to_the_terms_once_and_the_admin_can_see_it():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "terms")
+    assert _billing(shop)["terms_accepted"] is False
+    assert _shop_row(admin, shop["id"])["terms_accepted_at"] is None
+    auth = _login(shop)
+    assert requests.post(f"{BASE}/api/dashboard/terms/accept").status_code in (401, 403)
+    r = requests.post(f"{BASE}/api/dashboard/terms/accept", headers=auth)
+    assert r.status_code == 200 and r.json()["accepted"] is True, r.text
+    first = _shop_row(admin, shop["id"])["terms_accepted_at"]
+    assert first and _billing(shop)["terms_accepted"] is True
+    assert requests.post(f"{BASE}/api/dashboard/terms/accept", headers=auth).status_code == 200
+    assert _shop_row(admin, shop["id"])["terms_accepted_at"] == first, "agreeing again must keep the first date"
+    # staff cannot agree on the owner's behalf
+    staff_email = f"terms-staff-{secrets.token_hex(3)}@shop.example"
+    assert admin.post(f"{BASE}/api/admin/shops/{shop['id']}/users",
+                      json={"email": staff_email, "password": "staff-pass-77", "role": "staff"}).status_code == 200
+    staff = _login({"email": staff_email, "password": "staff-pass-77"})
+    assert requests.post(f"{BASE}/api/dashboard/terms/accept", headers=staff).status_code == 403
+
+
+def test_queue_tells_the_dashboard_if_the_shop_pc_was_ever_connected():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "pc")
+    auth = _login(shop)
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
+    assert q["agent_online"] is False and q["agent_ever_connected"] is False
+    hb = requests.post(f"{BASE}/api/jobs/heartbeat", json={"version": "1.0.0", "printer_names": ["HP LaserJet"]},
+                       headers={"X-Api-Key": shop["api_key"]})
+    assert hb.status_code == 200, hb.text
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
+    assert q["agent_online"] is True and q["agent_ever_connected"] is True
+
+
+def test_dashboard_join_and_admin_pages_have_the_terms_and_connect_prompt():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    for token in ('id="connect-banner"', 'class="cb-hand"', 'id="cb-btn"', "prefers-reduced-motion", "agent_ever_connected",
+                  'id="terms-strip"', "/api/dashboard/terms/accept", 'href="/terms"'):
+        assert token in dash, token
+    join = (front / "join.html").read_text(encoding="utf-8")
+    assert 'id="agree"' in join and "accepted_terms" in join and 'href="/terms"' in join
+    assert "/terms" in (front / "admin.js").read_text(encoding="utf-8"), "the WhatsApp message should link the terms"

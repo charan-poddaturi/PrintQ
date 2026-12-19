@@ -58,3 +58,31 @@ def test_upgrade_marks_approved_signups_paid_and_keeps_everything_else():
         assert conn.execute("SELECT COUNT(*) FROM shops").fetchone()[0] == 3
     finally:
         conn.close()
+
+
+def test_terms_accepted_column_is_added_empty_and_removed_again():
+    import tempfile
+    db = Path(tempfile.mkdtemp()) / "terms2.db"
+    _ok(db, "upgrade", "b7c8d9e0f1a2")
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("INSERT INTO shops (id, name, slug, api_key, owner_email, commission_pct, is_active, open, created_at, signup_status) "
+                     "VALUES (1, 'Old Shop', 'old', 'k', 'o@x.in', 5.0, 1, 1, '2026-12-01 10:00:00', 'active')")
+        conn.commit()
+    finally:
+        conn.close()
+    _ok(db, "upgrade", "head")
+    conn = sqlite3.connect(db)
+    try:
+        assert "terms_accepted_at" in _cols(conn, "shops")
+        assert conn.execute("SELECT terms_accepted_at FROM shops WHERE id = 1").fetchone() == (None,), "nobody agreed yet"
+    finally:
+        conn.close()
+    assert _alembic(db, "check").returncode == 0
+    _ok(db, "downgrade", "b7c8d9e0f1a2")
+    conn = sqlite3.connect(db)
+    try:
+        assert "terms_accepted_at" not in _cols(conn, "shops")
+        assert conn.execute("SELECT COUNT(*) FROM shops").fetchone()[0] == 1
+    finally:
+        conn.close()

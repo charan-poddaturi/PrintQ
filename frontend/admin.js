@@ -126,6 +126,7 @@ async function createShop() {
     const waText = 'Hi! Your PrintQ shop "' + d.name + '" is ready.\n'
       + 'Sign in: ' + location.origin + '/dashboard\nEmail: ' + email + '\nTemporary password: ' + d.temp_password + '\n'
       + '(Change it under Settings after you sign in.)\n'
+      + 'Please read and agree to the Terms: ' + location.origin + '/terms (you will see an I agree button on your dashboard).\n'
       + 'Commission: ' + d.commission_pct + '% of each order. ' + feeLine + '\n'
       + 'Your customers scan the QR or open: ' + location.origin + '/s/' + d.slug;
     document.getElementById('createResultBody').innerHTML = `
@@ -190,6 +191,7 @@ async function loadShops() {
           <b>${esc(s.name)}</b>
           <div class="hint" style="margin-top:.1rem">${esc(s.owner_email || '')}</div>
           <div class="hint" style="margin-top:.1rem">${esc(s.phone || 'no phone')}${s.address ? ' • ' + esc(s.address) : ''}</div>
+          <div class="hint" style="margin-top:.1rem">${s.terms_accepted_at ? '✅ Agreed to Terms ' + esc(fmtDate(s.terms_accepted_at)) : '⚠️ Has not agreed to Terms yet'}</div>
         </td>
         <td data-label="Link"><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:#4f46e5;text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
         <td data-label="Commission %">

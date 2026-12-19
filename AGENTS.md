@@ -11,7 +11,7 @@ PrintQ = QR-based print-shop SaaS. Customers scan a QR → open `/s/<shop-slug>`
 1. **Simplicity is priority #1.** Shop owners are non-technical. No config files to edit, no terminal commands for owners, plain words in the UI. A shop with one printer must see **no new steps**.
 2. **Never print twice, never lose an order.** Idempotency and crash recovery matter more than speed.
 3. **Don't weaken existing security/robustness**: per-IP pairing lockout, one-time pairing codes, Quick Print localhost checks (Host/Origin/per-run token), upload secrets, `safe_equal` constant-time compares (`backend/app/safecmp.py`), idempotency keys, rate limits, request-size caps. If a change touches these, add tests.
-4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `b7c8d9e0f1a2` and work on SQLite **and** Postgres.
+4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `c8d9e0f1a2b3` and work on SQLite **and** Postgres.
 5. **Every change comes with a test.** Write the failing test first, then the fix. Commit after each green step with a clear message.
 6. Do not refactor unrelated code. Do not upgrade pinned dependencies — except to fix a vulnerability reported by `pip-audit` (run the full test suite after, and say so in the commit).
 

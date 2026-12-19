@@ -68,7 +68,7 @@ pip install -r requirements.txt
 
 ## Onboarding a new shop
 
-**You (platform admin), from any phone:** open `/admin`, sign in, and use **Create Shop**. It shows the owner's login, a printable QR poster and a WhatsApp button to send the details.
+**You (platform admin), from any phone:** open `/admin`, sign in, and use **Create Shop** (shop name, owner email, phone, address, setup fee, commission %: both money terms are set per shop). It shows the owner's login, a printable QR poster and a WhatsApp button to send the details. The owner's dashboard shows their fixed commission and your UPI ID, plus the setup fee until you tap **Mark paid** in the shops list.
 
 **The owner, by themselves:** send them `/join` (the admin page has a Copy / Share button). They fill in the shop details, pay the setup fee (default ₹2,000) to your UPI ID from any UPI app or by scanning the QR, and enter the payment ID. The signup appears under **New shop signups** on `/admin`. Check the payment in your UPI app, then tap **Approve**. The shop goes live at 5% commission, and you can message the owner on WhatsApp from the same screen. Reject sends the owner your reason when they try to sign in.
 

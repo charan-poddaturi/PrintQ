@@ -4668,3 +4668,202 @@ console.log(JSON.stringify(fn("\"onfocus=alert(1) x=' <b>&")));
         escaped = json.loads(out.stdout)
         leftovers = escaped.replace("&amp;", "").replace("&lt;", "").replace("&gt;", "").replace("&quot;", "").replace("&#39;", "")
         assert not any(ch in leftovers for ch in "\"'<>"), (page, escaped)
+
+
+# ---------------------------------------------------------------------------
+# Shop terms the admin agrees with each owner: address, phone, setup fee, own commission, paid / not paid
+# ---------------------------------------------------------------------------
+
+def _terms_admin():
+    admin = _admin_session(_new_admin("terms"))
+    _open_signups(admin)          # sets the platform UPI id the owners are shown
+    return admin
+
+
+def _make_shop(admin, tag: str, **over) -> dict:
+    n = secrets.token_hex(3)
+    body = {"name": f"Terms {tag} {n}", "owner_email": f"terms-{tag}-{n}@shop.example", "address": "12 Main Road, Bhongir",
+            "phone": "98765 43210", "commission_pct": 3.5, "onboarding_fee": 1500}
+    body.update(over)
+    r = admin.post(f"{BASE}/api/admin/shops", json=body)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    d["email"], d["password"] = body["owner_email"], d["temp_password"]
+    return d
+
+
+def _billing(shop: dict) -> dict:
+    r = requests.get(f"{BASE}/api/dashboard/billing", headers=_login(shop))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _shop_row(admin, shop_id: int) -> dict:
+    return {s["id"]: s for s in admin.get(f"{BASE}/api/admin/shops").json()}[shop_id]
+
+
+def test_admin_sets_each_shops_address_phone_fee_and_commission():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "create")
+    assert shop["address"] == "12 Main Road, Bhongir" and shop["phone"] == "9876543210"
+    assert shop["commission_pct"] == 3.5 and shop["onboarding_fee"] == 1500 and shop["onboarding_paid"] is False
+    row = _shop_row(admin, shop["id"])
+    assert row["address"] == "12 Main Road, Bhongir" and row["phone"] == "9876543210"
+    assert row["commission_pct"] == 3.5 and row["onboarding_fee"] == 1500 and row["onboarding_paid"] is False
+
+
+def test_owner_sees_fixed_commission_and_the_unpaid_fee_with_the_admins_upi():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "owner")
+    b = _billing(shop)
+    assert b["commission_pct"] == 3.5
+    assert b["onboarding_fee"] == 1500 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
+    assert b["upi_id"] == "printq@okbank" and b["payee_name"] == "PrintQ"
+
+
+def test_marking_the_fee_paid_hides_it_and_marking_unpaid_brings_it_back():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "paid")
+    url = f"{BASE}/api/admin/shops/{shop['id']}"
+    r = admin.patch(url, json={"onboarding_paid": True})
+    assert r.status_code == 200 and r.json()["onboarding_paid"] is True, r.text
+    b = _billing(shop)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_paid_at"]
+    assert b["commission_pct"] == 3.5 and b["upi_id"] == "printq@okbank"     # commission and UPI stay visible
+    assert _shop_row(admin, shop["id"])["onboarding_paid"] is True
+    assert admin.patch(url, json={"onboarding_paid": False}).status_code == 200
+    b = _billing(shop)
+    assert b["fee_due"] == 1500 and b["onboarding_paid"] is False and b["onboarding_paid_at"] is None
+
+
+def test_admin_can_renegotiate_fee_and_commission_later():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "bargain")
+    r = admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_fee": 1000, "commission_pct": 4})
+    assert r.status_code == 200, r.text
+    b = _billing(shop)
+    assert b["onboarding_fee"] == 1000 and b["fee_due"] == 1000 and b["commission_pct"] == 4
+    # a fee that was already paid keeps its paid mark when the number is edited
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_paid": True})
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_fee": 1200})
+    b = _billing(shop)
+    assert b["onboarding_paid"] is True and b["fee_due"] == 0
+
+
+def test_shop_with_no_fee_or_paid_at_creation_shows_nothing_due():
+    admin = _terms_admin()
+    free = _make_shop(admin, "nofee", onboarding_fee=0)
+    assert _billing(free)["fee_due"] == 0
+    blank = _make_shop(admin, "blankfee", onboarding_fee=None)
+    assert _billing(blank)["fee_due"] == 0 and _billing(blank)["onboarding_fee"] in (None, 0)
+    cash = _make_shop(admin, "cash", onboarding_paid=True)
+    b = _billing(cash)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_fee"] == 1500
+
+
+def test_admin_terms_input_is_checked_and_a_bad_edit_changes_nothing():
+    admin = _terms_admin()
+    ok_email = f"terms-bad-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"onboarding_fee": -1}, {"onboarding_fee": "abc"}, {"onboarding_fee": "nan"}, {"onboarding_fee": 100001},
+        {"phone": "123"}, {"commission_pct": "nan"}, {"commission_pct": "abc"}, {"commission_pct": 51},
+        {"onboarding_paid": "yes"},
+    ):
+        r = admin.post(f"{BASE}/api/admin/shops", json={"name": "Bad Terms", "owner_email": ok_email, **bad})
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    shop = _make_shop(admin, "badedit")
+    url = f"{BASE}/api/admin/shops/{shop['id']}"
+    for bad in ({"onboarding_fee": "nan"}, {"onboarding_fee": -5}, {"commission_pct": "nan"}, {"commission_pct": "abc"},
+                {"phone": "12"}, {"onboarding_paid": 1}, {"name": ""}, {"address": ["x"]}):
+        r = admin.patch(url, json={"commission_pct": 9, **bad} if "commission_pct" not in bad else bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    row = _shop_row(admin, shop["id"])
+    assert row["commission_pct"] == 3.5 and row["onboarding_fee"] == 1500, "a refused edit must not change anything"
+
+
+def test_admin_can_fix_name_address_and_phone_later_and_text_is_tidied():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "details")
+    r = admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={
+        "name": "  New   Name  Xerox ", "address": "  Plot 4,\n Station Road  ", "phone": "+91 91234-56789"})
+    assert r.status_code == 200, r.text
+    row = _shop_row(admin, shop["id"])
+    assert row["name"] == "New Name Xerox" and row["address"] == "Plot 4, Station Road" and row["phone"] == "9123456789"
+    assert row["slug"] == shop["slug"], "the shop's web address (and printed QR) must not change"
+
+
+def test_owner_cannot_change_the_agreed_terms():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "fixed")
+    auth = _login(shop)
+    r = requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=auth,
+                       json={"commission_pct": 0, "onboarding_fee": 0, "onboarding_paid": True})
+    assert r.status_code in (200, 403, 422)
+    b = _billing(shop)
+    assert b["commission_pct"] == 3.5 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
+    assert requests.patch(f"{BASE}/api/admin/shops/{shop['id']}", headers=auth, json={"onboarding_paid": True}).status_code in (401, 403)
+    assert requests.get(f"{BASE}/api/admin/shops", headers=auth).status_code in (401, 403)
+
+
+def test_billing_is_owner_only_and_each_shop_sees_only_its_own():
+    admin = _terms_admin()
+    a = _make_shop(admin, "iso-a", onboarding_fee=1100, commission_pct=2)
+    b = _make_shop(admin, "iso-b", onboarding_fee=2200, commission_pct=6)
+    assert _billing(a)["fee_due"] == 1100 and _billing(a)["commission_pct"] == 2
+    assert _billing(b)["fee_due"] == 2200 and _billing(b)["commission_pct"] == 6
+    assert requests.get(f"{BASE}/api/dashboard/billing").status_code in (401, 403)
+    staff_email = f"staff-{secrets.token_hex(3)}@shop.example"
+    r = admin.post(f"{BASE}/api/admin/shops/{a['id']}/users", json={"email": staff_email, "password": "staff-pass-77", "role": "staff"})
+    assert r.status_code == 200, r.text
+    staff = _login({"email": staff_email, "password": "staff-pass-77"})
+    assert requests.get(f"{BASE}/api/dashboard/billing", headers=staff).status_code == 403
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=staff).status_code == 403
+
+
+def test_pay_qr_only_while_a_fee_is_due_and_a_upi_id_is_set():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "qr")
+    auth = _login(shop)
+    q = requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=auth)
+    assert q.status_code == 200 and q.headers["content-type"].startswith("image/svg+xml") and b"<svg" in q.content
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg").status_code in (401, 403)
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_paid": True})
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=auth).status_code == 404
+
+
+def test_fee_due_is_not_shown_without_a_upi_id_to_pay_to():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "noupi")
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": ""}).status_code == 200
+    try:
+        b = _billing(shop)
+        assert b["fee_due"] == 1500 and not b["upi_id"]
+        assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=_login(shop)).status_code == 404
+    finally:
+        _open_signups(admin)
+
+
+def test_approved_signup_counts_as_paid_and_shows_in_the_shops_list():
+    admin = _terms_admin()
+    body = _signup_body("terms-approve")
+    slug = requests.post(f"{BASE}/api/join/signup", json=body).json()["slug"]
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug][0]
+    assert admin.post(f"{BASE}/api/admin/signups/{pending['id']}/approve").status_code == 200
+    shop = {"email": body["email"], "password": body["password"]}
+    b = _billing(shop)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_fee"] == 2000 and b["commission_pct"] == 5.0
+    row = _shop_row(admin, pending["id"])
+    assert row["onboarding_paid"] is True and row["phone"] == body["phone"]
+
+
+def test_admin_and_owner_pages_have_the_new_fields_and_buttons():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    html = (front / "admin.html").read_text(encoding="utf-8")
+    js = (front / "admin.js").read_text(encoding="utf-8")
+    for el in ("shopAddress", "shopPhone", "shopFee", "shopFeePaid", "shopCommPct", "ownerEmail"):
+        assert f'id="{el}"' in html, el
+    for token in ("onboarding_paid", "onboarding_fee", "address", "mark-paid", "save-details"):
+        assert token in js, token
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    assert 'id="billing-card"' in dash and "/api/dashboard/billing" in dash and "fee_due" in dash

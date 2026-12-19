@@ -131,6 +131,17 @@
     }
     .card-title { font-weight: 600; font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 14px; }
 
+    /* Terms agreed with PrintQ (owner only) */
+    #billing-wrap { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
+    #billing-wrap:empty, #billing-wrap[hidden] { display: none; }
+    .billing-due { background: var(--amber-light); border: 1px solid #FCD34D; border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .billing-due .amt { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    .billing-due .lbl { font-size: 12px; color: var(--grey-600); }
+    .billing-due .upi { font-weight: 600; word-break: break-all; }
+    .billing-due img { width: 120px; height: 120px; background: #fff; border-radius: 10px; border: 1px solid var(--grey-200); }
+    .billing-line { background: #fff; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 9px 14px; font-size: 12.5px; color: var(--grey-600); display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; }
+    @media (max-width: 600px) { #billing-wrap { padding: 12px 14px 0; } }
+
     /* Toggle switch */
     .toggle-wrap { display: flex; align-items: center; gap: 10px; }
     .toggle-label { font-size: 13.5px; font-weight: 500; color: var(--grey-700); }
@@ -325,6 +336,9 @@
       Logout
     </button>
   </div>
+
+  <!-- What this shop agreed with PrintQ: fixed commission, and the setup fee until it is marked paid (owner only) -->
+  <div id="billing-wrap" hidden><div id="billing-card"></div></div>
 
   <!-- Tab bar -->
   <div class="tab-bar">
@@ -902,6 +916,7 @@
     const roleBadge = document.getElementById('header-role-badge');
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
 
+    fetchBilling();
     fetchQueue();
     queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
     window.addEventListener('online', () => { setLinkStatus('ok'); flushDashOutbox().then(fetchQueue); });
@@ -1454,6 +1469,82 @@
   window.closeJobModal = function () {
     document.getElementById('job-modal').classList.remove('open');
   };
+
+  /* ══════════════════════════════════
+     TERMS AGREED WITH PRINTQ (owner only)
+  ═══════════════════════════════════ */
+  function rupeeText(n) {
+    const x = Number(n || 0);
+    return '₹' + (Number.isInteger(x) ? x.toLocaleString('en-IN') : x.toFixed(2));
+  }
+
+  async function copyBillingUpi(btn, text) {
+    try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied ✓'; }
+    catch (_) { btn.textContent = 'Select and copy it'; }
+    setTimeout(() => { btn.textContent = 'Copy UPI ID'; }, 2500);
+  }
+
+  async function fetchBilling() {
+    const wrap = document.getElementById('billing-wrap');
+    const card = document.getElementById('billing-card');
+    try {
+      const res = await fetch('/api/dashboard/billing', { headers: authHeaders() });
+      if (!res.ok) { wrap.hidden = true; return; }          // staff accounts do not see money terms
+      const b = await res.json();
+      const due = Number(b.fee_due || 0);
+      const upi = b.upi_id || '';
+      const pay = esc(upi);
+      const copyBtn = upi ? `<button type="button" class="btn btn-secondary btn-sm" id="billing-copy">Copy UPI ID</button>` : '';
+      if (due > 0) {
+        const link = upi
+          ? 'upi://pay?pa=' + encodeURIComponent(upi) + '&pn=' + encodeURIComponent(b.payee_name || 'PrintQ')
+            + '&am=' + due.toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PrintQ-setup')
+          : '';
+        card.innerHTML = `
+          <div class="billing-due">
+            <div>
+              <div class="lbl">Setup fee to pay</div>
+              <div class="amt">${esc(rupeeText(due))}</div>
+              <div class="lbl" style="margin-top:6px;">Commission: <b>${esc(Number(b.commission_pct))}%</b> of each order (fixed)</div>
+            </div>
+            <div style="flex:1;min-width:210px;">
+              ${upi ? `<div class="lbl">Pay to this UPI ID${b.payee_name ? ' (' + esc(b.payee_name) + ')' : ''}</div>
+              <div class="upi">${pay}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                ${copyBtn}
+                <a class="btn btn-primary btn-sm" style="text-decoration:none;" href="${esc(link)}">Pay ${esc(rupeeText(due))} in my UPI app</a>
+              </div>
+              <div class="lbl" style="margin-top:8px;">After you pay, PrintQ marks it as paid and this box goes away.</div>`
+              : `<div class="lbl">Please contact PrintQ to pay this fee.</div>`}
+            </div>
+            ${upi ? '<img id="billing-qr" alt="UPI QR code to pay the setup fee" hidden>' : ''}
+          </div>`;
+        const copy = document.getElementById('billing-copy');
+        if (copy) copy.addEventListener('click', () => copyBillingUpi(copy, upi));
+        if (upi) {
+          try {
+            const q = await fetch('/api/dashboard/billing/qr.svg', { headers: authHeaders() });
+            if (q.ok) {
+              const img = document.getElementById('billing-qr');
+              img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(await q.text());
+              img.hidden = false;
+            }
+          } catch (_) { /* the UPI ID above is enough */ }
+        }
+      } else {
+        card.innerHTML = `
+          <div class="billing-line">
+            <span>PrintQ commission: <b>${esc(Number(b.commission_pct))}%</b> of each order (fixed)</span>
+            ${upi ? `<span>Pay it to UPI ID <b>${pay}</b></span>${copyBtn}` : ''}
+          </div>`;
+        const copy = document.getElementById('billing-copy');
+        if (copy) copy.addEventListener('click', () => copyBillingUpi(copy, upi));
+      }
+      wrap.hidden = false;
+    } catch (e) {
+      wrap.hidden = true;           // never get in the way of the queue if this fails
+    }
+  }
 
   /* ══════════════════════════════════
      COMMISSION

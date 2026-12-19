@@ -38,3 +38,23 @@ def signup_terms(db: Session) -> dict:
         "upi_id": upi,
         "payee_name": get_setting(db, "payee_name", "PrintQ").strip() or "PrintQ",
     }
+
+
+def fee_fields(shop) -> dict:
+    """The setup-fee part of a shop's agreed terms. fee_due is what the owner still has to pay (0 when nothing is owed)."""
+    fee, paid_at = shop.onboarding_fee, shop.onboarding_paid_at
+    due = fee if (fee and fee > 0 and paid_at is None) else 0
+    return {
+        "onboarding_fee": None if fee is None else _money(fee),
+        "onboarding_paid": paid_at is not None,
+        "onboarding_paid_at": paid_at.isoformat() if paid_at else None,
+        "fee_due": _money(due),
+    }
+
+
+def payment_details(db: Session) -> dict:
+    """Where shop owners send the setup fee and commission: the admin's UPI ID and the name shown in the UPI app."""
+    return {
+        "upi_id": get_setting(db, "upi_id").strip() or None,
+        "payee_name": get_setting(db, "payee_name", "PrintQ").strip() or "PrintQ",
+    }

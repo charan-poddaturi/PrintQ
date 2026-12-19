@@ -46,6 +46,9 @@ class Shop(Base):
     owner_phone = Column(String, nullable=True)
     onboarding_fee = Column(Float, nullable=True)
     onboarding_utr = Column(String, nullable=True, index=True)
+    # Terms the admin agrees with each owner: where the shop is, and when the setup fee was received (empty = not paid yet).
+    address = Column(String, nullable=True)
+    onboarding_paid_at = Column(DateTime, nullable=True)
 
 
 class PlatformSetting(Base):

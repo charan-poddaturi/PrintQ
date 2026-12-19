@@ -83,7 +83,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 
 ### A. Shop Owner Setup (5 Minutes at Shop)
 1. **Add the shop.** Either:
-   - **You, from any phone:** log in to `/admin`, use **Create Shop** (name, owner email, commission %). Send the owner their login with the **Send on WhatsApp** button.
+   - **You, from any phone:** log in to `/admin`, use **Create Shop**: shop name, owner email (their login), phone, address, setup fee and commission % (both agreed with the owner, so each shop can differ). Send the owner their login with the **Send on WhatsApp** button. When the owner pays the setup fee, tap **Mark paid** in the shops list; the fee disappears from their dashboard (**Undo** brings it back). You can change a shop's fee, commission, name, phone or address later in the same list.
    - **The owner, by themselves:** send them `/join`. They enter their details, pay the setup fee (default ₹2,000) to your UPI ID and enter the payment ID. Check the payment in your UPI app, then tap **Approve** under **New shop signups** on `/admin`. The shop goes live at 5% commission.
    - Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved.
 2. **Configure Shop Dashboard (`/dashboard`):**

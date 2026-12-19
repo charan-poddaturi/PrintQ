@@ -4,7 +4,6 @@ import io
 import re
 import secrets
 import threading
-import unicodedata
 import urllib.parse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -20,20 +19,14 @@ from app.models import Shop, User
 from app.platform_settings import signup_terms
 from app.ratelimit import enforce_rate_limit
 from app.routers.admin import seed_shop_defaults
-from app.textclean import clean_text
+from app.textclean import clean_text, normalize_phone
 
 router = APIRouter(prefix="/api/join", tags=["join"])
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-def _phone10(raw) -> str:
-    digits = "".join(str(unicodedata.digit(ch, 0)) if not ch.isascii() else ch for ch in str(raw or "") if ch.isdigit())
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    elif len(digits) == 11 and digits.startswith("0"):
-        digits = digits[1:]
-    return digits if len(digits) == 10 else ""
+_phone10 = normalize_phone
 
 
 def _free_slug(db: Session, name: str) -> str:

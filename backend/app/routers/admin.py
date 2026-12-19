@@ -23,7 +23,7 @@ from app.auth import (
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.schemas import LoginRequest
 from app.config import settings
-from app.textclean import clean_text, normalize_email
+from app.textclean import clean_text, normalize_email, normalize_phone
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -110,6 +110,79 @@ def seed_shop_defaults(db: Session, shop_id: int) -> None:
         db.add(PricingRule(shop_id=shop_id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
 
 
+# ---------------------------------------------------------------------------
+# The terms agreed with each owner (checked before anything is saved)
+# ---------------------------------------------------------------------------
+
+def _terms_error(detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _valid_commission(value) -> float:
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        raise _terms_error("Commission % must be a number.")
+    if isinstance(value, bool) or not 0 <= pct <= 50:       # also refuses nan
+        raise _terms_error("Commission % must be between 0 and 50.")
+    return pct
+
+
+def _valid_fee(value):
+    """Setup fee in rupees. Empty means 'no fee' (None)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        fee = float(value)
+    except (TypeError, ValueError):
+        raise _terms_error("Setup fee must be a number.")
+    if isinstance(value, bool) or not 0 <= fee <= 100000:   # also refuses nan
+        raise _terms_error("Setup fee must be between 0 and 100000.")
+    return fee
+
+
+def _valid_phone(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    phone = normalize_phone(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    if not phone:
+        raise _terms_error("Enter a valid 10-digit phone number.")
+    return phone
+
+
+def _valid_address(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _terms_error("Address must be text.")
+    return clean_text(value, 200) or None
+
+
+def _valid_flag(value, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise _terms_error(f"{label} must be true or false.")
+    return value
+
+
+def _valid_shop_name(value) -> str:
+    name = clean_text(value, 60) if isinstance(value, str) else ""
+    if not name:
+        raise _terms_error("Shop name is required.")
+    return name
+
+
+def _terms_out(shop: Shop) -> dict:
+    from app.platform_settings import fee_fields
+    return {
+        "address": shop.address,
+        "phone": shop.owner_phone,
+        "owner_name": shop.owner_name,
+        "commission_pct": shop.commission_pct,
+        **fee_fields(shop),
+    }
+
+
+
 @router.post("/shops")
 def create_shop(
     body: dict,
@@ -120,6 +193,10 @@ def create_shop(
     owner_email = normalize_email(body.get("owner_email"))
     slug = body.get("slug")
     commission_pct = body.get("commission_pct")
+    address = _valid_address(body.get("address"))
+    phone = _valid_phone(body.get("phone"))
+    fee = _valid_fee(body.get("onboarding_fee"))
+    paid_now = _valid_flag(body["onboarding_paid"], "onboarding_paid") if "onboarding_paid" in body else False
     plan = body.get("plan")
     plan = clean_text(plan, 30) if isinstance(plan, str) and plan.strip() else "trial"
 
@@ -131,12 +208,7 @@ def create_shop(
     if commission_pct is None:
         commission_pct = settings.PLATFORM_COMMISSION_PCT
     else:
-        try:
-            commission_pct = float(commission_pct)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=422, detail="commission_pct must be a number")
-        if not 0 <= commission_pct <= 50:     # also refuses nan
-            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
+        commission_pct = _valid_commission(commission_pct)
 
     slug = slugify(str(slug)) if slug else slugify(name)
     if not slug:
@@ -162,6 +234,10 @@ def create_shop(
         commission_pct=commission_pct,
         plan=plan,
         is_active=True,
+        address=address,
+        owner_phone=phone,
+        onboarding_fee=fee,
+        onboarding_paid_at=datetime.utcnow() if paid_now else None,
     )
     db.add(shop)
     db.flush()  # get shop.id
@@ -187,9 +263,9 @@ def create_shop(
         "name": shop.name,
         "slug": shop.slug,
         "owner_email": shop.owner_email,
-        "commission_pct": shop.commission_pct,
         "plan": shop.plan,
         "is_active": shop.is_active,
+        **_terms_out(shop),
         "api_key": api_key,
         "pairing_code": p_code,
         "pairing_code_expires_at": p_exp.isoformat(),
@@ -278,7 +354,7 @@ def list_shops(
             "signup_status": shop.signup_status,
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
-            "commission_pct": shop.commission_pct,
+            **_terms_out(shop),
             "pairing_code_active": active,
             "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if active else None,
             "job_count": job_count,
@@ -302,26 +378,42 @@ def update_shop(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
+    # Check every value first, then apply, so a bad value never leaves half the changes saved.
+    changes: dict = {}
+    if "name" in body:
+        changes["name"] = _valid_shop_name(body["name"])
+    if "address" in body:
+        changes["address"] = _valid_address(body["address"])
+    if "phone" in body:
+        changes["owner_phone"] = _valid_phone(body["phone"])
+    if "commission_pct" in body:
+        changes["commission_pct"] = _valid_commission(body["commission_pct"])
+    if "onboarding_fee" in body:
+        changes["onboarding_fee"] = _valid_fee(body["onboarding_fee"])
+    if "onboarding_paid" in body:
+        paid = _valid_flag(body["onboarding_paid"], "onboarding_paid")
+        if not paid:
+            changes["onboarding_paid_at"] = None
+        elif shop.onboarding_paid_at is None:            # marking an already-paid fee paid again keeps the first date
+            changes["onboarding_paid_at"] = datetime.utcnow()
+    if "plan_expiry" in body:
+        raw = body["plan_expiry"]
+        if raw is None:
+            changes["plan_expiry"] = None
+        else:
+            try:
+                changes["plan_expiry"] = datetime.fromisoformat(str(raw))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="Invalid plan_expiry format")
+
     if "is_active" in body:
         shop.is_active = bool(body["is_active"])
         if shop.is_active and shop.signup_status != "active":
             shop.signup_status = "active"      # enabling a signup by hand counts as approving it
     if "plan" in body:
         shop.plan = body["plan"]
-    if "plan_expiry" in body:
-        raw = body["plan_expiry"]
-        if raw is None:
-            shop.plan_expiry = None
-        else:
-            try:
-                shop.plan_expiry = datetime.fromisoformat(str(raw))
-            except ValueError:
-                raise HTTPException(status_code=422, detail="Invalid plan_expiry format")
-    if "commission_pct" in body:
-        pct = float(body["commission_pct"])
-        if pct < 0 or pct > 50:
-            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
-        shop.commission_pct = pct
+    for field, value in changes.items():
+        setattr(shop, field, value)
 
     db.commit()
     db.refresh(shop)
@@ -332,7 +424,7 @@ def update_shop(
         "is_active": shop.is_active,
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
-        "commission_pct": shop.commission_pct,
+        **_terms_out(shop),
     }
 
 
@@ -549,6 +641,7 @@ def approve_signup(shop_id: int, _: User = Depends(require_admin), db: Session =
     shop.is_active = True
     shop.signup_status = "active"
     shop.signup_note = None
+    shop.onboarding_paid_at = datetime.utcnow()      # approving means the admin saw the payment
     db.commit()
     code, expires = generate_pairing_code(shop, db)
     return {

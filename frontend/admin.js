@@ -21,6 +21,11 @@ function fmt(n) {
   return typeof n === 'number' ? '₹' + n.toFixed(2) : '—';
 }
 
+function rupees(n) {
+  const x = Number(n || 0);
+  return '₹' + (Number.isInteger(x) ? String(x) : x.toFixed(2));
+}
+
 function fmtDate(s) {
   if (!s) return '—';
   return new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -76,19 +81,25 @@ function autoSlug() {
   document.getElementById('shopSlug').value = slug;
 }
 
+let defaultFee = 2000;     // the usual setup fee (from "Let owners sign up themselves"), pre-filled for each new shop
+
 async function createShop() {
   document.getElementById('createErr').style.display = 'none';
   document.getElementById('createResult').style.display = 'none';
   const name    = document.getElementById('shopName').value.trim();
   const slug    = document.getElementById('shopSlug').value.trim();
   const email   = document.getElementById('ownerEmail').value.trim();
-  const commPct = parseFloat(document.getElementById('shopCommPct').value);
-  if (!name || !email) {
-    const el = document.getElementById('createErr');
-    el.textContent = 'Name and email are required.';
-    el.style.display = 'block';
-    return;
-  }
+  const phone   = document.getElementById('shopPhone').value.trim();
+  const address = document.getElementById('shopAddress').value.trim();
+  const feeRaw  = document.getElementById('shopFee').value.trim();
+  const commRaw = document.getElementById('shopCommPct').value.trim();
+  const paid    = document.getElementById('shopFeePaid').checked;
+  const fee     = feeRaw === '' ? 0 : Number(feeRaw);
+  const commPct = commRaw === '' ? 5 : Number(commRaw);
+  const fail = (m) => { const el = document.getElementById('createErr'); el.textContent = m; el.style.display = 'block'; };
+  if (!name || !email) return fail('Shop name and owner email are required.');
+  if (!isFinite(fee) || fee < 0 || fee > 100000) return fail('Setup fee must be between 0 and 100000.');
+  if (!isFinite(commPct) || commPct < 0 || commPct > 50) return fail('Commission % must be between 0 and 50.');
   try {
     const r = await apiFetch(`${API}/api/admin/shops`, {
       method: 'POST',
@@ -96,37 +107,70 @@ async function createShop() {
         name,
         slug: slug || undefined,
         owner_email: email,
-        commission_pct: isNaN(commPct) ? 5.0 : commPct,
+        phone: phone || undefined,
+        address: address || undefined,
+        commission_pct: commPct,
+        onboarding_fee: fee,
+        onboarding_paid: paid,
       }),
     });
     if (!r.ok) {
-      const err = await r.json();
-      throw new Error(err.detail || 'Failed to create shop');
+      const err = await r.json().catch(() => ({}));
+      throw new Error(typeof err.detail === 'string' ? err.detail : 'Failed to create shop');
     }
     const d = await r.json();
+    const upi = document.getElementById('platUpi').value.trim();
+    const feeLine = !d.onboarding_fee ? 'No setup fee.'
+      : d.onboarding_paid ? `Setup fee ${rupees(d.onboarding_fee)}: received.`
+      : `Setup fee: ${rupees(d.onboarding_fee)}${upi ? ' (pay to UPI ' + upi + ')' : ''}.`;
+    const waText = 'Hi! Your PrintQ shop "' + d.name + '" is ready.\n'
+      + 'Sign in: ' + location.origin + '/dashboard\nEmail: ' + email + '\nTemporary password: ' + d.temp_password + '\n'
+      + '(Change it under Settings after you sign in.)\n'
+      + 'Commission: ' + d.commission_pct + '% of each order. ' + feeLine + '\n'
+      + 'Your customers scan the QR or open: ' + location.origin + '/s/' + d.slug;
     document.getElementById('createResultBody').innerHTML = `
       <div style="margin-top:.5rem"><b>Shop:</b> ${esc(d.name)} (/${esc(d.slug)}) • <b>Commission:</b> ${esc(d.commission_pct)}%</div>
+      <div><b>Setup fee:</b> ${esc(!d.onboarding_fee ? 'none' : rupees(d.onboarding_fee) + (d.onboarding_paid ? ' (received)' : ' (not paid yet)'))}</div>
       <div><b>Agent Pairing Code:</b> <code style="font-size:.95rem;font-weight:700">${esc(d.pairing_code || '')}</code></div>
       <div><b>Owner Login:</b> ${esc(email)}</div>
       <div><b>Temp Password:</b> <code>${esc(d.temp_password)}</code></div>
       <div style="margin-top:.5rem;display:flex;gap:.5rem;flex-wrap:wrap">
         <a class="btn btn-sm btn-secondary" href="/api/shop/${esc(d.slug)}/qr.png" target="_blank" rel="noopener">🖨 Printable QR Poster</a>
-        <a class="btn btn-sm btn-success" href="${esc(waLink('', 'Hi! Your PrintQ shop "' + d.name + '" is ready.\nSign in: ' + location.origin + '/dashboard\nEmail: ' + email + '\nTemporary password: ' + d.temp_password + '\n(Change it under Settings after you sign in.)\nYour customers scan the QR or open: ' + location.origin + '/s/' + d.slug))}" target="_blank" rel="noopener">Send on WhatsApp</a>
+        <a class="btn btn-sm btn-success" href="${esc(waLink(d.phone || '', waText))}" target="_blank" rel="noopener">Send on WhatsApp</a>
       </div>
       <div style="color:#92400e;margin-top:.5rem;font-size:.8rem">⚠️ Save these now — the password won't be shown again.</div>
     `;
     document.getElementById('createResult').style.display = 'block';
-    document.getElementById('shopName').value = '';
-    document.getElementById('shopSlug').value = '';
-    document.getElementById('ownerEmail').value = '';
+    ['shopName', 'shopSlug', 'ownerEmail', 'shopPhone', 'shopAddress'].forEach(id => { document.getElementById(id).value = ''; });
+    document.getElementById('shopFee').value = defaultFee;
     document.getElementById('shopCommPct').value = '5';
+    document.getElementById('shopFeePaid').checked = false;
     loadShops();
     loadCommission();
   } catch (e) {
-    const el = document.getElementById('createErr');
-    el.textContent = e.message;
-    el.style.display = 'block';
+    fail(e.message);
   }
+}
+
+function feeCell(s) {
+  const id = Number(s.id);
+  const hasFee = Number(s.onboarding_fee || 0) > 0;
+  let state;
+  if (!hasFee) state = '<span class="badge badge-grey">No fee</span>';
+  else if (s.onboarding_paid) {
+    state = `<span class="badge badge-green">Paid ${esc(fmtDate(s.onboarding_paid_at))}</span>
+      <button type="button" class="btn btn-sm btn-secondary" data-action="mark-unpaid" data-shop-id="${id}" data-shop-name="${esc(s.name)}">Undo</button>`;
+  } else {
+    state = `<span class="badge badge-red">Not paid</span>
+      <button type="button" class="btn btn-sm btn-success" data-action="mark-paid" data-shop-id="${id}" data-shop-name="${esc(s.name)}">✅ Mark paid</button>`;
+  }
+  return `
+    <div style="display:flex;align-items:center;gap:4px;margin-bottom:.35rem">
+      <span style="color:#64748b;font-size:.8rem">₹</span>
+      <input id="fee-${id}" data-action="fee-input" data-shop-id="${id}" data-shop-name="${esc(s.name)}" type="number" min="0" max="100000" step="1"
+        value="${esc(Number(s.onboarding_fee || 0))}" style="width:90px;padding:.3rem .45rem;font-size:.82rem">
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${state}</div>`;
 }
 
 async function loadShops() {
@@ -136,15 +180,19 @@ async function loadShops() {
     const shops = await r.json();
     const tbody = document.getElementById('shopsBody');
     if (!shops.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:2rem">No shops yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:2rem">No shops yet.</td></tr>';
       return;
     }
     tbody.innerHTML = shops.map((s, i) => `
       <tr>
         <td>${i + 1}</td>
-        <td><b>${esc(s.name)}</b></td>
-        <td><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:#4f46e5;text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
-        <td>
+        <td data-label="Shop">
+          <b>${esc(s.name)}</b>
+          <div class="hint" style="margin-top:.1rem">${esc(s.owner_email || '')}</div>
+          <div class="hint" style="margin-top:.1rem">${esc(s.phone || 'no phone')}${s.address ? ' • ' + esc(s.address) : ''}</div>
+        </td>
+        <td data-label="Link"><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:#4f46e5;text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
+        <td data-label="Commission %">
           <div style="display:flex;align-items:center;gap:4px">
             <input id="comm-${Number(s.id)}" data-action="comm-input" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}" type="number" min="0" max="50" step="0.25"
               value="${esc(Number(s.commission_pct ?? 5).toFixed(2))}"
@@ -152,18 +200,35 @@ async function loadShops() {
             <span style="color:#64748b;font-size:.8rem">%</span>
           </div>
         </td>
-        <td>${s.is_active
+        <td data-label="Setup fee (Rs.)">${feeCell(s)}</td>
+        <td data-label="Status">${s.is_active
           ? '<span class="badge badge-green">Active</span>'
           : '<span class="badge badge-red">Disabled</span>'}</td>
-        <td>${esc(fmtDate(s.created_at))}</td>
-        <td style="white-space:nowrap">
+        <td data-label="Created">${esc(fmtDate(s.created_at))}</td>
+        <td data-label="Actions"><div class="row-acts">
+          <button type="button" class="btn btn-sm btn-secondary" data-action="save-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💾 Save fee &amp; %</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="edit-details" data-shop-id="${Number(s.id)}">✏️ Details</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="pc-app" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💻 PC app</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="reset-pw" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔒 Reset password</button>
-          <button type="button" class="btn btn-sm btn-secondary" data-action="save-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💾 Save</button>
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
             : `<button type="button" class="btn btn-sm btn-success" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="1">Enable</button>`}
+        </div></td>
+      </tr>
+      <tr class="edit-row" id="edit-${Number(s.id)}" style="display:none">
+        <td></td>
+        <td colspan="7">
+          <div class="edit-grid">
+            <div><label for="ed-name-${Number(s.id)}">Shop name</label><input id="ed-name-${Number(s.id)}" type="text" maxlength="60" value="${esc(s.name)}"></div>
+            <div><label for="ed-phone-${Number(s.id)}">Owner phone</label><input id="ed-phone-${Number(s.id)}" type="tel" inputmode="numeric" maxlength="16" value="${esc(s.phone || '')}"></div>
+            <div><label for="ed-addr-${Number(s.id)}">Shop address</label><input id="ed-addr-${Number(s.id)}" type="text" maxlength="200" value="${esc(s.address || '')}"></div>
+            <div style="display:flex;gap:.4rem">
+              <button type="button" class="btn btn-sm btn-primary" style="width:auto" data-action="save-details" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">Save</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-action="cancel-details" data-shop-id="${Number(s.id)}">Cancel</button>
+            </div>
+          </div>
+          <div class="hint">The web address (and the printed QR) stays the same when the name changes.</div>
         </td>
       </tr>
     `).join('');
@@ -172,29 +237,61 @@ async function loadShops() {
   }
 }
 
-async function saveShopTerms(shopId, shopName) {
-  const pct  = parseFloat(document.getElementById(`comm-${shopId}`).value);
-  if (isNaN(pct) || pct < 0 || pct > 50) {
-    alert('Commission % must be between 0 and 50.');
-    return;
-  }
+// One place for every change to a shop's agreed terms, so each button shows the same success / error text.
+async function patchShop(shopId, payload, doneText) {
   try {
-    const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ commission_pct: pct }),
-    });
-    if (!r.ok) {
-      const err = await r.json().catch(() => ({}));
-      throw new Error(err.detail || 'Update failed');
-    }
-    const msgEl = document.getElementById('shopsMsg');
-    msgEl.textContent = `✅ Updated ${shopName}: ${pct}% commission`;
-    msgEl.style.display = 'block';
-    setTimeout(() => { msgEl.style.display = 'none'; }, 3500);
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+    const err = r.ok ? null : await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(err && typeof err.detail === 'string' ? err.detail : 'Update failed');
+    showBox('shopsMsg', doneText, 4000);
     loadShops();
+    return true;
   } catch (e) {
     alert('Error: ' + e.message);
+    return false;
   }
+}
+
+function readTerms(shopId) {
+  const pct = parseFloat(document.getElementById(`comm-${shopId}`).value);
+  const feeRaw = document.getElementById(`fee-${shopId}`).value.trim();
+  const fee = feeRaw === '' ? 0 : Number(feeRaw);
+  if (isNaN(pct) || pct < 0 || pct > 50) { alert('Commission % must be between 0 and 50.'); return null; }
+  if (!isFinite(fee) || fee < 0 || fee > 100000) { alert('Setup fee must be between 0 and 100000.'); return null; }
+  return { pct, fee };
+}
+
+async function saveShopTerms(shopId, shopName) {
+  const t = readTerms(shopId);
+  if (!t) return;
+  await patchShop(shopId, { commission_pct: t.pct, onboarding_fee: t.fee },
+    `✅ Updated ${shopName}: ${t.pct}% commission, setup fee ${rupees(t.fee)}`);
+}
+
+async function markFeePaid(shopId, shopName, paid) {
+  const t = readTerms(shopId);
+  if (!t) return;
+  if (paid) {
+    if (t.fee <= 0) { alert('Enter the setup fee first.'); return; }
+    if (!confirm(`Did you receive ${rupees(t.fee)} from ${shopName} in your UPI app?\n\nOK = mark the setup fee as paid. The owner will stop seeing it.`)) return;
+    await patchShop(shopId, { onboarding_fee: t.fee, onboarding_paid: true }, `✅ ${shopName}: setup fee ${rupees(t.fee)} marked as paid`);
+  } else {
+    if (!confirm(`Mark the setup fee of ${shopName} as NOT paid?\n\nThe owner will see it on their dashboard again.`)) return;
+    await patchShop(shopId, { onboarding_paid: false }, `${shopName}: setup fee marked as not paid`);
+  }
+}
+
+function toggleDetails(shopId, open) {
+  const row = document.getElementById(`edit-${shopId}`);
+  if (row) row.style.display = open ? '' : 'none';
+}
+
+async function saveShopDetails(shopId, shopName) {
+  const name = document.getElementById(`ed-name-${shopId}`).value.trim();
+  const phone = document.getElementById(`ed-phone-${shopId}`).value.trim();
+  const address = document.getElementById(`ed-addr-${shopId}`).value.trim();
+  if (!name) { alert('Shop name cannot be empty.'); return; }
+  await patchShop(shopId, { name, phone, address }, `✅ Saved the details of ${name || shopName}`);
 }
 
 async function toggleShop(shopId, active) {
@@ -399,6 +496,10 @@ async function loadPlatform() {
     document.getElementById('platUpi').value = d.upi_id || '';
     document.getElementById('platPayee').value = d.payee_name || 'PrintQ';
     document.getElementById('platFee').value = d.fee;
+    // new shops start with the usual fee, unless you are in the middle of typing a different one
+    const feeBox = document.getElementById('shopFee');
+    if (feeBox && Number(feeBox.value) === defaultFee) feeBox.value = d.fee;
+    defaultFee = Number(d.fee) || defaultFee;
     const link = `${location.origin}/join`;
     document.getElementById('joinLink').textContent = link;
     document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on PrintQ: ${link}`);
@@ -487,10 +588,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn.dataset.action === 'pair-code') newPairingCode(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'reset-pw') resetOwnerPassword(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'save-shop') saveShopTerms(id, btn.dataset.shopName || '');
+    if (btn.dataset.action === 'mark-paid') markFeePaid(id, btn.dataset.shopName || '', true);
+    if (btn.dataset.action === 'mark-unpaid') markFeePaid(id, btn.dataset.shopName || '', false);
+    if (btn.dataset.action === 'edit-details') toggleDetails(id, true);
+    if (btn.dataset.action === 'cancel-details') toggleDetails(id, false);
+    if (btn.dataset.action === 'save-details') saveShopDetails(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'toggle-shop') toggleShop(id, btn.dataset.active === '1');
   });
   document.getElementById('shopsBody').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.target.dataset && e.target.dataset.action === 'comm-input') {
+    const act = e.target.dataset && e.target.dataset.action;
+    if (e.key === 'Enter' && (act === 'comm-input' || act === 'fee-input')) {
       saveShopTerms(Number(e.target.dataset.shopId), e.target.dataset.shopName || '');
     }
   });

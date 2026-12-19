@@ -1124,6 +1124,42 @@ def commission_summary(
 
 
 # ---------------------------------------------------------------------------
+# GET "/billing" — what this shop agreed with PrintQ: fixed commission, setup fee (while unpaid), where to pay
+# ---------------------------------------------------------------------------
+
+@router.get("/billing")
+def billing_terms(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from app.platform_settings import fee_fields, payment_details
+    shop = _require_owner(current_user, db)
+    return {"commission_pct": shop.commission_pct, **fee_fields(shop), **payment_details(db)}
+
+
+@router.get("/billing/qr.svg")
+def billing_pay_qr(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """UPI QR for the setup fee, for owners who read the dashboard on a PC. Only while a fee is due."""
+    import io
+    import urllib.parse
+    from app.platform_settings import fee_fields, payment_details
+    shop = _require_owner(current_user, db)
+    due, pay = fee_fields(shop)["fee_due"], payment_details(db)
+    if not due or not pay["upi_id"]:
+        raise HTTPException(status_code=404, detail="Nothing to pay")
+    import qrcode
+    import qrcode.image.svg
+    uri = (f"upi://pay?pa={urllib.parse.quote(pay['upi_id'])}&pn={urllib.parse.quote(pay['payee_name'])}"
+           f"&am={float(due):.2f}&cu=INR&tn=PrintQ-setup")
+    buf = io.BytesIO()
+    qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
+    return Response(content=buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------------
 # POST "/jobs/{job_id}/print" & POST "/jobs/{job_id}/reprint"
 # ---------------------------------------------------------------------------
 

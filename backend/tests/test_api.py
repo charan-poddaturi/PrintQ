@@ -1248,7 +1248,9 @@ def test_s7_rate_limits_and_page_caps(monkeypatch):
     pdf_6p = buf.getvalue()
 
     monkeypatch.setattr(settings, "MAX_PAGES_PER_FILE", 5)
-    client = TestClient(fastapi_app)
+    # The page-cap error is raised inside the background task after the 200 response was sent; newer Starlette
+    # re-raises such errors into the test client, so keep them out of the way (the file's "error" state is asserted below).
+    client = TestClient(fastapi_app, raise_server_exceptions=False)
     up = client.post(
         "/s/test-shop/upload-file",
         files={"file": ("too_long.pdf", pdf_6p, "application/pdf")},
@@ -3691,3 +3693,1177 @@ def test_burst_of_simultaneous_requests_all_succeed():
     took = time.time() - t0
     assert set(codes) == {200}, {c: codes.count(c) for c in set(codes)}
     assert took < 40, f"server stalled: {took:.0f}s for 270 requests"
+
+
+# ---------------------------------------------------------------------------
+# Hands-free: the single "money received" tap also closes a ready order
+# ---------------------------------------------------------------------------
+
+def _agent_status(shop: dict, job_id: int, status: str, **extra):
+    r = requests.patch(f"{BASE}/api/jobs/{job_id}/status", json={"status": status, **extra}, headers={"X-API-Key": shop["key"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _pay(auth: dict, job_id: int, status="paid", method="cash"):
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/payment",
+                       json={"payment_status": status, "payment_method": method}, headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_paying_a_ready_order_marks_it_collected():
+    from app.models import CommissionLedger
+    shop = _new_shop("paycollect")
+    auth = _login(shop)
+    job_id, _ = _mp_job(shop)
+    _agent_status(shop, job_id, "ready")
+    _pay(auth, job_id, method="upi")
+    assert _queue_job(auth, job_id)["status"] == "collected"
+    db = _Session()
+    try:
+        row = db.query(CommissionLedger).filter(CommissionLedger.job_id == job_id).one()
+        assert row.payment_method == "upi"
+    finally:
+        db.close()
+
+
+def test_paying_before_the_print_is_ready_does_not_close_the_order():
+    shop = _new_shop("payearly")
+    auth = _login(shop)
+    job_id, _ = _mp_job(shop)
+    _pay(auth, job_id)
+    assert _queue_job(auth, job_id)["status"] == "queued"
+
+
+# ---------------------------------------------------------------------------
+# "Your print is ready" phone buzz (Web Push)
+# ---------------------------------------------------------------------------
+
+_SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc123", "keys": {"p256dh": "BPubKey_-x", "auth": "secret_-y"}}
+
+
+def _subscribe(shop: dict, token: str, phone="9876500002", sub=_SUB, lang="en"):
+    return requests.post(f"{BASE}/s/{shop['slug']}/jobs/{token}/notify-me",
+                         json={"phone": phone, "subscription": sub, "lang": lang})
+
+
+def _order_for_push(tag: str):
+    shop = _new_shop(tag)
+    job_id, _ = _mp_job(shop)
+    token = requests.get(f"{BASE}/api/jobs/{job_id}", headers={"X-API-Key": shop["key"]}).json()["token_number"]
+    return shop, job_id, token
+
+
+def _capture_pushes(monkeypatch):
+    from app import push
+    sent = []
+    monkeypatch.setattr(push, "webpush", lambda **kw: sent.append(kw))
+    return sent
+
+
+def _wait_for(sent: list, n: int):
+    end = time.time() + 3
+    while len(sent) < n and time.time() < end:
+        time.sleep(0.02)
+    time.sleep(0.15)          # catch an unwanted extra send
+    assert len(sent) == n, sent
+
+
+def test_push_key_is_a_stable_p256_public_key():
+    import base64
+    shop = _new_shop("pushkey")
+    key = requests.get(f"{BASE}/s/{shop['slug']}/push-key").json()["key"]
+    raw = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4))
+    assert len(raw) == 65 and raw[0] == 4
+    assert requests.get(f"{BASE}/s/{shop['slug']}/push-key").json()["key"] == key
+
+
+def test_push_subscribe_needs_the_right_phone_and_a_real_push_service():
+    shop, _, token = _order_for_push("pushguard")
+    assert _subscribe(shop, token, phone="9000000000").status_code == 403
+    for bad in ["http://fcm.googleapis.com/x", "https://evil.example/x", "https://fcm.googleapis.com.evil.example/x",
+                "https://127.0.0.1/x", "https://evil.example\\@fcm.googleapis.com/x",
+                "https://user@fcm.googleapis.com/x", "https://fcm.googleapis.com:8000/x"]:
+        r = _subscribe(shop, token, sub={**_SUB, "endpoint": bad})
+        assert r.status_code == 422, bad
+    assert _subscribe(shop, token, sub="junk").status_code == 422
+    assert _subscribe(shop, token).status_code == 200
+
+
+def test_customer_is_buzzed_once_when_the_print_is_really_ready(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushready")
+    assert _subscribe(shop, token, lang="te").status_code == 200
+    _agent_status(shop, job_id, "printing")
+    _wait_for(sent, 0)
+    _agent_status(shop, job_id, "ready")
+    _wait_for(sent, 1)
+    _agent_status(shop, job_id, "ready")                     # a replayed agent update
+    _wait_for(sent, 1)
+    message = json.loads(sent[0]["data"])
+    assert token in message["body"] and message["url"] == f"/s/{shop['slug']}"
+    assert "సిద్ధంగా" in message["title"]
+    assert sent[0]["subscription_info"]["endpoint"] == _SUB["endpoint"]
+
+
+def test_half_printed_order_does_not_buzz(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushpartial")
+    assert _subscribe(shop, token).status_code == 200
+    _agent_status(shop, job_id, "ready", partial=True)
+    _wait_for(sent, 0)
+
+
+def test_owner_marking_ready_also_buzzes(monkeypatch):
+    sent = _capture_pushes(monkeypatch)
+    shop, job_id, token = _order_for_push("pushowner")
+    assert _subscribe(shop, token).status_code == 200
+    r = requests.patch(f"{BASE}/api/dashboard/queue/{job_id}/status", json={"status": "ready"}, headers=_login(shop))
+    assert r.status_code == 200, r.text
+    _wait_for(sent, 1)
+
+
+def test_service_worker_is_served_from_the_root():
+    r = requests.get(f"{BASE}/sw.js")
+    assert r.status_code == 200 and "showNotification" in r.text
+    assert r.headers["content-type"].startswith("application/javascript")
+
+
+# ---------------------------------------------------------------------------
+# Day-end summary: cash, UPI, not paid
+# ---------------------------------------------------------------------------
+
+def _today(auth: dict) -> dict:
+    r = requests.get(f"{BASE}/api/dashboard/reports/today", headers=auth)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_day_end_summary_splits_cash_upi_and_unpaid():
+    shop = _new_shop("dayend")
+    auth = _login(shop)
+    cash_job, _ = _mp_job(shop)
+    upi_job, _ = _mp_job(shop)
+    unpaid_job, _ = _mp_job(shop)
+    cancelled_job, _ = _mp_job(shop)
+    _pay(auth, cash_job, method="cash")
+    _pay(auth, upi_job, method="upi")
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{cancelled_job}/status",
+                          json={"status": "cancelled"}, headers=auth).status_code == 200
+    day = _today(auth)
+    assert day["cash"] == {"count": 1, "amount": 1.5}
+    assert day["upi"] == {"count": 1, "amount": 1.5}
+    assert day["unpaid"]["count"] == 1 and day["unpaid"]["amount"] == 1.5
+    assert [o["id"] for o in day["unpaid"]["orders"]] == [unpaid_job]
+    assert day["earlier_unpaid"] == {"count": 0, "amount": 0}
+
+    # undoing a payment moves the money back to "not paid"
+    _pay(auth, cash_job, status="unpaid", method="cash")
+    day = _today(auth)
+    assert day["cash"]["count"] == 0 and day["unpaid"]["count"] == 2
+
+    row = requests.get(f"{BASE}/api/dashboard/reports/daily", headers=auth).json()[-1]
+    assert row["upi"] == 1.5 and row["cash"] == 0 and row["unpaid"] == 3.0
+    assert requests.get(f"{BASE}/api/dashboard/reports/today").status_code in (401, 403)
+
+
+def test_day_end_summary_counts_money_on_the_day_it_was_received_in_indian_time():
+    from datetime import datetime, timedelta
+    from app.models import Job
+    shop = _new_shop("dayist")
+    auth = _login(shop)
+    old_job, _ = _mp_job(shop)
+    late_job, _ = _mp_job(shop)
+    ist_midnight_utc = datetime.combine((datetime.utcnow() + timedelta(hours=5, minutes=30)).date(),
+                                        datetime.min.time()) - timedelta(hours=5, minutes=30)
+    db = _Session()
+    try:
+        db.get(Job, old_job).created_at = ist_midnight_utc - timedelta(minutes=1)      # yesterday 23:59 IST
+        db.get(Job, late_job).created_at = ist_midnight_utc - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+    day = _today(auth)
+    assert day["unpaid"]["count"] == 0 and day["earlier_unpaid"] == {"count": 2, "amount": 3.0}
+    _pay(auth, old_job)                                                                 # paid today
+    day = _today(auth)
+    assert day["cash"] == {"count": 1, "amount": 1.5} and day["earlier_unpaid"]["count"] == 1
+
+
+def test_id_card_script_is_served():
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    client = TestClient(fastapi_app)
+    res = client.get("/static/idcard.js")
+    assert res.status_code == 200
+    assert "javascript" in res.headers["content-type"]
+    assert "openIdCard" in res.text
+
+
+def test_language_script_is_served():
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+    res = TestClient(fastapi_app).get("/static/i18n.js")
+    assert res.status_code == 200
+    assert "javascript" in res.headers["content-type"]
+    assert "తెలుగు" in res.text and "हिंदी" in res.text
+
+
+def test_upgrade_script_rebuilds_every_image():
+    # "migrate" has its own image: if it is not rebuilt, new database columns are never created.
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "upgrade.sh").read_text(encoding="utf-8")
+    builds = [line.split()[3:] for line in script.splitlines() if line.strip().startswith("docker compose build")]
+    assert builds and all(not services or "migrate" in services for services in builds)
+
+
+# ---------------------------------------------------------------------------
+# Owner self-signup: ₹2000 by UPI, then the platform admin approves with one tap
+# ---------------------------------------------------------------------------
+
+def _platform_admin() -> "requests.Session":
+    return _admin_session(_new_admin("signup"))
+
+
+def _open_signups(admin, upi="printq@okbank", fee=2000):
+    r = admin.put(f"{BASE}/api/admin/platform", json={"upi_id": upi, "onboarding_fee": fee})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _signup_body(tag: str, **over) -> dict:
+    n = secrets.token_hex(3)
+    body = {"shop_name": f"Join Xerox {tag} {n}", "owner_name": "Ravi Kumar", "phone": "98765" + str(int(n, 16) % 100000).zfill(5),
+            "email": f"join-{tag}-{n}@example.com", "password": "my-own-pass-1", "utr": "4" + str(int(n, 16)).zfill(11)[:11]}
+    body.update(over)
+    return body
+
+
+def test_signup_stays_closed_until_the_admin_sets_a_upi_id():
+    admin = _platform_admin()
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": ""}).status_code == 200
+    info = requests.get(f"{BASE}/api/join/info").json()
+    assert info["open"] is False
+    r = requests.post(f"{BASE}/api/join/signup", json=_signup_body("closed"))
+    assert r.status_code == 409 and "not open" in r.json()["detail"].lower()
+    assert requests.get(f"{BASE}/api/join/qr.svg").status_code == 404
+
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "no-at-sign"}).status_code == 422
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "a@b", "onboarding_fee": 0}).status_code == 422
+    _open_signups(admin)
+    info = requests.get(f"{BASE}/api/join/info").json()
+    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "printq@okbank", "payee_name": "PrintQ"}
+    qr = requests.get(f"{BASE}/api/join/qr.svg")
+    assert qr.status_code == 200 and qr.headers["content-type"].startswith("image/svg+xml")
+    # only a platform admin may change these
+    assert requests.put(f"{BASE}/api/admin/platform", json={"upi_id": "x@y"}).status_code in (401, 403)
+    assert requests.get(f"{BASE}/api/admin/signups").status_code in (401, 403)
+
+
+def test_signup_waits_for_approval_then_shop_goes_live_at_five_percent():
+    admin = _platform_admin()
+    _open_signups(admin)
+    body = _signup_body("flow")
+    r = requests.post(f"{BASE}/api/join/signup", json=body)
+    assert r.status_code == 200 and r.json()["status"] == "pending", r.text
+    slug = r.json()["slug"]
+
+    # not live yet: customers cannot order and the owner is told to wait
+    assert requests.get(f"{BASE}/s/{slug}/config").status_code == 404
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 403 and "waiting" in login.json()["detail"].lower()
+
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug]
+    assert len(pending) == 1
+    p = pending[0]
+    assert p["utr"] == body["utr"] and p["owner_email"] == body["email"] and p["phone"] == body["phone"] and p["fee"] == 2000
+    assert p["owner_name"] == "Ravi Kumar" and p["commission_pct"] == 5.0
+
+    ok = admin.post(f"{BASE}/api/admin/signups/{p['id']}/approve")
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["pairing_code"] and ok.json()["slug"] == slug
+    assert [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug] == []
+
+    cfg = requests.get(f"{BASE}/s/{slug}/config")
+    assert cfg.status_code == 200 and len(cfg.json()["paper_options"]) == 3 and len(cfg.json()["binding_options"]) > 1, "paper and binding are ready on day one"
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 200 and login.json()["shop_slug"] == slug
+    shops = {s["slug"]: s for s in admin.get(f"{BASE}/api/admin/shops").json()}
+    assert shops[slug]["commission_pct"] == 5.0 and shops[slug]["is_active"] is True
+
+
+def test_rejected_signup_stays_closed_and_owner_is_told():
+    admin = _platform_admin()
+    _open_signups(admin)
+    body = _signup_body("rej")
+    slug = requests.post(f"{BASE}/api/join/signup", json=body).json()["slug"]
+    sid = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug][0]["id"]
+    assert admin.post(f"{BASE}/api/admin/signups/{sid}/reject", json={"reason": "Payment not received"}).status_code == 200
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": body["email"], "password": body["password"]})
+    assert login.status_code == 403 and "payment not received" in login.json()["detail"].lower()
+    assert requests.get(f"{BASE}/s/{slug}/config").status_code == 404
+    assert [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug] == []
+    # a second tap on Approve/Reject for the same signup is refused
+    assert admin.post(f"{BASE}/api/admin/signups/{sid}/approve").status_code == 409
+
+
+def test_signup_checks_the_form_and_refuses_reused_payments_and_emails():
+    admin = _platform_admin()
+    _open_signups(admin)
+    good = _signup_body("dup")
+    assert requests.post(f"{BASE}/api/join/signup", json=good).status_code == 200
+    again_email = requests.post(f"{BASE}/api/join/signup", json=_signup_body("dup2", email=good["email"]))
+    assert again_email.status_code == 409 and "already" in again_email.json()["detail"].lower()
+    again_utr = requests.post(f"{BASE}/api/join/signup", json=_signup_body("dup3", utr=good["utr"]))
+    assert again_utr.status_code == 409 and "payment" in again_utr.json()["detail"].lower()
+    for field, bad, word in (("phone", "12345", "phone"), ("password", "short", "8 characters"), ("email", "not-an-email", "email"),
+                             ("shop_name", " ", "shop name"), ("utr", "12", "payment")):
+        r = requests.post(f"{BASE}/api/join/signup", json=_signup_body("bad", **{field: bad}))
+        assert r.status_code == 422 and word in r.json()["detail"].lower(), (field, r.text)
+
+
+def test_two_shops_with_the_same_name_get_different_web_addresses():
+    admin = _platform_admin()
+    _open_signups(admin)
+    a = requests.post(f"{BASE}/api/join/signup", json=_signup_body("same", shop_name="Sri Sai Xerox Same"))
+    b = requests.post(f"{BASE}/api/join/signup", json=_signup_body("same", shop_name="Sri Sai Xerox Same"))
+    assert a.status_code == b.status_code == 200 and a.json()["slug"] != b.json()["slug"]
+
+
+def test_new_signup_buzzes_the_admin_phone():
+    from unittest import mock
+    admin = _platform_admin()
+    _open_signups(admin)
+    with mock.patch("app.routers.join.send_admin_alert") as alert:
+        assert requests.post(f"{BASE}/api/join/signup", json=_signup_body("alert", shop_name="Alert Xerox Shop")).status_code == 200
+        for _ in range(40):                     # the alert is sent in a thread so the owner's screen never waits for it
+            if alert.called:
+                break
+            time.sleep(0.05)
+    assert alert.called and "Alert Xerox Shop" in alert.call_args[0][2]
+
+
+def test_join_page_is_served():
+    r = requests.get(f"{BASE}/join")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert r.history == [], "/join must serve the page itself, not redirect"
+    for needle in ('id="shop_name"', 'id="utr"', "/api/join/signup", "/api/join/info", "/api/join/qr.svg"):
+        assert needle in r.text, needle
+
+
+def test_admin_signup_screen_follows_the_admin_security_rules():
+    """The new Approve/Reject and UPI screens must work under the strict admin CSP: no inline handlers,
+    owner-supplied text escaped before it goes into the page."""
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    html = (front / "admin.html").read_text(encoding="utf-8")
+    js = (front / "admin.js").read_text(encoding="utf-8")
+    for needle in ('id="signupList"', 'id="btnSavePlat"', 'id="platUpi"'):
+        assert needle in html, needle
+    assert " onclick=" not in html and " onclick=" not in js
+    assert "${s.owner_name" not in js.replace("esc(s.owner_name", "")      # every owner field goes through esc()
+    assert "${s.utr" not in js.replace("esc(s.utr", "")
+    assert "${s.owner_email" not in js.replace("esc(s.owner_email", "")
+    assert "data-action=\"approve\"" in js and "data-action=\"reject\"" in js
+
+
+def test_dashboard_connects_the_shop_pc_with_one_download_button():
+    """Owners connect the shop PC from Settings: one button, no codes or typing, and a live 'connected' line."""
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
+    for needle in ('id="connect-card"', 'id="cp-get"', 'id="cp-status"', "/api/dashboard/shop/agent-download"):
+        assert needle in html, needle
+    for gone in ("cp-code", "cp-url", "dash-pair-box", "setup.bat"):
+        assert gone not in html, gone
+
+
+def test_admin_can_download_the_pc_app_from_the_shops_list():
+    import pathlib
+    js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
+    assert 'data-action="pc-app"' in js and "/agent-download" in js and "onclick=" not in js
+
+
+def test_admin_page_has_no_plan_picker():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    assert "shopPlan" not in (front / "admin.html").read_text(encoding="utf-8")
+    assert "plan-${" not in (front / "admin.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# One download for the shop PC: the server puts this shop's address and key inside the app zip
+# ---------------------------------------------------------------------------
+
+def _fake_app_zip(path):
+    import zipfile
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ-windowless-app")
+        z.writestr("PrintQ-ShopPC/PrintQ-debug.exe", b"MZ-app-with-window")
+        z.writestr("PrintQ-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
+        z.writestr("PrintQ-ShopPC/README.txt", "double-click PrintQ")
+
+
+@pytest.fixture
+def app_zip(monkeypatch):
+    """A pretend 'latest release' so no test touches the internet. Starts with nothing cached."""
+    from app import agent_bundle
+    cache = agent_bundle._cache_path()
+    cache.unlink(missing_ok=True)
+    calls = []
+
+    def fake_download(url, dest):
+        calls.append(url)
+        _fake_app_zip(dest)
+
+    monkeypatch.setattr(agent_bundle, "_download", fake_download)
+    yield calls
+    cache.unlink(missing_ok=True)
+
+
+def _read_zip(content: bytes) -> dict:
+    import io
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(content))
+    return {n: z.read(n) for n in z.namelist()}
+
+
+def test_shop_pc_app_zip_has_the_shops_address_and_key_inside(app_zip):
+    import configparser
+    shop = _new_shop("pcapp")
+    auth = _login(shop)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert r.status_code == 200, r.text
+    link = r.json()["url"]
+    assert link.startswith("/api/agent/download/")
+    got = requests.get(BASE + link)
+    assert got.status_code == 200 and got.headers["content-type"] == "application/zip"
+    assert "attachment" in got.headers["content-disposition"] and shop["slug"] in got.headers["content-disposition"]
+    files = _read_zip(got.content)
+    assert files["PrintQ-ShopPC/PrintQ.exe"] == b"MZ-windowless-app"
+    assert files["PrintQ-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
+    cfg = configparser.ConfigParser()
+    cfg.read_string(files["PrintQ-ShopPC/config.ini"].decode())
+    assert cfg["server"]["api_key"] == shop["key"]
+    assert cfg["server"]["url"] == BASE                       # no BASE_URL set in tests: the address the owner used
+    assert cfg["agent"]["auto_collect_seconds"] == "1800" and cfg["agent"]["separator_page"] == "true"
+    assert len(app_zip) == 1                                  # downloaded once ...
+    requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert len(app_zip) == 1                                  # ... then served from the saved copy
+
+
+def test_shop_pc_app_link_is_private_short_lived_and_per_shop(app_zip):
+    import time as _t
+    from app.auth import sign_agent_download
+    a = _new_shop("pcapp-a")
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-download").status_code == 401
+    link = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(a)).json()["url"]
+    sid, query = link.rsplit("/", 1)[1].split("?")
+    assert requests.get(BASE + link).status_code == 200
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?{query[:-3]}abc").status_code == 403     # forged signature
+    other = int(sid) + 1000
+    assert requests.get(f"{BASE}/api/agent/download/{other}?{query}").status_code in (403, 404)      # another shop
+    sig, exp = sign_agent_download(int(sid), expires_seconds=-5)
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?exp={exp}&sig={sig}").status_code == 403  # expired
+
+
+def test_admin_can_make_the_pc_app_for_any_shop_but_owners_cannot(app_zip):
+    shop = _new_shop("pcapp-adm")
+    admin = _admin_session(_new_admin("pcapp"))
+    sid = shop["id"]
+    r = admin.post(f"{BASE}/api/admin/shops/{sid}/agent-download")
+    assert r.status_code == 200, r.text
+    files = _read_zip(requests.get(BASE + r.json()["url"]).content)
+    assert shop["key"] in files["PrintQ-ShopPC/config.ini"].decode()
+    r = requests.post(f"{BASE}/api/admin/shops/{sid}/agent-download", headers=_login(shop))
+    assert r.status_code in (401, 403)
+    assert admin.post(f"{BASE}/api/admin/shops/999999/agent-download").status_code == 404
+
+
+def test_shop_pc_app_not_published_yet_is_explained(monkeypatch):
+    from app import agent_bundle
+    agent_bundle._cache_path().unlink(missing_ok=True)
+
+    def offline(url, dest):
+        raise requests.ConnectionError("github unreachable")
+
+    monkeypatch.setattr(agent_bundle, "_download", offline)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(_new_shop("pcapp-none")))
+    assert r.status_code == 503 and "not ready" in r.json()["detail"].lower()
+
+
+def test_an_older_saved_copy_is_still_served_when_github_is_down(app_zip, monkeypatch):
+    import os as _os
+    import time as _t
+    from app import agent_bundle
+    shop = _new_shop("pcapp-old")
+    auth = _login(shop)
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).status_code == 200
+    old = _t.time() - 30 * 3600
+    _os.utime(agent_bundle._cache_path(), (old, old))
+
+    def offline(url, dest):
+        raise requests.ConnectionError("github unreachable")
+
+    monkeypatch.setattr(agent_bundle, "_download", offline)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert r.status_code == 200 and requests.get(BASE + r.json()["url"]).status_code == 200
+
+
+def test_a_download_that_is_not_the_app_is_never_kept(monkeypatch):
+    from app import agent_bundle
+    agent_bundle._cache_path().unlink(missing_ok=True)
+    monkeypatch.setattr(agent_bundle, "_download", lambda url, dest: dest.write_bytes(b"<html>404 not found</html>"))
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=_login(_new_shop("pcapp-bad")))
+    assert r.status_code == 503 and not agent_bundle._cache_path().exists()
+
+
+def test_a_shop_still_waiting_for_approval_gets_no_app(app_zip):
+    from app.models import Shop
+    shop = _new_shop("pcapp-pend")
+    db = _Session()
+    try:
+        s = db.query(Shop).filter(Shop.slug == shop["slug"]).one()
+        sid = s.id
+        s.is_active, s.signup_status = False, "pending"
+        db.commit()
+    finally:
+        db.close()
+    from app.auth import sign_agent_download
+    sig, exp = sign_agent_download(sid)
+    assert requests.get(f"{BASE}/api/agent/download/{sid}?exp={exp}&sig={sig}").status_code in (403, 404)
+
+
+# ===========================================================================
+# SECURITY AUDIT (Dec 2026) — tests for every fix below
+# ===========================================================================
+
+def _b64url(raw: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _hand_made_token(payload: dict, key: str | None, alg: str = "HS256") -> str:
+    """Build a JWT by hand (no JWT library), so the test does not depend on the library under test."""
+    import hashlib
+    import hmac
+    header = _b64url(json.dumps({"alg": alg, "typ": "JWT"}).encode())
+    body = _b64url(json.dumps(payload).encode())
+    signing_input = f"{header}.{body}".encode()
+    sig = b"" if key is None else hmac.new(key.encode(), signing_input, hashlib.sha256).digest()
+    return f"{header}.{body}.{_b64url(sig)}"
+
+
+def test_login_tokens_only_work_when_properly_signed_and_unexpired():
+    shop = _new_shop("jwt")
+    url = f"{BASE}/api/dashboard/printers"
+    good = _login(shop)
+    assert requests.get(url, headers=good).status_code == 200
+    now = int(time.time())
+    live = {"sub": shop["email"], "role": "shop_owner", "shop_id": shop["id"], "exp": now + 600}
+    # The same claims signed with the real key are accepted (proves the hand-made helper is right) ...
+    assert requests.get(url, headers={"Authorization": "Bearer " + _hand_made_token(live, os.environ["SECRET_KEY"])}).status_code == 200
+    # ... and every forgery is refused.
+    forged = {
+        "alg none": _hand_made_token(live, None, alg="none"),
+        "wrong key": _hand_made_token(live, "not-the-secret-key-at-all"),
+        "expired": _hand_made_token({**live, "exp": now - 10}, os.environ["SECRET_KEY"]),
+        "no expiry": _hand_made_token({k: v for k, v in live.items() if k != "exp"}, os.environ["SECRET_KEY"]),
+        "other algorithm": _hand_made_token(live, os.environ["SECRET_KEY"], alg="HS512"),
+        "tampered": good["Authorization"][:-3] + ("AAA" if not good["Authorization"].endswith("AAA") else "BBB"),
+        "garbage": "Bearer not.a.token",
+    }
+    for name, tok in forged.items():
+        hdr = {"Authorization": tok if tok.startswith("Bearer ") else "Bearer " + tok}
+        r = requests.get(url, headers=hdr)
+        assert r.status_code == 401, (name, r.status_code, r.text)
+
+
+def test_cors_is_closed_to_other_websites():
+    """Any website used to be allowed to call the API with the visitor's cookies. Now only same-site pages can."""
+    evil = "https://evil.example"
+    # preflight, as a browser sends it before a cross-site POST with the admin cookie
+    r = requests.options(
+        f"{BASE}/api/admin/shops",
+        headers={"Origin": evil, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-requested-with,content-type"},
+    )
+    for h in ("access-control-allow-origin", "access-control-allow-credentials"):
+        assert h not in {k.lower() for k in r.headers}, (h, dict(r.headers))
+    r = requests.get(f"{BASE}/health", headers={"Origin": evil})
+    assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
+
+
+def test_security_headers_on_pages_and_api():
+    for path in ("/health", "/admin", "/dashboard", "/api/network-info"):
+        r = requests.get(f"{BASE}{path}")
+        h = {k.lower(): v for k, v in r.headers.items()}
+        assert h.get("x-content-type-options") == "nosniff", path
+        assert h.get("x-frame-options") == "DENY", path
+        assert h.get("referrer-policy") == "strict-origin-when-cross-origin", path
+        assert h.get("cross-origin-opener-policy") == "same-origin", path
+        pp = h.get("permissions-policy", "")
+        for feature in ("camera=()", "microphone=()", "geolocation=()", "payment=()"):
+            assert feature in pp, (path, pp)
+        # HSTS belongs only on real https in production (a localhost/http run must not send it)
+        assert "strict-transport-security" not in h, path
+    # admin and dashboard pages must stay out of search engines
+    for path in ("/admin", "/dashboard"):
+        assert "noindex" in requests.get(f"{BASE}{path}").headers.get("X-Robots-Tag", ""), path
+    # sign-in answers carry a token: never let a browser or proxy keep them
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "nobody@x.y", "password": "wrong-password"})
+    assert "no-store" in r.headers.get("Cache-Control", "")
+
+
+def test_request_id_header_cannot_be_abused():
+    r = requests.get(f"{BASE}/health", headers={"X-Request-ID": "abc-123_OK"})
+    assert r.headers["X-Request-ID"] == "abc-123_OK"
+    for bad in ('x"><script>alert(1)</script>', "has space", "a" * 200, "caf\u00e9"):
+        try:
+            r = requests.get(f"{BASE}/health", headers={"X-Request-ID": bad})
+        except Exception:
+            continue  # the HTTP client itself refused to send it
+        got = r.headers["X-Request-ID"]
+        assert got != bad and 1 <= len(got) <= 64 and all(c.isalnum() or c in "-_." for c in got), (bad, got)
+
+
+def test_oversized_request_bodies_are_refused_early():
+    """A stranger could POST a huge JSON body to any endpoint and make the server read it all into memory."""
+    big = b'{"email":"a@b.co","password":"' + b"x" * (2 * 1024 * 1024) + b'"}'
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", data=big, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413, r.status_code
+
+    def stream():  # no Content-Length (chunked): the limit must hold while reading too
+        for _ in range(40):
+            yield b"x" * 65536
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", data=stream(), headers={"Content-Type": "application/json"})
+    assert r.status_code == 413, r.status_code
+    # normal-sized requests still work, and so do real uploads (covered by the upload tests)
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "nobody@x.y", "password": "wrong-password"})
+    assert r.status_code in (400, 401), r.status_code
+    # a chunk bigger than the allowed chunk size is refused before it is stored
+    init = requests.post(f"{BASE}/s/test-shop/upload-chunk/init", json={"filename": "big.pdf", "total_size": 100})
+    assert init.status_code == 200, init.text
+    uid = init.json()["upload_id"]
+    r = requests.put(f"{BASE}/s/test-shop/upload-chunk/{uid}/0", data=b"x" * (5 * 1024 * 1024))
+    assert r.status_code in (400, 413), r.status_code
+
+
+def _staff_auth(shop: dict) -> dict:
+    """A counter-staff login (role 'staff') for an existing shop."""
+    from app.models import User
+    from app.auth import hash_password
+
+    email = f"staff-{secrets.token_hex(3)}@printq.local"
+    db = _Session()
+    try:
+        db.add(User(email=email, hashed_password=hash_password("staff-pw-1234"), role="staff", shop_id=shop["id"], is_active=True))
+        db.commit()
+    finally:
+        db.close()
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "staff-pw-1234"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def test_staff_cannot_use_owner_only_controls_but_can_run_the_counter():
+    shop = _new_shop("rbac")
+    owner = _login(shop)
+    staff = _staff_auth(shop)
+    d = f"{BASE}/api/dashboard"
+
+    # things owners create first, so staff can be tested against real ids
+    rule = requests.post(f"{d}/pricing/rules", headers=owner, json={"color_mode": "color", "sides": "single", "paper_size": "A3", "price_per_page": 12})
+    assert rule.status_code == 200, rule.text
+    rule_id = rule.json()["id"]
+    bind = requests.post(f"{d}/pricing/binding", headers=owner, json={"name": "Spiral", "price": 30})
+    assert bind.status_code == 200, bind.text
+    paper = requests.post(f"{d}/pricing/paper", headers=owner, json={"name": "Glossy", "price": 2})
+    assert paper.status_code == 200, paper.text
+
+    owner_only = [
+        ("patch", "/shop/settings", {"min_order": 5}),
+        ("post", "/shop/pairing-code", None),
+        ("post", "/shop/agent-download", None),
+        ("post", "/pricing/rules", {"color_mode": "color", "sides": "double", "paper_size": "A3", "price_per_page": 9}),
+        ("put", f"/pricing/rules/{rule_id}", {"price_per_page": 99}),
+        ("delete", f"/pricing/rules/{rule_id}", None),
+        ("post", "/pricing/binding", {"name": "Comb", "price": 20}),
+        ("put", f"/pricing/binding/{bind.json()['id']}", {"price": 1}),
+        ("delete", f"/pricing/binding/{bind.json()['id']}", None),
+        ("post", "/pricing/paper", {"name": "Matte", "price": 3}),
+        ("put", f"/pricing/paper/{paper.json()['id']}", {"price": 1}),
+        ("delete", f"/pricing/paper/{paper.json()['id']}", None),
+        ("get", "/commission", None),
+        ("get", "/reports/daily", None),
+    ]
+    for method, path, body in owner_only:
+        kw = {"json": body} if body is not None else {}
+        r = requests.request(method, d + path, headers=staff, **kw)
+        assert r.status_code == 403, (method, path, r.status_code, r.text)
+        assert "owner" in r.json()["detail"].lower(), r.text
+
+    # nothing was changed by those refused calls
+    rules = requests.get(f"{d}/pricing/rules", headers=owner).json()
+    rules = rules["rules"] if isinstance(rules, dict) else rules
+    assert any(x["id"] == rule_id and float(x["price_per_page"]) == 12 for x in rules)
+
+    # the counter keeps working for staff
+    for path in ("/queue", "/reports/today", "/printers", "/pricing/rules", "/pricing/binding", "/pricing/paper",
+                 "/shop/qr-data", "/shop/settings", "/agent/status"):
+        r = requests.get(d + path, headers=staff)
+        assert r.status_code == 200, (path, r.status_code, r.text)
+    # staff may open/close the shop and switch auto-print, but not touch anything else in the same call
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": False}).status_code == 200
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": True, "auto_print": True}).status_code == 200
+    assert requests.patch(f"{d}/shop/settings", headers=staff, json={"open": True, "upi_id": "thief@okicici"}).status_code == 403
+    assert requests.get(f"{d}/shop/settings", headers=owner).json()["upi_id"] is None
+    # ... but the shop's secret key and pairing details are for owners only
+    staff_cfg = requests.get(f"{d}/shop/settings", headers=staff).json()
+    assert "api_key" not in staff_cfg and "pairing_code_active" not in staff_cfg and staff_cfg["slug"] == shop["slug"]
+    assert shop["key"] not in requests.get(f"{d}/shop/settings", headers=staff).text
+
+    # owners are unchanged: every owner-only call still works for them (and they still see the key)
+    assert requests.get(f"{d}/shop/settings", headers=owner).json()["api_key"] == shop["key"]
+    for method, path, body in owner_only:
+        kw = {"json": body} if body is not None else {}
+        r = requests.request(method, d + path, headers=owner, **kw)
+        if path == "/shop/agent-download":
+            assert r.status_code in (200, 503), (path, r.status_code, r.text)   # 503 = the app zip is not built in the test setup
+            continue
+        assert r.status_code in (200, 201, 204), (method, path, r.status_code, r.text)
+
+
+def test_admin_adds_shop_users_only_with_safe_roles_and_passwords():
+    shop = _new_shop("adduser")
+    s = _admin_session(_new_admin("adduser"))
+    url = f"{BASE}/api/admin/shops/{shop['id']}/users"
+    ok_email = f"counter-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"email": ok_email, "password": "long-enough-pw", "role": "admin"},       # never make a platform admin this way
+        {"email": ok_email, "password": "long-enough-pw", "role": "superuser"},
+        {"email": "not-an-email", "password": "long-enough-pw", "role": "staff"},
+        {"email": ok_email, "password": "short", "role": "staff"},
+        {"email": ok_email, "password": "x" * 80, "role": "staff"},                # bcrypt would silently cut this at 72 bytes
+        {"email": "a" * 130 + "@shop.example", "password": "long-enough-pw", "role": "staff"},
+        {"email": 123, "password": "long-enough-pw"},
+    ):
+        r = s.post(url, json=bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    good = s.post(url, json={"email": ok_email.upper(), "password": "long-enough-pw", "role": "staff"})
+    assert good.status_code == 200, good.text
+    assert good.json()["role"] == "staff" and good.json()["email"] == ok_email   # stored lower-case like sign-ups
+    dup = s.post(url, json={"email": ok_email, "password": "long-enough-pw", "role": "staff"})
+    assert dup.status_code == 409
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": ok_email, "password": "long-enough-pw"})
+    assert login.status_code == 200
+
+
+def test_shop_settings_reject_junk_and_keep_good_values():
+    shop = _new_shop("setval")
+    auth = _login(shop)
+    url = f"{BASE}/api/dashboard/shop/settings"
+    bad_values = [
+        {"name": ""}, {"name": "   "}, {"name": "x" * 61}, {"name": 123}, {"name": None},
+        {"shop_name": ""},
+        {"min_order": "abc"}, {"min_order": "nan"}, {"min_order": "inf"}, {"min_order": 10 ** 9}, {"min_order": -1}, {"min_order": None},
+        {"logo_url": "javascript:alert(1)"}, {"logo_url": "//evil.example/x.png"}, {"logo_url": "http://x.example/a.png"},
+        {"logo_url": "https://x.example/" + "a" * 400}, {"logo_url": 5},
+        {"upi_id": "a" * 200 + "@okicici"}, {"upi_id": "two words@okicici"}, {"upi_id": "<b>@okicici"},
+        {"open": "false"}, {"auto_print": "no"}, {"is_open": 5},
+    ]
+    for bad in bad_values:
+        r = requests.patch(url, headers=auth, json=bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    r = requests.patch(url, headers={**auth, "Content-Type": "application/json"}, data="[1,2,3]")
+    assert r.status_code in (400, 422), r.status_code
+    # nothing above changed the shop
+    cfg = requests.get(url, headers=auth).json()
+    assert cfg["name"] == "MP setval" and cfg["min_order"] == 0
+
+    good = {"name": "  Shree   Xerox & Prints  ", "min_order": 5.5, "logo_url": "https://cdn.example/logo.png",
+            "upi_id": "shree.xerox-1@okicici", "open": False, "auto_print": True}
+    r = requests.patch(url, headers=auth, json=good)
+    assert r.status_code == 200, r.text
+    cfg = requests.get(url, headers=auth).json()
+    assert cfg["name"] == "Shree Xerox & Prints"          # spaces tidied
+    assert cfg["min_order"] == 5.5 and cfg["upi_id"] == "shree.xerox-1@okicici" and cfg["open"] is False
+    assert requests.patch(url, headers=auth, json={"logo_url": "/static/logo.png"}).status_code == 200
+    assert requests.patch(url, headers=auth, json={"logo_url": ""}).status_code == 200
+    assert requests.get(url, headers=auth).json()["logo_url"] in (None, "")
+
+
+def test_sign_in_ignores_capital_letters_in_the_email():
+    """Phone keyboards capitalise the first letter; sign-ups store lower case. Both logins must still work."""
+    shop = _new_shop("caseemail")
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "  " + shop["email"].title() + " ", "password": shop["password"]})
+    assert r.status_code == 200, r.text
+    admin = _new_admin("caseemail")
+    r = requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"].upper(), "password": admin["password"]})
+    assert r.status_code == 200, r.text
+    # a wrong password for a differently-capitalised email is still refused
+    r = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": shop["email"].upper(), "password": "wrong-password"})
+    assert r.status_code == 401
+
+
+def test_admin_create_shop_rejects_bad_input():
+    s = _admin_session(_new_admin("mkshop"))
+    ok_email = f"owner-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"name": "", "owner_email": ok_email},
+        {"name": 5, "owner_email": ok_email},
+        {"name": "Fine Name", "owner_email": "nope"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": "abc"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": "nan"},
+        {"name": "Fine Name", "owner_email": ok_email, "commission_pct": 99},
+        {"name": "!!!", "owner_email": ok_email},                       # no letters or digits: no web address possible
+        {"name": "Fine Name", "owner_email": "admin@printq.local"},      # already used by another account
+    ):
+        r = s.post(f"{BASE}/api/admin/shops", json=bad)
+        assert r.status_code in (409, 422), (bad, r.status_code, r.text)
+    r = s.post(f"{BASE}/api/admin/shops", json={"name": "  Good   Print  Shop ", "owner_email": ok_email.upper(), "slug": "../Weird Slug!"})
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert made["name"] == "Good Print Shop" and made["owner_email"] == ok_email
+    assert all(ch.isalnum() or ch == "-" for ch in made["slug"]) and made["slug"]
+
+
+def test_shop_name_cannot_break_out_of_the_page_config():
+    """Anyone can now sign up a shop, so the shop name must never be able to inject script into customer pages."""
+    import re as _re
+    from app.models import Shop
+    shop = _new_shop("xssname")
+    evil = '</script><script>alert(1)</script><!--<script> & "quote" \u2028'
+    db = _Session()
+    try:
+        db.query(Shop).filter(Shop.id == shop["id"]).update({"name": evil})
+        db.commit()
+    finally:
+        db.close()
+    html = requests.get(f"{BASE}/s/{shop['slug']}", headers={"Accept": "text/html"}).text
+    start = html.index("window.SHOP_CONFIG=") + len("window.SHOP_CONFIG=")
+    end = html.index(";</script>", start)
+    block = html[start:end]
+    assert "<" not in block and ">" not in block and "\u2028" not in block, block[:300]
+    cfg = json.loads(block)
+    assert cfg["name"] == evil or cfg.get("shop_name") == evil or evil in json.dumps(cfg)
+    assert html.count("<script>alert(1)</script>") == 0
+
+
+def test_chunk_upload_cannot_be_used_to_hang_or_fill_the_server():
+    base = f"{BASE}/s/test-shop/upload-chunk"
+    init = requests.post(f"{base}/init", json={"filename": "a.pdf", "total_size": 100})
+    assert init.status_code == 200, init.text
+    uid = init.json()["upload_id"]
+    t0 = time.time()
+    r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": 10 ** 9}, timeout=10)
+    assert r.status_code == 400 and time.time() - t0 < 3, (r.status_code, r.text[:200])
+    for junk in ("abc", None, [], {"a": 1}, -5, True, 1.5, 10 ** 30):
+        r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": junk}, timeout=10)
+        assert r.status_code == 400, (junk, r.status_code, r.text[:200])
+    r = requests.put(f"{base}/{uid}/999999999", data=b"x")
+    assert r.status_code == 400, r.status_code
+    # junk numbers at the start of an upload are a plain 4xx, never a server error
+    for body in ({"filename": "a.pdf", "total_size": "abc"}, {"filename": "a.pdf", "total_size": [1]},
+                 {"filename": "a.pdf", "total_size": 10, "chunk_size": "big"}, {"filename": ["a.pdf"], "total_size": 10}):
+        r = requests.post(f"{base}/init", json=body)
+        assert 400 <= r.status_code < 500, (body, r.status_code, r.text[:200])
+
+    # one upload session can never hold more bytes than the shop's file-size limit
+    from app.models import Shop
+    shop = _new_shop("chunkcap")
+    db = _Session()
+    try:
+        db.query(Shop).filter(Shop.id == shop["id"]).update({"max_file_size_mb": 1})
+        db.commit()
+    finally:
+        db.close()
+    base = f"{BASE}/s/{shop['slug']}/upload-chunk"
+    uid = requests.post(f"{base}/init", json={"filename": "a.pdf", "total_size": 100}).json()["upload_id"]
+    part = b"x" * (600 * 1024)
+    assert requests.put(f"{base}/{uid}/0", data=part).status_code == 200
+    assert requests.put(f"{base}/{uid}/0", data=part).status_code == 200        # re-sending the same chunk is fine
+    assert requests.put(f"{base}/{uid}/1", data=part).status_code == 400        # 1.2 MB > the 1 MB limit
+    assert requests.put(f"{base}/{uid}/1", data=b"y" * 100).status_code == 200  # the failed chunk left nothing behind
+
+
+def test_upload_filenames_are_made_safe():
+    from app.routers.shop_public import _safe_filename
+    assert _safe_filename("../../etc/passwd.pdf") == "passwd.pdf"
+    assert _safe_filename("C:\\Users\\me\\My Notes.pdf") == "My Notes.pdf"
+    assert _safe_filename("a\x00b\x01c.pdf") == "a b c.pdf"
+    assert _safe_filename("  report.pdf. ") == "report.pdf"
+    assert _safe_filename("") == "upload" and _safe_filename(None) == "upload" and _safe_filename("..") == "upload"
+    long = _safe_filename("x" * 300 + ".pdf")
+    assert long.endswith(".pdf") and len(long) <= 120
+    for ch in '<>:"|?*':
+        assert ch not in _safe_filename(f"a{ch}b.pdf")
+    # through the real endpoint: a very long name used to crash the server (file name too long)
+    import io, pypdf
+    buf = io.BytesIO(); w = pypdf.PdfWriter(); w.add_blank_page(595, 842); w.write(buf)
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", files={"file": ("n" * 400 + ".pdf", buf.getvalue(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    # a form whose "file" is plain text, or that carries too many files, is a clean 4xx
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", data={"file": "just text"})
+    assert 400 <= r.status_code < 500, r.status_code
+    many = [("file", (f"f{i}.pdf", buf.getvalue(), "application/pdf")) for i in range(10)]
+    r = requests.post(f"{BASE}/s/test-shop/upload-file", files=many)
+    assert 400 <= r.status_code < 500, r.status_code
+
+
+def test_my_orders_survives_malformed_bodies():
+    url = f"{BASE}/s/test-shop/my-orders"
+    for body in ({}, {"orders": "x"}, {"orders": [1, 2]}, {"orders": {"a": 1}}, {"orders": [{"token": 5, "phone": [1]}]},
+                 {"orders": [None, {"token": {"a": 1}}]}):
+        r = requests.post(url, json=body)
+        assert r.status_code == 200 and r.json() == {"orders": []}, (body, r.status_code, r.text)
+
+
+def test_guessing_order_tokens_and_api_keys_is_slowed_down():
+    from app import ratelimit
+    # order status: a single token cannot be hammered
+    codes = [requests.get(f"{BASE}/s/test-shop/jobs/ZZ-999/status").status_code for _ in range(130)]
+    assert 429 in codes and codes[0] == 404, set(codes)
+    for key in [k for k in ratelimit._BUCKETS if k[0].startswith("job_status")]:
+        ratelimit._BUCKETS.pop(key, None)
+
+    # wrong shop-PC keys: allowed a while, then refused; a correct key always keeps working
+    good = {"X-API-Key": TEST_API_KEY}
+    assert requests.get(f"{BASE}/api/jobs", headers=good).status_code == 200
+    codes = [requests.get(f"{BASE}/api/jobs", headers={"X-API-Key": f"wrong-{i}"}).status_code for i in range(ratelimit.BAD_KEY_LIMIT + 3)]
+    assert codes[0] == 401 and codes[-1] == 429, codes
+    assert requests.get(f"{BASE}/api/jobs", headers=good).status_code == 200
+    r = requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"amount": 1, "utr": "X1"}, headers={"X-API-Key": "wrong-again"})
+    assert r.status_code == 429
+    ratelimit._BUCKETS.pop(("bad_api_key", "127.0.0.1"), None)
+
+
+def test_rate_limit_tables_do_not_grow_forever():
+    from app import ratelimit
+    old = time.monotonic() - 7200
+    with ratelimit._LOCK:
+        for i in range(25000):
+            ratelimit._BUCKETS[("junk", f"k{i}")].append(old)
+        ratelimit._last_sweep = 0.0
+    ratelimit.enforce_rate_limit(None, "sweep_test", 1000)
+    assert not any(k[0] == "junk" for k in ratelimit._BUCKETS)
+
+
+def test_page_escape_helpers_neutralise_quotes_in_attributes():
+    """dashboard.html's esc() left quote marks alone, so a name containing " could break out of value="..."."""
+    import subprocess
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    frontend = os.path.join(os.path.dirname(__file__), "..", "..", "frontend")
+    js = r'''
+const fs = require("fs");
+const [file, name] = process.argv.slice(1);
+const src = fs.readFileSync(file, "utf8");
+const m = src.match(new RegExp("function " + name + "\\(\\w+\\) \\{[\\s\\S]*?\\n  \\}"));
+const fn = eval("(" + m[0].replace("function " + name, "function") + ")");
+console.log(JSON.stringify(fn("\"onfocus=alert(1) x=' <b>&")));
+'''
+    for page, name in (("dashboard.html", "esc"), ("index.html", "escHtml")):
+        out = subprocess.run(["node", "-e", js, os.path.join(frontend, page), name], capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        escaped = json.loads(out.stdout)
+        leftovers = escaped.replace("&amp;", "").replace("&lt;", "").replace("&gt;", "").replace("&quot;", "").replace("&#39;", "")
+        assert not any(ch in leftovers for ch in "\"'<>"), (page, escaped)
+
+
+# ---------------------------------------------------------------------------
+# Shop terms the admin agrees with each owner: address, phone, setup fee, own commission, paid / not paid
+# ---------------------------------------------------------------------------
+
+def _terms_admin():
+    admin = _admin_session(_new_admin("terms"))
+    _open_signups(admin)          # sets the platform UPI id the owners are shown
+    return admin
+
+
+def _make_shop(admin, tag: str, **over) -> dict:
+    n = secrets.token_hex(3)
+    body = {"name": f"Terms {tag} {n}", "owner_email": f"terms-{tag}-{n}@shop.example", "address": "12 Main Road, Bhongir",
+            "phone": "98765 43210", "commission_pct": 3.5, "onboarding_fee": 1500}
+    body.update(over)
+    r = admin.post(f"{BASE}/api/admin/shops", json=body)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    d["email"], d["password"] = body["owner_email"], d["temp_password"]
+    return d
+
+
+def _billing(shop: dict) -> dict:
+    r = requests.get(f"{BASE}/api/dashboard/billing", headers=_login(shop))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _shop_row(admin, shop_id: int) -> dict:
+    return {s["id"]: s for s in admin.get(f"{BASE}/api/admin/shops").json()}[shop_id]
+
+
+def test_admin_sets_each_shops_address_phone_fee_and_commission():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "create")
+    assert shop["address"] == "12 Main Road, Bhongir" and shop["phone"] == "9876543210"
+    assert shop["commission_pct"] == 3.5 and shop["onboarding_fee"] == 1500 and shop["onboarding_paid"] is False
+    row = _shop_row(admin, shop["id"])
+    assert row["address"] == "12 Main Road, Bhongir" and row["phone"] == "9876543210"
+    assert row["commission_pct"] == 3.5 and row["onboarding_fee"] == 1500 and row["onboarding_paid"] is False
+
+
+def test_owner_sees_fixed_commission_and_the_unpaid_fee_with_the_admins_upi():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "owner")
+    b = _billing(shop)
+    assert b["commission_pct"] == 3.5
+    assert b["onboarding_fee"] == 1500 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
+    assert b["upi_id"] == "printq@okbank" and b["payee_name"] == "PrintQ"
+
+
+def test_marking_the_fee_paid_hides_it_and_marking_unpaid_brings_it_back():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "paid")
+    url = f"{BASE}/api/admin/shops/{shop['id']}"
+    r = admin.patch(url, json={"onboarding_paid": True})
+    assert r.status_code == 200 and r.json()["onboarding_paid"] is True, r.text
+    b = _billing(shop)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_paid_at"]
+    assert b["commission_pct"] == 3.5 and b["upi_id"] == "printq@okbank"     # commission and UPI stay visible
+    assert _shop_row(admin, shop["id"])["onboarding_paid"] is True
+    assert admin.patch(url, json={"onboarding_paid": False}).status_code == 200
+    b = _billing(shop)
+    assert b["fee_due"] == 1500 and b["onboarding_paid"] is False and b["onboarding_paid_at"] is None
+
+
+def test_admin_can_renegotiate_fee_and_commission_later():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "bargain")
+    r = admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_fee": 1000, "commission_pct": 4})
+    assert r.status_code == 200, r.text
+    b = _billing(shop)
+    assert b["onboarding_fee"] == 1000 and b["fee_due"] == 1000 and b["commission_pct"] == 4
+    # a fee that was already paid keeps its paid mark when the number is edited
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_paid": True})
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_fee": 1200})
+    b = _billing(shop)
+    assert b["onboarding_paid"] is True and b["fee_due"] == 0
+
+
+def test_shop_with_no_fee_or_paid_at_creation_shows_nothing_due():
+    admin = _terms_admin()
+    free = _make_shop(admin, "nofee", onboarding_fee=0)
+    assert _billing(free)["fee_due"] == 0
+    blank = _make_shop(admin, "blankfee", onboarding_fee=None)
+    assert _billing(blank)["fee_due"] == 0 and _billing(blank)["onboarding_fee"] in (None, 0)
+    cash = _make_shop(admin, "cash", onboarding_paid=True)
+    b = _billing(cash)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_fee"] == 1500
+
+
+def test_admin_terms_input_is_checked_and_a_bad_edit_changes_nothing():
+    admin = _terms_admin()
+    ok_email = f"terms-bad-{secrets.token_hex(3)}@shop.example"
+    for bad in (
+        {"onboarding_fee": -1}, {"onboarding_fee": "abc"}, {"onboarding_fee": "nan"}, {"onboarding_fee": 100001},
+        {"phone": "123"}, {"commission_pct": "nan"}, {"commission_pct": "abc"}, {"commission_pct": 51},
+        {"onboarding_paid": "yes"},
+    ):
+        r = admin.post(f"{BASE}/api/admin/shops", json={"name": "Bad Terms", "owner_email": ok_email, **bad})
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    shop = _make_shop(admin, "badedit")
+    url = f"{BASE}/api/admin/shops/{shop['id']}"
+    for bad in ({"onboarding_fee": "nan"}, {"onboarding_fee": -5}, {"commission_pct": "nan"}, {"commission_pct": "abc"},
+                {"phone": "12"}, {"onboarding_paid": 1}, {"name": ""}, {"address": ["x"]}):
+        r = admin.patch(url, json={"commission_pct": 9, **bad} if "commission_pct" not in bad else bad)
+        assert r.status_code == 422, (bad, r.status_code, r.text)
+    row = _shop_row(admin, shop["id"])
+    assert row["commission_pct"] == 3.5 and row["onboarding_fee"] == 1500, "a refused edit must not change anything"
+
+
+def test_admin_can_fix_name_address_and_phone_later_and_text_is_tidied():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "details")
+    r = admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={
+        "name": "  New   Name  Xerox ", "address": "  Plot 4,\n Station Road  ", "phone": "+91 91234-56789"})
+    assert r.status_code == 200, r.text
+    row = _shop_row(admin, shop["id"])
+    assert row["name"] == "New Name Xerox" and row["address"] == "Plot 4, Station Road" and row["phone"] == "9123456789"
+    assert row["slug"] == shop["slug"], "the shop's web address (and printed QR) must not change"
+
+
+def test_owner_cannot_change_the_agreed_terms():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "fixed")
+    auth = _login(shop)
+    r = requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=auth,
+                       json={"commission_pct": 0, "onboarding_fee": 0, "onboarding_paid": True})
+    assert r.status_code in (200, 403, 422)
+    b = _billing(shop)
+    assert b["commission_pct"] == 3.5 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
+    assert requests.patch(f"{BASE}/api/admin/shops/{shop['id']}", headers=auth, json={"onboarding_paid": True}).status_code in (401, 403)
+    assert requests.get(f"{BASE}/api/admin/shops", headers=auth).status_code in (401, 403)
+
+
+def test_billing_is_owner_only_and_each_shop_sees_only_its_own():
+    admin = _terms_admin()
+    a = _make_shop(admin, "iso-a", onboarding_fee=1100, commission_pct=2)
+    b = _make_shop(admin, "iso-b", onboarding_fee=2200, commission_pct=6)
+    assert _billing(a)["fee_due"] == 1100 and _billing(a)["commission_pct"] == 2
+    assert _billing(b)["fee_due"] == 2200 and _billing(b)["commission_pct"] == 6
+    assert requests.get(f"{BASE}/api/dashboard/billing").status_code in (401, 403)
+    staff_email = f"staff-{secrets.token_hex(3)}@shop.example"
+    r = admin.post(f"{BASE}/api/admin/shops/{a['id']}/users", json={"email": staff_email, "password": "staff-pass-77", "role": "staff"})
+    assert r.status_code == 200, r.text
+    staff = _login({"email": staff_email, "password": "staff-pass-77"})
+    assert requests.get(f"{BASE}/api/dashboard/billing", headers=staff).status_code == 403
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=staff).status_code == 403
+
+
+def test_pay_qr_only_while_a_fee_is_due_and_a_upi_id_is_set():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "qr")
+    auth = _login(shop)
+    q = requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=auth)
+    assert q.status_code == 200 and q.headers["content-type"].startswith("image/svg+xml") and b"<svg" in q.content
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg").status_code in (401, 403)
+    admin.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"onboarding_paid": True})
+    assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=auth).status_code == 404
+
+
+def test_fee_due_is_not_shown_without_a_upi_id_to_pay_to():
+    admin = _terms_admin()
+    shop = _make_shop(admin, "noupi")
+    assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": ""}).status_code == 200
+    try:
+        b = _billing(shop)
+        assert b["fee_due"] == 1500 and not b["upi_id"]
+        assert requests.get(f"{BASE}/api/dashboard/billing/qr.svg", headers=_login(shop)).status_code == 404
+    finally:
+        _open_signups(admin)
+
+
+def test_approved_signup_counts_as_paid_and_shows_in_the_shops_list():
+    admin = _terms_admin()
+    body = _signup_body("terms-approve")
+    slug = requests.post(f"{BASE}/api/join/signup", json=body).json()["slug"]
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == slug][0]
+    assert admin.post(f"{BASE}/api/admin/signups/{pending['id']}/approve").status_code == 200
+    shop = {"email": body["email"], "password": body["password"]}
+    b = _billing(shop)
+    assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_fee"] == 2000 and b["commission_pct"] == 5.0
+    row = _shop_row(admin, pending["id"])
+    assert row["onboarding_paid"] is True and row["phone"] == body["phone"]
+
+
+def test_admin_and_owner_pages_have_the_new_fields_and_buttons():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    html = (front / "admin.html").read_text(encoding="utf-8")
+    js = (front / "admin.js").read_text(encoding="utf-8")
+    for el in ("shopAddress", "shopPhone", "shopFee", "shopFeePaid", "shopCommPct", "ownerEmail"):
+        assert f'id="{el}"' in html, el
+    for token in ("onboarding_paid", "onboarding_fee", "address", "mark-paid", "save-details"):
+        assert token in js, token
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    assert 'id="billing-card"' in dash and "/api/dashboard/billing" in dash and "fee_due" in dash

@@ -10,6 +10,10 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 
 - **Zero External JS CDNs & Slow-Network Ready:** Pure vanilla HTML/JS frontends, inline SVG favicon & dynamic UPI QR (`~1.5 KB`), `GZip` compression, `ETag / 304 Not Modified` agent polling, SQLite WAL + composite indexes, and PostgreSQL 16 for VPS scale.
 - **Broad Document Support:** Accepts PDF, Word (`.doc`/`.docx`), PowerPoint (`.ppt`/`.pptx`), Excel (`.xls`/`.xlsx`), OpenDocument (`.odt`/`.odp`/`.ods`), text/CSV/RTF, images (`.jpg`/`.png`/`.webp`/`.bmp`/`.gif`/`.tiff`), and `.zip` archives with LibreOffice headless + Liberation/DejaVu fonts.
+- **Ready alert:** The customer's phone buzzes when the order is really marked ready (Web Push; needs HTTPS. On iPhone only while the page is open). No time guesses.
+- **ID card on one page:** The customer photographs front and back; both print at card size on one A4 page.
+- **Telugu & Hindi:** Language buttons on the customer page.
+- **Day-end summary:** Dashboard → Reports shows today's cash, UPI and unpaid orders (days are counted in Indian time).
 - **Priority Print Queue:** Defaults to `Normal`; shop owners can bump any order to `⏫ Medium` or `⚡ Urgent` anytime (including mid-queue) from `/dashboard`. The agent re-fetches the sorted queue before every print job so urgent orders print next immediately.
 - **Dedicated Worker + Multi-Worker API (`backend/worker.py`):** In production Docker, `api` runs with `--workers 2` (`CONVERSION_MODE=worker`) while a dedicated `worker` container executes CPU/RAM-heavy LibreOffice conversions atomically via PostgreSQL `FOR UPDATE SKIP LOCKED` — keeping uploads & queue polling fast during college exam rushes.
 - **Automated Lifecycle & Blank Separator Sheets (`agent/agent.py`):**
@@ -17,7 +21,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
   - `python agent.py --test-print "Printer name"` prints one test page through the real print path (`--color` to test colour). Run it once per printer before going live.
   - Keeps a readable copy of every order file in `agent\cache\orders` (`Charan_2026-12-11_16-32_H-006.pdf`: customer name, order time, token). The agent deletes everything in its cache after 24 hours.
   - Drops 1 reusable blank A4 separator sheet (`blank_separator.pdf`, zero ink) between orders (or prints a text job ticket for manual binding/paper/notes).
-  - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default `120s`).
+  - Automatically advances `queued → printing → ready → collected` (`auto_collect_seconds`, default 30 minutes; paid or not).
   - Manual 1-click `💬 WhatsApp` + optional Dashboard `Auto-WhatsApp` (PC agent auto-launch defaults `false` so WhatsApp never steals focus during billing).
 - **Rush-Proof Counter Payments & Optional Auto-UPI:**
   - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order with 1-click **`✓ Confirm UPI`** & **`💵 Cash`** primary controls, an `🔴 Unpaid (N)` filter chip, and an Unpaid guard before marking `Collected`.
@@ -62,6 +66,18 @@ pip install -r requirements.txt
 
 ---
 
+## Onboarding a new shop
+
+**You (platform admin), from any phone:** open `/admin`, sign in, and use **Create Shop** (shop name, owner email, phone, address, setup fee, commission %: both money terms are set per shop). It shows the owner's login, a printable QR poster and a WhatsApp button to send the details. The owner's dashboard shows their fixed commission and your UPI ID, plus the setup fee until you tap **Mark paid** in the shops list.
+
+**The owner, by themselves:** send them `/join` (the admin page has a Copy / Share button). They fill in the shop details, pay the setup fee (default ₹2,000) to your UPI ID from any UPI app or by scanning the QR, and enter the payment ID. The signup appears under **New shop signups** on `/admin`. Check the payment in your UPI app, then tap **Approve**. The shop goes live at 5% commission, and you can message the owner on WhatsApp from the same screen. Reject sends the owner your reason when they try to sign in.
+
+Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved. There is no payment gateway: you confirm each payment yourself. New signups also send a Telegram alert if Telegram is configured.
+
+**Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download PrintQ for this shop**, extract the zip and double-click **PrintQ**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
+
+---
+
 ## Shop Agent Setup (Windows / CUPS)
 
 1. Install **SumatraPDF** (`https://www.sumatrapdfreader.org/`) on the shop's Windows PC (on Linux/macOS, CUPS `lp` is used).
@@ -71,6 +87,7 @@ pip install -r requirements.txt
    python agent.py --setup
    ```
    Set the Cloud Server URL, the Shop pairing code (or `X-API-Key` from `/dashboard` → **Settings**), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
+   For developers, with no questions: `python agent.py --setup --server https://your-site --code PQ-1-A1B2-C3D4` (admin → **🔑 Code** makes the code).
 3. Start the agent:
    ```powershell
    python agent.py

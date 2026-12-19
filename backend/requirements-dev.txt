@@ -3,3 +3,5 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 python-docx==1.2.0
 python-pptx==1.0.2
+# FastAPI's TestClient and tools/netsim/load_test.py need an HTTP client; production does not.
+httpx==0.27.2

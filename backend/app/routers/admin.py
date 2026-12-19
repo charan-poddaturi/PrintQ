@@ -3,6 +3,7 @@ import string
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from slugify import slugify
 
@@ -17,26 +18,29 @@ from app.auth import (
     create_access_token,
     password_fingerprint,
     set_admin_cookie,
+    validate_new_password,
 )
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.schemas import LoginRequest
 from app.config import settings
+from app.textclean import clean_text, normalize_email, normalize_phone
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 @router.post("/login")
 def admin_login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
-    check_login_allowed(request, body.email)
-    user = db.query(User).filter(User.email == body.email).first()
+    email = body.email.strip().lower()   # phones capitalise the first letter; sign-ups store lower case
+    check_login_allowed(request, email)
+    user = db.query(User).filter(func.lower(User.email) == email).first()
     if not user or not verify_password(body.password, user.hashed_password):
-        record_login_failure(request, body.email)
+        record_login_failure(request, email)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.is_active:
         raise HTTPException(status_code=401, detail="Account inactive")
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Platform admin account required")
-    clear_login_failures(request, body.email)
+    clear_login_failures(request, email)
 
     token = create_access_token({
         "sub": user.email, "role": user.role, "shop_id": None,
@@ -74,30 +78,143 @@ def admin_logout(response: Response):
 # POST "/shops" — create shop
 # ---------------------------------------------------------------------------
 
+def seed_shop_defaults(db: Session, shop_id: int) -> None:
+    """Sensible default paper, binding and price rules, so a new shop can take orders on day one."""
+    for po in [
+        PaperOption(shop_id=shop_id, name="Normal 70gsm", gsm=70, is_glossy=False, sort_order=0),
+        PaperOption(shop_id=shop_id, name="Normal 80gsm", gsm=80, is_glossy=False, sort_order=1),
+        PaperOption(shop_id=shop_id, name="Glossy 130gsm", gsm=130, is_glossy=True, sort_order=2),
+    ]:
+        db.add(po)
+
+    for bo in [
+        BindingOption(shop_id=shop_id, name="Spiral", price=50.0, sort_order=0),
+        BindingOption(shop_id=shop_id, name="Stapling", price=10.0, sort_order=1),
+        BindingOption(shop_id=shop_id, name="Comb", price=40.0, sort_order=2),
+        BindingOption(shop_id=shop_id, name="Wiro", price=60.0, sort_order=3),
+    ]:
+        db.add(bo)
+
+    for cm, si, sz, pr in [
+        ("bw", "single", "A4", 1.50),
+        ("bw", "double", "A4", 2.50),
+        ("color", "single", "A4", 8.00),
+        ("color", "double", "A4", 15.00),
+        ("bw", "single", "A3", 3.00),
+        ("color", "single", "A3", 15.00),
+        ("bw", "single", "A5", 1.00),
+        ("color", "single", "A5", 5.00),
+        ("bw", "double", "A5", 1.80),
+        ("color", "double", "A5", 9.00),
+    ]:
+        db.add(PricingRule(shop_id=shop_id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
+
+
+# ---------------------------------------------------------------------------
+# The terms agreed with each owner (checked before anything is saved)
+# ---------------------------------------------------------------------------
+
+def _terms_error(detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _valid_commission(value) -> float:
+    try:
+        pct = float(value)
+    except (TypeError, ValueError):
+        raise _terms_error("Commission % must be a number.")
+    if isinstance(value, bool) or not 0 <= pct <= 50:       # also refuses nan
+        raise _terms_error("Commission % must be between 0 and 50.")
+    return pct
+
+
+def _valid_fee(value):
+    """Setup fee in rupees. Empty means 'no fee' (None)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        fee = float(value)
+    except (TypeError, ValueError):
+        raise _terms_error("Setup fee must be a number.")
+    if isinstance(value, bool) or not 0 <= fee <= 100000:   # also refuses nan
+        raise _terms_error("Setup fee must be between 0 and 100000.")
+    return fee
+
+
+def _valid_phone(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    phone = normalize_phone(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    if not phone:
+        raise _terms_error("Enter a valid 10-digit phone number.")
+    return phone
+
+
+def _valid_address(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _terms_error("Address must be text.")
+    return clean_text(value, 200) or None
+
+
+def _valid_flag(value, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise _terms_error(f"{label} must be true or false.")
+    return value
+
+
+def _valid_shop_name(value) -> str:
+    name = clean_text(value, 60) if isinstance(value, str) else ""
+    if not name:
+        raise _terms_error("Shop name is required.")
+    return name
+
+
+def _terms_out(shop: Shop) -> dict:
+    from app.platform_settings import fee_fields
+    return {
+        "address": shop.address,
+        "phone": shop.owner_phone,
+        "owner_name": shop.owner_name,
+        "commission_pct": shop.commission_pct,
+        **fee_fields(shop),
+    }
+
+
+
 @router.post("/shops")
 def create_shop(
     body: dict,
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    name = body.get("name")
-    owner_email = body.get("owner_email")
+    name = clean_text(body.get("name") or "", 60) if isinstance(body.get("name"), str) else ""
+    owner_email = normalize_email(body.get("owner_email"))
     slug = body.get("slug")
     commission_pct = body.get("commission_pct")
-    plan = body.get("plan") or "trial"
+    address = _valid_address(body.get("address"))
+    phone = _valid_phone(body.get("phone"))
+    fee = _valid_fee(body.get("onboarding_fee"))
+    paid_now = _valid_flag(body["onboarding_paid"], "onboarding_paid") if "onboarding_paid" in body else False
+    plan = body.get("plan")
+    plan = clean_text(plan, 30) if isinstance(plan, str) and plan.strip() else "trial"
 
-    if not name or not owner_email:
+    if not name or not body.get("owner_email"):
         raise HTTPException(status_code=422, detail="name and owner_email are required")
+    if not owner_email:
+        raise HTTPException(status_code=422, detail="Enter a valid owner email address.")
 
     if commission_pct is None:
         commission_pct = settings.PLATFORM_COMMISSION_PCT
     else:
-        commission_pct = float(commission_pct)
-        if commission_pct < 0 or commission_pct > 50:
-            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
+        commission_pct = _valid_commission(commission_pct)
 
+    slug = slugify(str(slug)) if slug else slugify(name)
     if not slug:
-        slug = slugify(name)
+        raise HTTPException(status_code=422, detail="Could not make a web address from that name. Use letters or numbers.")
+    if db.query(User.id).filter(func.lower(User.email) == owner_email).first():
+        raise HTTPException(status_code=409, detail=f"Email '{owner_email}' already exists")
 
     # Ensure slug uniqueness
     existing = db.query(Shop).filter(Shop.slug == slug).first()
@@ -117,6 +234,10 @@ def create_shop(
         commission_pct=commission_pct,
         plan=plan,
         is_active=True,
+        address=address,
+        owner_phone=phone,
+        onboarding_fee=fee,
+        onboarding_paid_at=datetime.utcnow() if paid_now else None,
     )
     db.add(shop)
     db.flush()  # get shop.id
@@ -130,35 +251,7 @@ def create_shop(
     )
     db.add(owner_user)
 
-    # Seed sensible default paper, binding, and pricing rules for new shop
-    for po in [
-        PaperOption(shop_id=shop.id, name="Normal 70gsm", gsm=70, is_glossy=False, sort_order=0),
-        PaperOption(shop_id=shop.id, name="Normal 80gsm", gsm=80, is_glossy=False, sort_order=1),
-        PaperOption(shop_id=shop.id, name="Glossy 130gsm", gsm=130, is_glossy=True, sort_order=2),
-    ]:
-        db.add(po)
-
-    for bo in [
-        BindingOption(shop_id=shop.id, name="Spiral", price=50.0, sort_order=0),
-        BindingOption(shop_id=shop.id, name="Stapling", price=10.0, sort_order=1),
-        BindingOption(shop_id=shop.id, name="Comb", price=40.0, sort_order=2),
-        BindingOption(shop_id=shop.id, name="Wiro", price=60.0, sort_order=3),
-    ]:
-        db.add(bo)
-
-    for cm, si, sz, pr in [
-        ("bw", "single", "A4", 1.50),
-        ("bw", "double", "A4", 2.50),
-        ("color", "single", "A4", 8.00),
-        ("color", "double", "A4", 15.00),
-        ("bw", "single", "A3", 3.00),
-        ("color", "single", "A3", 15.00),
-        ("bw", "single", "A5", 1.00),
-        ("color", "single", "A5", 5.00),
-        ("bw", "double", "A5", 1.80),
-        ("color", "double", "A5", 9.00),
-    ]:
-        db.add(PricingRule(shop_id=shop.id, color_mode=cm, sides=si, paper_size=sz, price_per_page=pr))
+    seed_shop_defaults(db, shop.id)
 
     db.commit()
     db.refresh(shop)
@@ -170,9 +263,9 @@ def create_shop(
         "name": shop.name,
         "slug": shop.slug,
         "owner_email": shop.owner_email,
-        "commission_pct": shop.commission_pct,
         "plan": shop.plan,
         "is_active": shop.is_active,
+        **_terms_out(shop),
         "api_key": api_key,
         "pairing_code": p_code,
         "pairing_code_expires_at": p_exp.isoformat(),
@@ -200,6 +293,20 @@ def admin_reset_owner_password(
     owner.hashed_password = hash_password(temp_password)
     db.commit()
     return {"shop_id": shop.id, "owner_email": owner.email, "temp_password": temp_password}
+
+
+@router.post("/shops/{shop_id}/agent-download")
+def admin_shop_pc_app_link(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """A 10-minute link that downloads the shop PC app for this shop (for setting up a shop PC in person)."""
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    from app.agent_bundle import download_link
+    return download_link(shop.id)
 
 
 @router.post("/shops/{shop_id}/pairing-code")
@@ -233,7 +340,7 @@ def list_shops(
 ):
     from datetime import datetime
     now = datetime.utcnow()
-    shops = db.query(Shop).order_by(Shop.created_at.desc()).all()
+    shops = db.query(Shop).filter(Shop.signup_status != "pending").order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
         job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
@@ -244,9 +351,10 @@ def list_shops(
             "slug": shop.slug,
             "owner_email": shop.owner_email,
             "is_active": shop.is_active,
+            "signup_status": shop.signup_status,
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
-            "commission_pct": shop.commission_pct,
+            **_terms_out(shop),
             "pairing_code_active": active,
             "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if active else None,
             "job_count": job_count,
@@ -270,24 +378,42 @@ def update_shop(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
-    if "is_active" in body:
-        shop.is_active = bool(body["is_active"])
-    if "plan" in body:
-        shop.plan = body["plan"]
+    # Check every value first, then apply, so a bad value never leaves half the changes saved.
+    changes: dict = {}
+    if "name" in body:
+        changes["name"] = _valid_shop_name(body["name"])
+    if "address" in body:
+        changes["address"] = _valid_address(body["address"])
+    if "phone" in body:
+        changes["owner_phone"] = _valid_phone(body["phone"])
+    if "commission_pct" in body:
+        changes["commission_pct"] = _valid_commission(body["commission_pct"])
+    if "onboarding_fee" in body:
+        changes["onboarding_fee"] = _valid_fee(body["onboarding_fee"])
+    if "onboarding_paid" in body:
+        paid = _valid_flag(body["onboarding_paid"], "onboarding_paid")
+        if not paid:
+            changes["onboarding_paid_at"] = None
+        elif shop.onboarding_paid_at is None:            # marking an already-paid fee paid again keeps the first date
+            changes["onboarding_paid_at"] = datetime.utcnow()
     if "plan_expiry" in body:
         raw = body["plan_expiry"]
         if raw is None:
-            shop.plan_expiry = None
+            changes["plan_expiry"] = None
         else:
             try:
-                shop.plan_expiry = datetime.fromisoformat(str(raw))
+                changes["plan_expiry"] = datetime.fromisoformat(str(raw))
             except ValueError:
                 raise HTTPException(status_code=422, detail="Invalid plan_expiry format")
-    if "commission_pct" in body:
-        pct = float(body["commission_pct"])
-        if pct < 0 or pct > 50:
-            raise HTTPException(status_code=422, detail="commission_pct must be between 0 and 50")
-        shop.commission_pct = pct
+
+    if "is_active" in body:
+        shop.is_active = bool(body["is_active"])
+        if shop.is_active and shop.signup_status != "active":
+            shop.signup_status = "active"      # enabling a signup by hand counts as approving it
+    if "plan" in body:
+        shop.plan = body["plan"]
+    for field, value in changes.items():
+        setattr(shop, field, value)
 
     db.commit()
     db.refresh(shop)
@@ -298,7 +424,7 @@ def update_shop(
         "is_active": shop.is_active,
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
-        "commission_pct": shop.commission_pct,
+        **_terms_out(shop),
     }
 
 
@@ -317,14 +443,19 @@ def add_user_to_shop(
     if not shop:
         raise HTTPException(status_code=404, detail="Shop not found")
 
-    email = body.get("email")
+    email = normalize_email(body.get("email"))
     password = body.get("password")
     role = body.get("role", "staff")
 
-    if not email or not password:
-        raise HTTPException(status_code=422, detail="email and password are required")
+    if not email or not isinstance(password, str) or not password:
+        raise HTTPException(status_code=422, detail="A valid email and a password are required")
+    if role not in ("owner", "staff"):
+        raise HTTPException(status_code=422, detail="role must be 'owner' or 'staff'")
+    problem = validate_new_password(password, email=email)
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
 
-    existing = db.query(User).filter(User.email == email).first()
+    existing = db.query(User).filter(func.lower(User.email) == email).first()
     if existing:
         raise HTTPException(status_code=409, detail=f"Email '{email}' already exists")
 
@@ -360,7 +491,7 @@ def get_commission(
     collected_jobs = db.query(Job).filter(Job.status == "collected").all()
     total_gmv = round(sum(j.total_price for j in collected_jobs), 2)
 
-    shops = db.query(Shop).all()
+    shops = db.query(Shop).filter(Shop.signup_status != "pending").all()
     per_shop = []
     total_commission = 0.0
     for shop in shops:
@@ -447,3 +578,84 @@ def settle_shop_commission(
         "settled_amount": total_settled,
         "entries_settled": len(pending_entries),
     }
+
+
+# ---------------------------------------------------------------------------
+# Platform settings (UPI ID that receives the onboarding fee) and pending signups
+# ---------------------------------------------------------------------------
+
+@router.get("/platform")
+def get_platform(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.platform_settings import signup_terms
+    return signup_terms(db)
+
+
+@router.put("/platform")
+def put_platform(body: dict, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.platform_settings import set_setting, signup_terms
+    if "upi_id" in body:
+        upi = str(body["upi_id"] or "").strip()
+        if upi and ("@" not in upi or " " in upi):
+            raise HTTPException(status_code=422, detail="Invalid UPI ID (expected something like name@okbank)")
+        set_setting(db, "upi_id", upi)
+    if "payee_name" in body:
+        name = str(body["payee_name"] or "").strip()[:40]
+        set_setting(db, "payee_name", name or "PrintQ")
+    if "onboarding_fee" in body:
+        try:
+            fee = float(body["onboarding_fee"])
+        except (TypeError, ValueError):
+            fee = 0.0
+        if not 1 <= fee <= 100000:
+            raise HTTPException(status_code=422, detail="onboarding_fee must be between 1 and 100000")
+        set_setting(db, "onboarding_fee", str(fee))
+    db.commit()
+    return signup_terms(db)
+
+
+@router.get("/signups")
+def list_signups(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Shop owners who signed up and paid by UPI, waiting for you to check the payment."""
+    rows = db.query(Shop).filter(Shop.signup_status == "pending").order_by(Shop.created_at.asc()).all()
+    return [{
+        "id": s.id, "name": s.name, "slug": s.slug, "owner_name": s.owner_name, "owner_email": s.owner_email,
+        "phone": s.owner_phone, "fee": s.onboarding_fee, "utr": s.onboarding_utr, "commission_pct": s.commission_pct,
+        "created_at": s.created_at.isoformat() if s.created_at else None,
+    } for s in rows]
+
+
+def _pending_signup(shop_id: int, db: Session) -> Shop:
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Signup not found")
+    if shop.signup_status != "pending":
+        raise HTTPException(status_code=409, detail="This signup was already decided")
+    return shop
+
+
+@router.post("/signups/{shop_id}/approve")
+def approve_signup(shop_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Payment checked: the shop goes live. The result has the one-time code for connecting the shop PC."""
+    from app.auth import generate_pairing_code
+    shop = _pending_signup(shop_id, db)
+    shop.is_active = True
+    shop.signup_status = "active"
+    shop.signup_note = None
+    shop.onboarding_paid_at = datetime.utcnow()      # approving means the admin saw the payment
+    db.commit()
+    code, expires = generate_pairing_code(shop, db)
+    return {
+        "id": shop.id, "name": shop.name, "slug": shop.slug, "owner_name": shop.owner_name,
+        "owner_email": shop.owner_email, "phone": shop.owner_phone,
+        "pairing_code": code, "pairing_code_expires_at": expires.isoformat(),
+    }
+
+
+@router.post("/signups/{shop_id}/reject")
+def reject_signup(shop_id: int, body: dict | None = None, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    shop = _pending_signup(shop_id, db)
+    shop.signup_status = "rejected"
+    shop.signup_note = (str((body or {}).get("reason") or "").strip()[:200]) or None
+    shop.is_active = False
+    db.commit()
+    return {"id": shop.id, "signup_status": shop.signup_status}

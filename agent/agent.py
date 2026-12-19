@@ -46,6 +46,14 @@ import requests
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
 CONFIG_FILE = Path(os.environ["PRINTQ_CONFIG"]) if os.environ.get("PRINTQ_CONFIG") else (BASE_DIR / "config.ini")
 
+def _native_message(title: str, text: str) -> None:
+    """A Windows pop-up box. It waits until closed, so show_message() runs it on its own thread."""
+    try:
+        ctypes.windll.user32.MessageBoxW(0, text, title, 0x40 | 0x10000 | 0x40000)   # info icon, in front
+    except Exception:
+        pass
+
+
 def load_config() -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
     if CONFIG_FILE.exists():
@@ -57,9 +65,21 @@ def load_config() -> configparser.ConfigParser:
         cfg["agent"] = {"poll_interval": "3", "max_backoff": "60", "separator_page": "true"}
         return cfg
     logging.critical("config.ini not found next to agent. Run with --setup first. Exiting.")
+    if getattr(sys, "frozen", False) and platform.system() == "Windows":      # no black window: say it in a box
+        _native_message("PrintQ has no shop settings",
+                        "This copy of PrintQ does not know which shop it belongs to.\n\n"
+                        "Open your PrintQ page, tap Download for the shop PC, and use that app instead.")
     sys.exit(1)
 
 CFG = load_config()
+
+
+def _beside_config(p: str) -> Path:
+    """A relative path in config.ini means 'next to config.ini'. Windows start-up tasks begin in
+    C:\\Windows\\System32, so a plain ./cache or ./agent.log would be written there."""
+    path = Path(p)
+    return path if path.is_absolute() else CONFIG_FILE.parent / path
+
 
 SERVER_URL      = CFG["server"]["url"].rstrip("/")
 API_KEY         = CFG["server"]["api_key"]
@@ -80,13 +100,15 @@ ENABLE_PREDOWNLOAD  = CFG["agent"].get("predownload", "true").strip().lower() in
 QUICK_PRINT_PORT    = int(CFG["agent"].get("quick_print_port", 8766))
 SEPARATOR_PAGE      = CFG["agent"].get("separator_page", "true").strip().lower() in ("1", "true", "yes", "on")
 AUTO_WHATSAPP       = CFG["agent"].get("auto_whatsapp", "false").strip().lower() in ("1", "true", "yes", "on")
-AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 120))
+AUTO_COLLECT_SECS   = int(CFG["agent"].get("auto_collect_seconds", 1800))
+# Customers usually pay after they get the print, so unpaid orders are collected too (they stay under "Unpaid").
+AUTO_COLLECT_UNPAID = CFG["agent"].get("auto_collect_unpaid", "true").strip().lower() in ("1", "true", "yes", "on")
 SUMATRA_PATH        = CFG["agent"].get("sumatra_path", "SumatraPDF.exe")
-CACHE_DIR           = Path(CFG["agent"].get("cache_dir", "./cache"))
+CACHE_DIR           = _beside_config(CFG["agent"].get("cache_dir", "./cache"))
 # Readable copy of every order file ("Charan_2026-12-11_16-32_H-006.pdf") in cache/orders, deleted after 24 h
 NAMED_COPIES        = CFG["agent"].get("named_copies", "true").strip().lower() in ("1", "true", "yes", "on")
-DB_PATH             = Path(CFG["agent"].get("db_path", "./agent_state.db"))
-LOG_FILE            = CFG["agent"].get("log_file", "./agent.log")
+DB_PATH             = _beside_config(CFG["agent"].get("db_path", "./agent_state.db"))
+LOG_FILE            = str(_beside_config(CFG["agent"].get("log_file", "./agent.log")))
 # Several printers print at the same time (one worker per printer). false = one file at a time.
 PARALLEL_PRINTERS   = CFG["agent"].get("parallel_printers", "true").strip().lower() in ("1", "true", "yes", "on")
 MAX_PENDING_PER_PRINTER = max(1, int(CFG["agent"].get("max_pending_per_printer", 2)))
@@ -303,8 +325,8 @@ def process_auto_collect(conn: sqlite3.Connection):
                 conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
                 conn.commit()
             continue
-        # Safety: never auto-collect an unpaid order so rush unpaid debt stays pinned
-        if (job_data.get("payment_status") or "").lower() != "paid":
+        # A shop that takes money first can keep unpaid orders waiting (auto_collect_unpaid = false).
+        if not AUTO_COLLECT_UNPAID and (job_data.get("payment_status") or "").lower() != "paid":
             continue
         if cur_status in ("ready", "printed"):
             if api_patch(f"/api/jobs/{job_id}/status", {
@@ -779,6 +801,55 @@ def build_printers_payload(health: dict) -> list[dict]:
     return out
 
 
+def show_message(title: str, text: str) -> None:
+    """A plain Windows pop-up (shown on its own thread so printing is never held up). Elsewhere it only goes to the log."""
+    log.info("%s - %s", title, text.replace("\n", " "))
+    if not IS_WINDOWS:
+        return
+
+    threading.Thread(target=_native_message, args=(title, text), daemon=True).start()
+
+
+_welcome_done = False
+_bad_key_warned = False
+
+
+def on_first_connect() -> None:
+    """The first time the downloaded app reaches the server: start with Windows and tell the owner it works.
+    Only for the packaged app (a developer running agent.py is not touched), and only once (flag in config.ini)."""
+    global _welcome_done
+    if _welcome_done or not getattr(sys, "frozen", False):
+        return
+    _welcome_done = True
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_FILE)
+    if cfg.get("agent", "welcomed", fallback="false").strip().lower() == "true":
+        return
+    install_autostart()
+    try:
+        if not cfg.has_section("agent"):
+            cfg.add_section("agent")
+        cfg["agent"]["welcomed"] = "true"
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            cfg.write(f)
+    except OSError as e:
+        log.warning("Could not save the welcome flag: %s", e)
+    show_message("PrintQ is connected",
+                 "PrintQ is connected to your shop.\n\nOrders will now print by themselves. "
+                 "You can close this message.\n\nKeep this PC switched on during shop hours. "
+                 "PrintQ starts by itself whenever Windows starts.")
+
+
+def on_bad_key() -> None:
+    global _bad_key_warned
+    if _bad_key_warned:
+        return
+    _bad_key_warned = True
+    show_message("PrintQ cannot sign in",
+                 "This PrintQ app is out of date, or the shop has been switched off.\n\n"
+                 "Open your PrintQ page, tap Download for the shop PC again, and use the new app instead of this one.")
+
+
 def maybe_heartbeat(
     force: bool = False,
     pause_reason: Optional[str] = None,
@@ -814,6 +885,9 @@ def maybe_heartbeat(
             except Exception as e:
                 log.debug("Heartbeat reply not applied: %s", e)
             log.debug("Heartbeat sent (paused=%s)", bool(pause_reason))
+            on_first_connect()
+        elif r is not None and r.status_code in (401, 403):
+            on_bad_key()
         elif force and conn is not None:
             enqueue_sync(conn, "POST", "/api/jobs/heartbeat", payload)
 
@@ -1817,11 +1891,14 @@ class PrintEngine:
                     for fid, (ok, prn, _) in list(run.results.items())[:50] if ok and prn
                 ],
             }
+            if new_status == "ready" and failed_count:
+                sync_payload["partial"] = True      # some files missing: no "ready" buzz to the customer
             if not api_patch(f"/api/jobs/{job_id}/status", sync_payload):
                 enqueue_sync(conn, "PATCH", f"/api/jobs/{job_id}/status", sync_payload)
                 log.warning("Could not report status for job %s - queued in pending_sync", token)
             if new_status == "ready":
-                record_ready_job(conn, job_id)
+                if not failed_count:
+                    record_ready_job(conn, job_id)      # half-printed orders wait for the owner
                 try:
                     notify_owner_whatsapp(job)
                 except Exception as exc:
@@ -2333,7 +2410,8 @@ def install_autostart():
         return
     exe_path = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
-        cmd = f'"{exe_path}"'
+        windowless = exe_path.with_name("PrintQ.exe")     # the one without a black window to close by mistake
+        cmd = f'"{windowless if windowless.exists() else exe_path}"'
     else:
         script_path = Path(__file__).resolve()
         # Use pythonw.exe if available so closing black cmd windows won't kill agent
@@ -2387,19 +2465,47 @@ def uninstall_autostart():
 
 # ── Interactive Shop PC Setup Wizard ──────────────────────────────────────────
 
-def run_setup_wizard():
+def _argv_value(flag: str) -> Optional[str]:
+    """The word after `flag` on the command line, or None."""
+    if flag in sys.argv:
+        i = sys.argv.index(flag)
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith("--"):
+            return sys.argv[i + 1].strip()
+    return None
+
+
+def run_setup_wizard() -> int:
+    """Interactive setup. With `--server URL --code CODE` it asks nothing (the dashboard shows that line to copy).
+    Returns 0 when the config was saved, 1 when it could not be."""
     print("\n====================================================")
     print("  PrintQ Shop Agent - 2-Minute Printer Setup Wizard")
     print("====================================================\n")
 
-    default_url = SERVER_URL if SERVER_URL else "https://printq.in"
-    url = input(f"Cloud Server URL [{default_url}]: ").strip() or default_url
-    pair_in = input("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ").strip()
+    quick_code = _argv_value("--code")
+    quick = bool(quick_code)
+
+    def ask(prompt: str) -> str:
+        return "" if quick else input(prompt).strip()
+
+    if quick and not _argv_value("--server"):
+        print("Add the shop address too, for example:  --server https://your-site.example.com --code " + quick_code)
+        return 1
+    default_url = (_argv_value("--server") or SERVER_URL or "https://printq.in").rstrip("/")
+    url = (ask(f"Cloud Server URL [{default_url}]: ") or default_url).rstrip("/")
+    pair_in = quick_code or ask("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ")
     if pair_in:
-        key = pair_with_code(url, pair_in)
+        try:
+            key = pair_with_code(url, pair_in)
+        except requests.RequestException:
+            print(f"\nCould not reach {url}. Check this PC's internet connection and the web address, then try again.")
+            return 1
+        except RuntimeError as e:
+            print(f"\nThe code was not accepted ({e}).")
+            print("Codes work once and expire after 15 minutes. Get a new code from your PrintQ dashboard and try again.")
+            return 1
         print("Paired successfully ✓")
     else:
-        key = input(f"Shop API Key [{API_KEY}]: ").strip() or API_KEY
+        key = ask(f"Shop API Key [{API_KEY}]: ") or API_KEY
 
     info = discover_printer_info(force=True)
     if info:
@@ -2416,12 +2522,12 @@ def run_setup_wizard():
     bw_p = main
     color_p = PRINTERS.get("color") if PRINTERS.get("color") in real else main
     a3_p = PRINTERS.get("a3") if PRINTERS.get("a3") in real else main
-    sep_ans = input("\nDrop reusable blank separator sheet after each order? [Y/n]: ").strip().lower()
+    sep_ans = ask("\nDrop reusable blank separator sheet after each order? [Y/n]: ").lower()
     sep_val = "false" if sep_ans in ("n", "no") else "true"
-    wa_ans = input("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").strip().lower()
+    wa_ans = ask("Auto-open WhatsApp Desktop when an order is ready? (may switch window focus) [y/N]: ").lower()
     wa_val = "true" if wa_ans in ("y", "yes") else "false"
-    col_raw = input("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [120]: ").strip()
-    col_val = col_raw if col_raw.lstrip("-").isdigit() else "120"
+    col_raw = ask("Auto-mark Ready orders as Collected after (seconds, -1 to keep manual) [1800 = 30 min]: ")
+    col_val = col_raw if col_raw.lstrip("-").isdigit() else "1800"
 
     sumatra_found = find_sumatra() if IS_WINDOWS else None
     if IS_WINDOWS:
@@ -2454,10 +2560,11 @@ def run_setup_wizard():
     print(f"\nSaved config to {CONFIG_FILE}")
 
     if IS_WINDOWS:
-        auto_ans = input("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").strip().lower()
+        auto_ans = ask("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").lower()
         if auto_ans not in ("n", "no"):
             install_autostart()
     print("\nSetup complete! Run the agent now (no arguments needed).")
+    return 0
 
 
 # ── Test print: python agent.py --test-print ["Printer name"] [--color] ─────────────────────
@@ -2546,8 +2653,7 @@ def run_test_print(printer: Optional[str] = None, color: bool = False) -> int:
 
 if __name__ == "__main__":
     if "--setup" in sys.argv:
-        run_setup_wizard()
-        sys.exit(0)
+        sys.exit(run_setup_wizard())
     if "--list-printers" in sys.argv:
         for p in discover_printers(force=True):
             print(p)

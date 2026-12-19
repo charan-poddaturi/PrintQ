@@ -6,6 +6,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import threading
 import time
 import urllib.parse
@@ -13,6 +14,7 @@ import uuid
 from datetime import datetime, date
 
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Header, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from sqlalchemy import and_, func, or_, text as sa_text
@@ -33,6 +35,8 @@ from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
 from app.ratelimit import enforce_rate_limit
+from app.textclean import clean_text
+from app import push
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
@@ -111,6 +115,15 @@ def _shop_config_json(shop: Shop, db: Session) -> dict:
 # GET "" / "/"
 # ---------------------------------------------------------------------------
 
+def _json_for_script(data) -> str:
+    """JSON that is safe inside <script>: no raw <, > or & (so no </script> or <!-- from a shop name) and no U+2028/9."""
+    return (
+        json.dumps(data)
+        .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    )
+
+
 def _inject_shop_config(html: str, script_tag: str) -> str:
     """Put this shop's config BEFORE the page's own scripts.
 
@@ -138,7 +151,7 @@ def shop_home(shop_slug: str, request: Request, db: Session = Depends(get_db)):
         index_path = frontend_dir / "index.html"
         if index_path.exists():
             html = index_path.read_text(encoding="utf-8")
-            config_json = json.dumps(_shop_config_json(shop, db)).replace("</", "<\\/")
+            config_json = _json_for_script(_shop_config_json(shop, db))
             script_tag = f"<script>window.SHOP_CONFIG={config_json};</script>"
             html = _inject_shop_config(html, script_tag)
             return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
@@ -255,6 +268,36 @@ def _resolve_uploaded_file(
     return jf
 
 
+MAX_CHUNKS = 20000   # far more than any real file needs (2000 chunks of 256 KB = 500 MB)
+
+
+def _safe_filename(raw) -> str:
+    """A file name that is safe to store: no folders, no control or Windows-reserved characters, at most 120 long."""
+    name = str(raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = clean_text(name, 5000)
+    name = re.sub(r'[<>:"|?*]', "_", name).strip(" .")
+    if len(name) > 120:
+        ext = pathlib.PurePath(name).suffix[:10]
+        name = name[: 120 - len(ext)] + ext
+    return name or "upload"
+
+
+def _int_field(body: dict, key: str, default: int = 0) -> int:
+    """A whole number from a JSON body: missing -> default; anything else that is not a number -> clean 400."""
+    value = body.get(key)
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise HTTPException(status_code=400, detail=f"{key} must be a whole number")
+    try:
+        number = int(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{key} must be a whole number")
+    if abs(number) > 10 ** 12:
+        raise HTTPException(status_code=400, detail=f"{key} is out of range")
+    return number
+
+
 @router.post("/upload-file")
 async def upload_file(
     shop_slug: str,
@@ -262,13 +305,14 @@ async def upload_file(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    from fastapi import UploadFile
     enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN, subject_key=f"upload:{shop_slug}")
     # Receive the body first: no database connection may be held while we wait for a slow phone.
-    form = await request.form()
-    upload: UploadFile = form.get("file")
+    form = await request.form(max_files=3, max_fields=10)
+    upload = form.get("file")
     if not upload:
         raise HTTPException(status_code=422, detail="No file field in form data")
+    if not isinstance(upload, StarletteUploadFile):
+        raise HTTPException(status_code=422, detail="The file field must be a file")
     # The database and disk work runs in a worker thread so it never blocks other requests.
     return await run_in_threadpool(_store_uploaded_file, shop_slug, upload, db, background_tasks)
 
@@ -277,7 +321,7 @@ def _store_uploaded_file(shop_slug, upload, db: Session, background_tasks: Backg
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
-    filename = pathlib.Path(upload.filename or "upload").name
+    filename = _safe_filename(upload.filename)
     _validate_upload_ext_and_size(shop, filename)
 
     pub_id = uuid.uuid4().hex
@@ -323,8 +367,10 @@ def chunk_upload_init(
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
-    filename = pathlib.Path(body.get("filename") or "upload").name
-    total_size = int(body.get("total_size") or 0)
+    if not isinstance(body.get("filename") or "upload", str):
+        raise HTTPException(status_code=400, detail="filename must be text")
+    filename = _safe_filename(body.get("filename"))
+    total_size = _int_field(body, "total_size")
     _validate_upload_ext_and_size(shop, filename, total_size)
 
     idem_key = extract_idempotency_key(request)
@@ -333,7 +379,7 @@ def chunk_upload_init(
     if claim.replay is not None:
         return claim.replay
 
-    preferred = int(body.get("chunk_size") or 262144)
+    preferred = _int_field(body, "chunk_size", 262144) or 262144
     preferred = max(262144, min(preferred, 1024 * 1024))
     upload_id = secrets.token_hex(16)
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
@@ -397,7 +443,7 @@ async def chunk_upload_part(
     db: Session = Depends(get_db),
 ):
     enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
-    if not upload_id.isalnum() or chunk_index < 0:
+    if not upload_id.isalnum() or not 0 <= chunk_index < MAX_CHUNKS:
         raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index")
     try:
         declared = int(request.headers.get("content-length") or 0)
@@ -435,7 +481,15 @@ def _save_chunk(shop_slug: str, upload_id: str, chunk_index: int, data: bytes, e
     with open(tmp_part, "wb") as pf:
         pf.write(data)
     os.replace(tmp_part, part_path)
-    return {"ok": True, "chunk_index": chunk_index, "bytes": len(data)}
+    # One upload session may never hold more than the file-size limit (else strangers could fill the disk).
+    kept = os.path.getsize(part_path)
+    stored = sum(
+        os.path.getsize(os.path.join(chunk_dir, f)) for f in os.listdir(chunk_dir) if f.startswith("part_") and not f.endswith(".tmp")
+    )
+    if stored > int(meta.get("max_bytes") or 0):
+        os.remove(part_path)
+        raise HTTPException(status_code=400, detail="Upload is larger than the allowed file size")
+    return {"ok": True, "chunk_index": chunk_index, "bytes": kept}
 
 
 @router.post("/upload-chunk/{upload_id}/complete")
@@ -454,7 +508,10 @@ def chunk_upload_complete(
         raise HTTPException(status_code=400, detail="Invalid upload_id")
 
     idem_key = extract_idempotency_key(request)
-    req_hash = canonical_request_hash({"upload_id": upload_id, "total_chunks": body.get("total_chunks")})
+    total_chunks = _int_field(body, "total_chunks")
+    if not 0 < total_chunks <= MAX_CHUNKS:
+        raise HTTPException(status_code=400, detail="total_chunks must be between 1 and %d" % MAX_CHUNKS)
+    req_hash = canonical_request_hash({"upload_id": upload_id, "total_chunks": total_chunks})
     claim = claim_idempotent(db, f"chunk_done:{shop.id}", idem_key, req_hash)
     if claim.replay is not None:
         return claim.replay
@@ -470,10 +527,6 @@ def chunk_upload_complete(
         db.rollback()
         raise HTTPException(status_code=403, detail="Forbidden")
 
-    total_chunks = int(body.get("total_chunks") or 0)
-    if total_chunks <= 0:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="total_chunks must be positive")
     filename = meta["filename"]
     max_bytes = meta["max_bytes"]
 
@@ -989,6 +1042,7 @@ def create_job(
 
 @router.get("/jobs/{token}/status", response_model=JobStatusOut)
 def job_status(shop_slug: str, token: str, request: Request, db: Session = Depends(get_db)):
+    enforce_rate_limit(request, "job_status", settings.RATE_LIMIT_STATUS_PER_MIN, subject_key=f"{shop_slug}:{token.upper()}")
     shop = get_shop_or_404(shop_slug, db)
     job = (
         db.query(Job)
@@ -1021,8 +1075,9 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
 
 
 @router.get("/jobs/{token}/upi-qr.svg")
-def job_upi_qr_svg(shop_slug: str, token: str, db: Session = Depends(get_db)):
+def job_upi_qr_svg(shop_slug: str, token: str, request: Request, db: Session = Depends(get_db)):
     """Tiny (~1.5 KB) inline SVG UPI QR pre-filled with exact ₹ amount + Token."""
+    enforce_rate_limit(request, "job_status", settings.RATE_LIMIT_STATUS_PER_MIN, subject_key=f"{shop_slug}:{token.upper()}")
     shop = get_shop_or_404(shop_slug, db)
     if not shop.upi_id:
         raise HTTPException(status_code=400, detail="Shop UPI ID not configured")
@@ -1064,6 +1119,39 @@ def _norm_phone10(raw) -> str:
     elif len(digits) == 11 and digits.startswith("0"):
         digits = digits[1:]
     return digits if len(digits) == 10 else ""
+
+
+@router.get("/push-key")
+def push_key(shop_slug: str, db: Session = Depends(get_db)):
+    get_shop_or_404(shop_slug, db)
+    return {"key": push.public_key()}
+
+
+@router.post("/jobs/{token}/notify-me")
+def notify_me(shop_slug: str, token: str, body: dict, request: Request, db: Session = Depends(get_db)):
+    """Customer asks to be buzzed when this order is ready. Same token + phone check as paying."""
+    enforce_rate_limit(request, "notify_me", settings.RATE_LIMIT_PAY_INTENT_PER_MIN, subject_key=f"token:{shop_slug}:{token.upper()}")
+    shop = get_shop_or_404(shop_slug, db)
+    job = (
+        db.query(Job)
+        .filter(Job.shop_id == shop.id, Job.token == token.upper())
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .first()
+    )
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    phone = _norm_phone10(body.get("phone"))
+    job_phone = _norm_phone10(job.customer_phone)
+    if not phone or not job_phone or not safe_equal(phone, job_phone):
+        raise HTTPException(status_code=403, detail="Phone does not match this order")
+    subscription = push.clean_subscription(body.get("subscription"))
+    if not subscription:
+        raise HTTPException(status_code=422, detail="This browser cannot receive the notification")
+    lang = body.get("lang")
+    subscription["lang"] = lang if lang in ("te", "hi") else "en"
+    job.push_subscription = json.dumps(subscription)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/jobs/{token}/pay-intent")
@@ -1157,12 +1245,15 @@ def get_consumer_orders(
     """
     enforce_rate_limit(request, "my_orders", settings.RATE_LIMIT_MY_ORDERS_PER_MIN)
     shop = get_shop_or_404(shop_slug, db)
-    items = body.get("orders") or []
+    items = body.get("orders")
+    items = items if isinstance(items, list) else []
     results = []
     seen = set()
 
     for item in items[:25]:
-        token = str(item.get("token") or "").strip().upper()
+        if not isinstance(item, dict) or not isinstance(item.get("token"), str):
+            continue
+        token = item["token"].strip().upper()
         phone = _norm_phone10(item.get("phone"))
         if not token or not phone or token in seen:
             continue

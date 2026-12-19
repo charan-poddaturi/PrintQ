@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import logging
+import re
 import threading
 import time
 import uuid
@@ -10,15 +11,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.datastructures import Headers
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from starlette.middleware.gzip import GZipResponder
-from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 
+from app.bodylimit import BodyLimitMiddleware
 from app.config import settings
 from app.alerts import evaluate_health_alerts, send_admin_alert
-from app.routers import shop_public, jobs, dashboard, admin, account
+from app.routers import shop_public, jobs, dashboard, admin, account, join, agent_app
 from app.routers import payments as payments_router
 from app.routers import qr as qr_router
 
@@ -40,30 +39,6 @@ class _HealthAccessFilter(logging.Filter):
 _uvicorn_access_logger = logging.getLogger("uvicorn.access")
 if not any(isinstance(f, _HealthAccessFilter) for f in _uvicorn_access_logger.filters):
     _uvicorn_access_logger.addFilter(_HealthAccessFilter())
-
-
-class _SafeGZipResponder(GZipResponder):
-    """Always close gzip_file while gzip_buffer is open so Python GC never hits ValueError."""
-
-    async def __call__(self, scope, receive, send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            if not self.gzip_file.closed:
-                self.gzip_file.close()
-
-
-class _SafeGZipMiddleware(GZipMiddleware):
-    async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] == "http":
-            headers = Headers(scope=scope)
-            if "gzip" in headers.get("Accept-Encoding", ""):
-                responder = _SafeGZipResponder(
-                    self.app, self.minimum_size, compresslevel=self.compresslevel
-                )
-                await responder(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
 
 
 def _start_cleanup_scheduler():
@@ -122,19 +97,39 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down PrintQ API.")
 
 
+_PRODUCTION = (settings.APP_ENV or "").strip().lower() == "production"
+
+# The interactive API docs list every endpoint (admin ones too): keep them for local development only.
 app = FastAPI(
     title="PrintQ API",
     description="QR-based print shop management system",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url=None if _PRODUCTION else "/docs",
+    redoc_url=None if _PRODUCTION else "/redoc",
+    openapi_url=None if _PRODUCTION else "/openapi.json",
 )
 
-app.add_middleware(_SafeGZipMiddleware, minimum_size=500)
+app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(BodyLimitMiddleware)
+
+_REQUEST_ID_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), interest-cohort=()"
+_HSTS = "max-age=31536000"
+_NOT_FOUND = {"detail": "Not found"}
+
+
+def _is_https(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    return (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
 
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
-    req_id = (request.headers.get("x-request-id") or "").strip()[:64] or uuid.uuid4().hex[:16]
+    req_id = (request.headers.get("x-request-id") or "").strip()
+    if not _REQUEST_ID_OK.match(req_id):
+        req_id = uuid.uuid4().hex[:16]
     request.state.request_id = req_id
     t0 = time.perf_counter()
     response = await call_next(request)
@@ -142,6 +137,17 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Request-ID"] = req_id
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", _PERMISSIONS_POLICY)
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    if _PRODUCTION and _is_https(request):
+        response.headers.setdefault("Strict-Transport-Security", _HSTS)
+    path = request.url.path
+    if path in ("/admin", "/dashboard"):
+        response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+    if path.startswith("/api/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store"   # sign-in answers carry tokens; never let a browser keep them
     if request.url.path != "/health":
         logger.info(json.dumps({
             "event": "http_request",
@@ -164,18 +170,15 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-    allow_credentials=True,
-)
+# No CORS: every page is served by this same server, so browsers never need cross-site access.
+# (The old wildcard CORS let any website use a visitor's logged-in admin session.)
 
 app.include_router(shop_public.router)
 app.include_router(jobs.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
+app.include_router(join.router)
+app.include_router(agent_app.router)
 app.include_router(account.router)
 app.include_router(payments_router.upi_router)
 app.include_router(qr_router.router)
@@ -194,17 +197,23 @@ def _admin_js_hash() -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()[:10]
 
 
+@app.get("/join", include_in_schema=False)
+async def join_page():
+    p = FRONTEND_DIR / "join.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
 @app.get("/dashboard", include_in_schema=False)
 async def dashboard_page():
     p = FRONTEND_DIR / "dashboard.html"
-    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 
 @app.get("/admin", include_in_schema=False)
 async def admin_page():
     p = FRONTEND_DIR / "admin.html"
     if not p.exists():
-        return RedirectResponse("/docs")
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     html = p.read_text(encoding="utf-8")
     ver = _admin_js_hash()
     html = html.replace('src="/static/admin.js"', f'src="/static/admin.js?v={ver}"')
@@ -215,13 +224,29 @@ async def admin_page():
 async def admin_js(v: str | None = None):
     p = FRONTEND_DIR / "admin.js"
     if not p.exists():
-        return RedirectResponse("/docs")
+        return JSONResponse(status_code=404, content=_NOT_FOUND)
     cc = (
         "public, max-age=31536000, immutable"
         if v and v == _admin_js_hash()
         else "public, no-cache"
     )
     return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": cc})
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    # Served from the root so it can cover every shop page.
+    return FileResponse(str(FRONTEND_DIR / "sw.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/idcard.js", include_in_schema=False)
+async def idcard_js():
+    return FileResponse(str(FRONTEND_DIR / "idcard.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/i18n.js", include_in_schema=False)
+async def i18n_js():
+    return FileResponse(str(FRONTEND_DIR / "i18n.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")
@@ -247,7 +272,7 @@ async def network_info(request: Request):
 @app.get("/", include_in_schema=False)
 async def root():
     p = FRONTEND_DIR / "portal.html"
-    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else RedirectResponse("/docs")
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 
 @app.exception_handler(404)

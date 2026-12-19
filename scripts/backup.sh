@@ -4,6 +4,7 @@
 #   15 3 * * * cd /opt/printq && ./scripts/backup.sh >> /var/log/printq-backup.log 2>&1
 
 set -euo pipefail
+umask 077   # backups hold password hashes, shop keys and customer phone numbers: owner-only files
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=scripts/lib_env.sh
@@ -16,6 +17,8 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/printq_${STAMP}.sql.gz"
 
 mkdir -p "${BACKUP_DIR}"
+chmod 700 "${BACKUP_DIR}"
+chmod 600 "${BACKUP_DIR}"/printq_* 2>/dev/null || true   # tighten backups made by older versions
 
 alert_failure() {
   printq_alert "Daily DB backup FAILED at ${STAMP}" "$1"

@@ -39,6 +39,25 @@ class Shop(Base):
     pairing_failed_attempts = Column(Integer, default=0, nullable=False)
     pairing_locked_until = Column(DateTime, nullable=True)
 
+    # Owner self-signup: "pending" until the platform admin has seen the onboarding fee; shops made by the admin are "active".
+    signup_status = Column(String, nullable=False, default="active", server_default="active")
+    signup_note = Column(String, nullable=True)       # why a signup was rejected (shown to the owner)
+    owner_name = Column(String, nullable=True)
+    owner_phone = Column(String, nullable=True)
+    onboarding_fee = Column(Float, nullable=True)
+    onboarding_utr = Column(String, nullable=True, index=True)
+    # Terms the admin agrees with each owner: where the shop is, and when the setup fee was received (empty = not paid yet).
+    address = Column(String, nullable=True)
+    onboarding_paid_at = Column(DateTime, nullable=True)
+
+
+class PlatformSetting(Base):
+    """Settings the platform admin changes from the admin page (UPI ID for the onboarding fee, fee amount ...)."""
+    __tablename__ = "platform_settings"
+
+    key = Column(String, primary_key=True)
+    value = Column(Text, nullable=True)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -116,8 +135,19 @@ class Job(Base):
     priority = Column(Integer, default=0)  # 0=Normal, 1=Medium, 2=Urgent
     print_attempt = Column(Integer, default=1)
     manual_print_approved = Column(Boolean, default=False)
+    push_subscription = Column(Text, nullable=True)   # where to buzz the customer when ready
+    paid_at = Column(DateTime, nullable=True)         # when the money was received (set automatically)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+@sa.event.listens_for(Job.payment_status, "set")
+def _stamp_paid_at(job, value, old_value, _initiator):
+    """Every way of marking an order paid (dashboard, UPI alert) records when the money arrived."""
+    if value != "paid":
+        job.paid_at = None
+    elif old_value != "paid":
+        job.paid_at = datetime.utcnow()
 
 
 class JobFile(Base):

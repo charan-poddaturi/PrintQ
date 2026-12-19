@@ -103,6 +103,27 @@ def test_backup_failure_alert_works_with_no_exported_variables(sandbox):
     assert "backup FAILED" in r.stderr
 
 
+def test_database_backups_are_private_to_the_server_owner(sandbox):
+    """Backups hold password hashes, shop keys and customer phone numbers: nobody else on the machine may read them."""
+    root, env, _, _ = sandbox
+    (root / ".env").write_text("")
+    (root / "backups").mkdir()
+    (root / "backups" / "printq_old.sql.gz").write_text("old")   # a backup made by an earlier version of the script
+    (root / "backups" / "printq_old.sql.gz").chmod(0o644)
+    (root / "backups").chmod(0o755)
+    previous = os.umask(0o022)
+    try:
+        r = _run(["bash", str(root / "scripts" / "backup.sh")], root, env)
+    finally:
+        os.umask(previous)
+    assert r.returncode == 0, r.stderr
+    folder = root / "backups"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    files = sorted(folder.glob("printq_*"))
+    assert len(files) >= 3, files
+    assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in files), [(f.name, oct(f.stat().st_mode)) for f in files]
+
+
 def test_restore_test_alerts_when_no_backup_exists(sandbox):
     root, env, log, _ = sandbox
     (root / ".env").write_text("TELEGRAM_BOT_TOKEN=111:secret\nTELEGRAM_CHAT_ID=42\n")

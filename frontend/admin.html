@@ -57,6 +57,30 @@
   .badge-red{background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA}
   .badge-grey{background:#F4F4F5;color:#52525B}
 
+  /* Signups */
+  .signup{display:flex;gap:1rem;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:.85rem 0;border-bottom:1px solid #F4F4F5}
+  .signup:last-child{border-bottom:none}
+  .signup .who{min-width:0;flex:1 1 240px;font-size:.85rem;line-height:1.5;word-break:break-word}
+  .signup .acts{display:flex;gap:.5rem;flex-wrap:wrap}
+  .hint{font-size:.78rem;color:#71717A;margin-top:.3rem}
+  tr.edit-row td{background:#FAFAFA}
+  .row-acts{display:flex;flex-wrap:wrap;gap:.35rem;min-width:250px;max-width:340px}
+  .row-acts .btn{width:auto}
+  @media(max-width:700px){
+    table.stack thead{display:none}
+    table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
+    table.stack tr{border:1px solid #E4E4E7;border-radius:12px;padding:.4rem .8rem;margin-bottom:.9rem;background:#fff}
+    table.stack td{border:none;padding:.35rem 0}
+    table.stack tr:hover td{background:none}
+    table.stack td:first-child{display:none}
+    table.stack td[data-label]::before{content:attr(data-label);display:block;font-size:.7rem;font-weight:600;color:#71717A;margin-bottom:.15rem}
+    table.stack tr.edit-row{margin-top:-.7rem;border-top:none;border-radius:0 0 12px 12px;background:#FAFAFA}
+    .row-acts{min-width:0;max-width:none}
+  }
+  .edit-grid{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:.6rem;align-items:end}
+  @media(max-width:700px){.edit-grid{grid-template-columns:1fr}}
+  a.btn{text-decoration:none;display:inline-block}
+
   /* Commission panel */
   .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin-bottom:1.25rem}
   .stat-box{background:#FAFAFA;border:1px solid #E4E4E7;border-radius:12px;padding:1rem 1.15rem;text-align:left}
@@ -89,37 +113,83 @@
   </div>
   <div class="content">
 
+    <!-- New shop signups (owners who paid by UPI on /join) -->
+    <div class="card" id="signupsCard">
+      <h2>New shop signups <span id="signupCount" class="badge badge-grey" style="margin-left:.4rem">0</span></h2>
+      <div id="signupMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div id="signupErr" class="error" style="display:none"></div>
+      <div id="signupList"><div style="color:#71717A;font-size:.85rem">Loading…</div></div>
+      <div class="hint">Check the payment in your UPI app first: the amount and the payment ID (UTR) must match. Then tap Approve.</div>
+    </div>
+
+    <!-- Signup link and UPI settings -->
+    <div class="card">
+      <h2>Let owners sign up themselves</h2>
+      <div id="platErr" class="error" style="display:none"></div>
+      <div id="platMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="platUpi">Your UPI ID <span style="color:#A1A1AA;font-weight:400">(setup fees are paid here)</span></label>
+          <input id="platUpi" type="text" placeholder="yourname@okbank" autocapitalize="off" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="platPayee">Name shown in the UPI app</label>
+          <input id="platPayee" type="text" placeholder="PrintQ" maxlength="40">
+        </div>
+        <div class="form-group">
+          <label for="platFee">Setup fee (Rs.)</label>
+          <input id="platFee" type="number" min="1" max="100000" step="1" value="2000">
+        </div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="btnSavePlat" type="button" style="width:auto">Save</button>
+      <div class="hint">Owners get a 5% commission shop. Signups stay closed until you save a UPI ID.</div>
+      <div style="margin-top:1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+        <code id="joinLink" style="font-size:.85rem;background:#F4F4F5;padding:.4rem .6rem;border-radius:8px"></code>
+        <button class="btn btn-sm btn-secondary" id="btnCopyJoin" type="button">Copy link</button>
+        <a class="btn btn-sm btn-secondary" id="btnShareJoin" href="#" target="_blank" rel="noopener">Share on WhatsApp</a>
+        <a class="btn btn-sm btn-secondary" href="/join" target="_blank" rel="noopener">Open the page</a>
+      </div>
+    </div>
+
     <!-- Create Shop -->
     <div class="card">
       <h2>Create Shop</h2>
       <div id="createErr" class="error" style="display:none"></div>
       <div class="grid-2">
         <div class="form-group">
-          <label>Shop Name</label>
-          <input id="shopName" type="text" placeholder="e.g. Ravi Xerox Center">
+          <label for="shopName">Shop name</label>
+          <input id="shopName" type="text" maxlength="60" placeholder="e.g. Ravi Xerox Center">
         </div>
         <div class="form-group">
-          <label>URL Slug <span style="color:#A1A1AA;font-weight:400">(auto-filled)</span></label>
+          <label for="shopSlug">Web address <span style="color:#A1A1AA;font-weight:400">(auto-filled)</span></label>
           <input id="shopSlug" type="text" placeholder="ravi-xerox-center">
         </div>
         <div class="form-group">
-          <label>Owner Email</label>
-          <input id="ownerEmail" type="email" placeholder="owner@example.com">
+          <label for="ownerEmail">Owner email <span style="color:#A1A1AA;font-weight:400">(their login)</span></label>
+          <input id="ownerEmail" type="email" placeholder="owner@example.com" autocapitalize="off">
         </div>
         <div class="form-group">
-          <label>Commission % <span style="color:#A1A1AA;font-weight:400">(default 5%)</span></label>
+          <label for="shopPhone">Owner phone</label>
+          <input id="shopPhone" type="tel" inputmode="numeric" maxlength="16" placeholder="98765 43210">
+        </div>
+        <div class="form-group" style="grid-column:1/-1">
+          <label for="shopAddress">Shop address</label>
+          <input id="shopAddress" type="text" maxlength="200" placeholder="Shop number, street, town">
+        </div>
+        <div class="form-group">
+          <label for="shopFee">Setup fee (Rs.) <span style="color:#A1A1AA;font-weight:400">(agreed with the owner, 0 = no fee)</span></label>
+          <input id="shopFee" type="number" min="0" max="100000" step="1" value="2000">
+        </div>
+        <div class="form-group">
+          <label for="shopCommPct">Commission % <span style="color:#A1A1AA;font-weight:400">(fixed for this shop)</span></label>
           <input id="shopCommPct" type="number" min="0" max="50" step="0.25" value="5">
         </div>
-        <div class="form-group">
-          <label>Plan</label>
-          <select id="shopPlan">
-            <option value="trial">Trial</option>
-            <option value="basic">Basic</option>
-            <option value="pro">Pro</option>
-          </select>
-        </div>
       </div>
-      <button class="btn btn-primary" id="btnCreateShop" type="button" style="width:auto;margin-top:.5rem">Create Shop</button>
+      <label for="shopFeePaid" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;margin:.25rem 0 .75rem;color:#3F3F46;font-weight:400">
+        <input id="shopFeePaid" type="checkbox" style="width:auto"> Setup fee already received
+      </label>
+      <button class="btn btn-primary" id="btnCreateShop" type="button" style="width:auto">Create Shop</button>
+      <div class="hint">You get a temporary password to give the owner. They can change it in their Settings.</div>
       <div id="createResult" style="display:none" class="success-box">
         <strong>Shop Created</strong>
         <div id="createResultBody"></div>
@@ -128,13 +198,13 @@
 
     <!-- Shops List -->
     <div class="card">
-      <h2>Shops &amp; Commission Rates</h2>
+      <h2>Shops, fees &amp; commission</h2>
       <div id="shopsMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
       <div class="table-wrap">
-        <table>
+        <table class="stack">
           <thead>
             <tr>
-              <th>#</th><th>Name</th><th>Slug</th><th>Plan</th><th>Commission %</th><th>Status</th><th>Created</th><th>Actions</th>
+              <th>#</th><th>Shop</th><th>Link</th><th>Commission %</th><th>Setup fee (Rs.)</th><th>Status</th><th>Created</th><th>Actions</th>
             </tr>
           </thead>
           <tbody id="shopsBody">

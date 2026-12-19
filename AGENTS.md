@@ -11,9 +11,9 @@ PrintQ = QR-based print-shop SaaS. Customers scan a QR → open `/s/<shop-slug>`
 1. **Simplicity is priority #1.** Shop owners are non-technical. No config files to edit, no terminal commands for owners, plain words in the UI. A shop with one printer must see **no new steps**.
 2. **Never print twice, never lose an order.** Idempotency and crash recovery matter more than speed.
 3. **Don't weaken existing security/robustness**: per-IP pairing lockout, one-time pairing codes, Quick Print localhost checks (Host/Origin/per-run token), upload secrets, `safe_equal` constant-time compares (`backend/app/safecmp.py`), idempotency keys, rate limits, request-size caps. If a change touches these, add tests.
-4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `f4a5b6c7d8e9` and work on SQLite **and** Postgres.
+4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `b7c8d9e0f1a2` and work on SQLite **and** Postgres.
 5. **Every change comes with a test.** Write the failing test first, then the fix. Commit after each green step with a clear message.
-6. Do not refactor unrelated code. Do not upgrade pinned dependencies.
+6. Do not refactor unrelated code. Do not upgrade pinned dependencies — except to fix a vulnerability reported by `pip-audit` (run the full test suite after, and say so in the commit).
 
 ## State of the project (don't redo or break these)
 
@@ -32,7 +32,7 @@ cd agent && python -m pytest -q               # uses a temp config, no config.in
 - Work on branch `multi-printer`. Never push to `main`/`slow-network`. Push `multi-printer` and let the owner review.
 - Do **one stage at a time** (see `docs/MULTI_PRINTER_SPEC.md` and the owner's stage prompts). Finish, run tests, commit, report, then stop.
 - Write the failing test first, then the fix. Commit after each green step with a clear message.
-- Read a file before editing it. Do not refactor unrelated code. Do not upgrade pinned dependencies.
+- Read a file before editing it. Do not refactor unrelated code. Do not upgrade pinned dependencies (security fixes from `pip-audit` excepted).
 - If a baseline test fails before you change anything, tell the owner first.
 - Never claim something works on a real printer / real phone / real Docker unless you actually ran it there.
 - If you hit a limit or are unsure, stop and say exactly which stage/step you stopped at and what is left.

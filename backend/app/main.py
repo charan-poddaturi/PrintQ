@@ -47,6 +47,8 @@ def _start_cleanup_scheduler():
         tick = 0
         while True:
             try:
+                from app.cleanup import cleanup_finished_files
+                cleanup_finished_files()
                 if tick % 12 == 0:
                     from app.cleanup import cleanup_old_files
                     cleanup_old_files()
@@ -56,7 +58,7 @@ def _start_cleanup_scheduler():
             except Exception as e:
                 logger.error(json.dumps({"level": "ERROR", "event": "scheduler_error", "error": str(e)}))
             tick += 1
-            time.sleep(300)  # check disk & offline agents every 5m; file cleanup every 60m
+            time.sleep(300)  # every 5m: finished-order files, disk and offline agents; every 60m: the 24-hour file sweep
     t = threading.Thread(target=_loop, daemon=True, name="cleanup-and-alerts")
     t.start()
 

@@ -19,6 +19,7 @@ from app.models import (
 )
 from app import printers as printer_logic
 from app import push
+from app.cleanup import all_files_deleted
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.idempotency import (
@@ -222,6 +223,19 @@ def get_queue(
 # PATCH "/jobs/{job_id}/status"
 # ---------------------------------------------------------------------------
 
+FILES_DELETED_MESSAGE = (
+    "The files of this order were deleted after it finished. Ask the customer to send it again."
+)
+
+
+def _refuse_if_files_deleted(db: Session, job: Job) -> None:
+    """A finished order's files are gone (privacy), so printing it again would only fail. Say so clearly."""
+    from app.cleanup import files_deleted
+    if files_deleted(db, job.id):
+        db.rollback()
+        raise HTTPException(status_code=409, detail=FILES_DELETED_MESSAGE)
+
+
 VALID_STATUSES = {
     "uploaded", "awaiting_payment", "queued", "printing", "printed",
     "ready", "collected", "failed", "cancelled", "done", "error",
@@ -255,6 +269,8 @@ def update_job_status(
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
 
+    if new_status == "queued":
+        _refuse_if_files_deleted(db, job)
     old_status = job.status
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
@@ -1195,6 +1211,7 @@ def trigger_manual_print(
     if not job:
         db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
+    _refuse_if_files_deleted(db, job)
     job.manual_print_approved = True
     job.status = "queued"
     job.updated_at = datetime.utcnow()
@@ -1225,6 +1242,7 @@ def trigger_reprint(
     if not job:
         db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
+    _refuse_if_files_deleted(db, job)
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, "queued", db)
     job.print_attempt = (job.print_attempt or 1) + 1
@@ -1305,6 +1323,8 @@ def dashboard_update_job_status(
     if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
         db.rollback()
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
+    if new_status == "queued":
+        _refuse_if_files_deleted(db, job)
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
     old_status = job.status
@@ -1381,6 +1401,7 @@ def dashboard_job_detail(
         "notes": job.notes,
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,
+        "files_deleted": all_files_deleted(files),
         "files": file_items,
     }
 

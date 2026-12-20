@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from datetime import datetime, timedelta
 from sqlalchemy import text
 
-from app.cleanup import cleanup_old_files
+from app.cleanup import cleanup_finished_files, cleanup_old_files
 from app.config import settings
 from app.database import SessionLocal
 from app.models import JobFile
@@ -171,11 +171,15 @@ def run_worker(poll_seconds: float = 1.0, max_poll_seconds: float = 5.0):
     logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
 
     last_cleanup = 0.0
+    last_finished_cleanup = 0.0
     last_reap = 0.0
     idle_sleep = poll_seconds
     while not _STOP:
         try:
             now = time.time()
+            if now - last_finished_cleanup >= 300:
+                cleanup_finished_files()
+                last_finished_cleanup = now
             if now - last_cleanup >= 3600:
                 cleanup_old_files()
                 last_cleanup = now

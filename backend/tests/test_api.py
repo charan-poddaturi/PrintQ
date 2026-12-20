@@ -5094,3 +5094,77 @@ def test_home_and_signup_pages_sell_the_real_benefit_and_never_promise_no_queue(
         assert promise not in home.lower(), promise
     join = (front / "join.html").read_text(encoding="utf-8")
     assert "WhatsApp" in join and "saving customers" in join and "queue" in join.lower()
+
+
+def test_files_of_a_finished_order_are_deleted_and_a_reprint_says_so():
+    """H1: once an order is collected (and the undo period is over) its files are deleted; asking to print it
+    again gives a clear 409 instead of a failed print. Before that the shop can still undo and reprint."""
+    import io
+    import pypdf
+    from datetime import datetime, timedelta
+    from app import cleanup
+    from app.models import Job
+
+    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+    admin_h = {"Authorization": f"Bearer {admin_tok}"}
+    slug = f"finished-{secrets.token_hex(4)}"
+    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Finished Files", "slug": slug, "owner_email": f"{slug}@printq.local", "commission_pct": 5.0}).json()
+    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@printq.local", "password": sc["temp_password"]}).json()["access_token"]
+    shop_h = {"Authorization": f"Bearer {shop_tok}"}
+
+    buf = io.BytesIO()
+    w = pypdf.PdfWriter()
+    w.add_blank_page(595, 842)
+    w.write(buf)
+    up = requests.post(f"{BASE}/s/{slug}/upload-file", files={"file": ("doc.pdf", buf.getvalue(), "application/pdf")}).json()
+    jf_id, jf_sec = up["job_file_id"], up["upload_secret"]
+    for _ in range(25):
+        if requests.get(f"{BASE}/s/{slug}/files/{jf_id}", params={"secret": jf_sec}).json()["upload_status"] == "ready":
+            break
+        time.sleep(0.1)
+    job_res = requests.post(
+        f"{BASE}/s/{slug}/jobs",
+        json={"customer_name": "Finished", "customer_phone": "9876543299", "files": [{"job_file_id": jf_id, "upload_secret": jf_sec, "color_mode": "bw", "sides": "single", "paper_size": "A4", "copies": 1}]},
+    )
+    assert job_res.status_code == 200, job_res.text
+    jid = job_res.json()["job_id"]
+
+    def detail():
+        return requests.get(f"{BASE}/api/dashboard/queue/{jid}", headers=shop_h).json()
+
+    # Not finished yet: a sweep leaves the files alone
+    cleanup.cleanup_finished_files()
+    assert detail()["files"][0]["has_pdf"] is True and detail()["files_deleted"] is False
+
+    # Collected, but inside the undo period: files stay and the shop can still reprint
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+    cleanup.cleanup_finished_files()
+    assert detail()["files"][0]["has_pdf"] is True
+    assert requests.post(f"{BASE}/api/dashboard/jobs/{jid}/reprint", headers=shop_h).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "collected"}).status_code == 200
+
+    # Undo period over: the sweep deletes the files, the order stays
+    with _Session() as db:
+        db.query(Job).filter(Job.id == jid).update({"updated_at": datetime.utcnow() - timedelta(minutes=11)})
+        db.commit()
+    assert cleanup.cleanup_finished_files() >= 1
+    d = detail()
+    assert d["status"] == "collected" and d["files_deleted"] is True and d["files"][0]["has_pdf"] is False
+
+    # Every way of printing it again says why it cannot
+    for r in (
+        requests.post(f"{BASE}/api/dashboard/jobs/{jid}/reprint", headers=shop_h),
+        requests.post(f"{BASE}/api/dashboard/jobs/{jid}/print", headers=shop_h),
+        requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=shop_h, json={"status": "queued"}),
+        requests.patch(f"{BASE}/api/dashboard/queue/{jid}/status", headers=shop_h, json={"status": "queued"}),
+    ):
+        assert r.status_code == 409, r.text
+        assert "deleted" in r.json()["detail"].lower() and "send it again" in r.json()["detail"].lower()
+    assert detail()["status"] == "collected"   # nothing was changed by the refused requests
+
+
+def test_dashboard_tells_the_owner_when_an_orders_files_are_deleted():
+    """H1: the job window says the files were deleted and does not offer a reprint that cannot work."""
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
+    assert "files_deleted" in html and "Files deleted" in html

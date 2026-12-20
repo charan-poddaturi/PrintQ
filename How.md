@@ -46,7 +46,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 #### A. Supported File Formats & Auto-Cleanup
 - **Accepted formats:** `.pdf`, `.doc`, `.docx`, `.ppt`, `.pptx`, `.xls`, `.xlsx`, `.odt`, `.odp`, `.ods`, `.txt`, `.csv`, `.rtf`, `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.gif`, `.tiff`, `.zip`.
 - **Limits:** Default up to `500 MB` per file, `1024 MB` total per job, `20` files per order. Uses chunked uploads (`/upload-chunk/*`) cleanly for larger files.
-- **Privacy:** Uploaded files and converted PDFs are **not mounted publicly** and are automatically purged after `24` hours (`AUTO_DELETE_HOURS=24`). Thumbnails use short-lived HMAC tokens.
+- **Privacy:** Uploaded files and converted PDFs are **not mounted publicly** and are deleted `10` minutes after an order is collected or cancelled (`FINISHED_DELETE_MINUTES=10`; the wait lets the shop undo a wrong tap), and always purged after `24` hours (`AUTO_DELETE_HOURS=24`), so a failed order can still be retried. A finished order keeps its row (reports and commission), but not its files. Thumbnails use short-lived HMAC tokens.
 
 #### B. Order Priority Queue (`Normal` / `Medium` / `Urgent`)
 - **Default is always `Normal` (`0`):** Customers cannot self-mark urgent orders.

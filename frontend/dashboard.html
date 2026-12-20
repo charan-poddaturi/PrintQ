@@ -1342,7 +1342,7 @@
             <strong>📄 ${esc(f.original_filename)}</strong>
             ${f.has_pdf
               ? `<button class="btn btn-sm btn-secondary" onclick="openProtectedPdf(${j.id},${f.id})">View PDF</button>`
-              : '<span style="font-size:11px;color:var(--grey-400);">No PDF attached</span>'}
+              : `<span style="font-size:11px;color:var(--grey-400);">${j.files_deleted ? '🗑 Files deleted' : 'No PDF attached'}</span>`}
           </div>
           <div style="font-size:12px;color:var(--grey-700);display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:4px;">
             <span>Pages: <b>${esc(f.page_count)}</b></span>
@@ -1369,9 +1369,10 @@
           <span>Attempt: <b>#${esc(j.print_attempt || 1)}</b></span>
         </div>
         ${j.notes ? `<div class="alert alert-info">Customer Note: ${esc(j.notes)}</div>` : ''}
+        ${j.files_deleted ? '<div class="alert alert-info">🗑 Files deleted after this order finished. To print it again, the customer needs to send it again.</div>' : ''}
         ${filesHtml || '<div class="empty">No files</div>'}
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
-          <button class="btn btn-secondary btn-sm" onclick="triggerReprint(${j.id})">🔁 Reprint</button>
+          ${j.files_deleted ? '' : `<button class="btn btn-secondary btn-sm" onclick="triggerReprint(${j.id})">🔁 Reprint</button>`}
           <button class="btn btn-primary btn-sm" onclick="patchStatus(${j.id},'ready');closeJobModal();">✅ Mark Ready</button>
         </div>
       `;

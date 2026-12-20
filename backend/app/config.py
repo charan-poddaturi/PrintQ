@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_PAIR_SHOP_PER_MIN: int = 10
     RATE_LIMIT_JOIN_PER_HOUR: int = 30
     AUTO_DELETE_HOURS: int = 24
+    # Files of a collected or cancelled order are deleted this many minutes after it finishes (0 = right away).
+    # The wait lets the shop undo a wrong tap. Orders that never finish keep their files AUTO_DELETE_HOURS.
+    FINISHED_DELETE_MINUTES: int = 10
     BASE_URL: str = "http://localhost:8000"
     # The Windows app a shop PC runs (built by the "Build shop PC app" GitHub workflow). Each shop gets this zip with its own settings added.
     AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"

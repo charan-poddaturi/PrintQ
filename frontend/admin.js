@@ -26,6 +26,20 @@ function rupees(n) {
   return '₹' + (Number.isInteger(x) ? String(x) : x.toFixed(2));
 }
 
+// ---- fee and commission link ----
+// One simple rule so you can bargain on the spot: each Rs 100 off the setup fee adds 0.25 percentage points of
+// commission (and the other way round). Rs 2,000 = 5%, Rs 1,000 = 7.5%, Rs 0 = 10%, Rs 4,000 = 0%.
+const LINK_TOTAL = 4000;
+function feeToCommission(fee) {
+  const pct = (LINK_TOTAL - Math.max(0, Number(fee || 0))) / 400;
+  return Math.min(50, Math.max(0, Math.round(pct * 100) / 100));
+}
+function commissionToFee(pct) {
+  const fee = LINK_TOTAL - 400 * Number(pct || 0);
+  return Math.max(0, Math.round(fee / 10) * 10);
+}
+// ---- end of fee and commission link ----
+
 function fmtDate(s) {
   if (!s) return '—';
   return new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -146,11 +160,50 @@ async function createShop() {
     document.getElementById('shopFee').value = defaultFee;
     document.getElementById('shopCommPct').value = '5';
     document.getElementById('shopFeePaid').checked = false;
+    document.getElementById('shopSpecial').checked = false;
+    document.getElementById('shopTradeoff').disabled = false;
+    syncSliderFromFee();
     loadShops();
     loadCommission();
   } catch (e) {
     fail(e.message);
   }
+}
+
+// Create Shop: the slider, the two boxes and the "special deal" tick stay in step.
+function showTermsNow() {
+  const fee = Number(document.getElementById('shopFee').value || 0);
+  const pct = Number(document.getElementById('shopCommPct').value || 0);
+  const special = document.getElementById('shopSpecial').checked;
+  document.getElementById('tradeoffNow').textContent =
+    (special ? 'Special deal: ' : '') + rupees(fee) + ' setup fee + ' + pct + '% of each order';
+}
+function syncSliderFromFee() {
+  const slider = document.getElementById('shopTradeoff');
+  slider.value = Math.min(LINK_TOTAL, Math.max(0, Number(document.getElementById('shopFee').value || 0)));
+  showTermsNow();
+}
+function initTermsLink() {
+  const fee = document.getElementById('shopFee');
+  const pct = document.getElementById('shopCommPct');
+  const slider = document.getElementById('shopTradeoff');
+  const special = document.getElementById('shopSpecial');
+  const linked = () => !special.checked;
+  slider.addEventListener('input', () => {
+    fee.value = slider.value;
+    pct.value = feeToCommission(slider.value);
+    showTermsNow();
+  });
+  fee.addEventListener('input', () => {
+    if (linked()) pct.value = feeToCommission(fee.value);
+    syncSliderFromFee();
+  });
+  pct.addEventListener('input', () => {
+    if (linked() && pct.value.trim() !== '') fee.value = commissionToFee(pct.value);
+    syncSliderFromFee();
+  });
+  special.addEventListener('change', () => { slider.disabled = special.checked; showTermsNow(); });
+  syncSliderFromFee();
 }
 
 function feeCell(s) {
@@ -502,6 +555,7 @@ async function loadPlatform() {
     const feeBox = document.getElementById('shopFee');
     if (feeBox && Number(feeBox.value) === defaultFee) feeBox.value = d.fee;
     defaultFee = Number(d.fee) || defaultFee;
+    syncSliderFromFee();
     const link = `${location.origin}/join`;
     document.getElementById('joinLink').textContent = link;
     document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on PrintQ: ${link}`);
@@ -578,6 +632,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn.dataset.action === 'reject') rejectSignup(id, btn.dataset.shopName || '');
   });
   document.getElementById('btnRefreshComm').addEventListener('click', loadCommission);
+  initTermsLink();
   document.getElementById('loginPwd').addEventListener('keydown', e => {
     if (e.key === 'Enter') doLogin();
   });

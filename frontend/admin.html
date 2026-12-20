@@ -82,6 +82,10 @@
   @media(max-width:700px){.edit-grid{grid-template-columns:1fr}}
   a.btn{text-decoration:none;display:inline-block}
 
+  .tradeoff input[type=range]{width:100%;padding:0;border:none;background:none;height:auto;accent-color:var(--ink);margin:.35rem 0 .1rem}
+  .tradeoff-ends{display:flex;justify-content:space-between;font-size:.75rem;color:var(--faint)}
+  #tradeoffNow{color:var(--ink);font-weight:600;font-size:.85rem;margin:.35rem 0 .5rem}
+
   /* Commission panel */
   .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1rem;margin-bottom:1.25rem}
   .stat-box{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:1rem 1.15rem;text-align:left}
@@ -184,6 +188,15 @@
           <label for="shopCommPct">Commission % <span style="color:var(--ghost);font-weight:400">(fixed for this shop)</span></label>
           <input id="shopCommPct" type="number" min="0" max="50" step="0.25" value="5">
         </div>
+      </div>
+      <div class="form-group tradeoff">
+        <label for="shopTradeoff">Fee and commission slider <span style="color:var(--ghost);font-weight:400">(a lower setup fee means a higher commission)</span></label>
+        <input id="shopTradeoff" type="range" min="0" max="4000" step="100" value="2000" aria-describedby="tradeoffNow">
+        <div class="tradeoff-ends"><span>Fee &#8377;0 &middot; 10%</span><span>Fee &#8377;4,000 &middot; 0%</span></div>
+        <div id="tradeoffNow" aria-live="polite">&#8377;2,000 setup fee + 5% of each order</div>
+        <label for="shopSpecial" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;color:var(--grey-700);font-weight:400">
+          <input id="shopSpecial" type="checkbox" style="width:auto"> Special deal: I type both numbers myself (for friends)
+        </label>
       </div>
       <label for="shopFeePaid" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;margin:.25rem 0 .75rem;color:var(--grey-700);font-weight:400">
         <input id="shopFeePaid" type="checkbox" style="width:auto"> Setup fee already received

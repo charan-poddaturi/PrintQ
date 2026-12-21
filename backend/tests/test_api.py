@@ -5168,3 +5168,177 @@ def test_dashboard_tells_the_owner_when_an_orders_files_are_deleted():
     import pathlib
     html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
     assert "files_deleted" in html and "Files deleted" in html
+
+
+# ---------------------------------------------------------------------------
+# Audit H3: upload quotas and the free-disk floor on the public upload routes
+# ---------------------------------------------------------------------------
+
+def test_a_shops_daily_upload_quota_answers_429_and_other_shops_keep_working(monkeypatch):
+    from app.config import settings
+    from app import uploadguard
+    monkeypatch.setattr(settings, "UPLOAD_DAILY_MB_PER_SHOP", 1)
+    monkeypatch.setattr(settings, "UPLOAD_DAILY_MB_PER_IP", 0)    # every test client is 127.0.0.1: judge the shop alone
+    shop, other = _new_shop("quota"), _new_shop("quota2")
+    base = f"{BASE}/s/{shop['slug']}/upload-chunk"
+    part = b"x" * (600 * 1024)
+
+    uid = requests.post(f"{base}/init", json={"filename": "a.pdf", "total_size": len(part)}).json()["upload_id"]
+    assert requests.put(f"{base}/{uid}/0", data=part).status_code == 200
+    assert uploadguard.used_today("shop", shop["id"]) == len(part)
+    requests.put(f"{base}/{uid}/0", data=part)                    # the same chunk sent again is not counted twice
+    assert uploadguard.used_today("shop", shop["id"]) == len(part)
+
+    # another 600 KB file no longer fits in 1 MB: refused at the start, before the phone sends anything
+    r = requests.post(f"{base}/init", json={"filename": "b.pdf", "total_size": len(part)})
+    assert r.status_code == 429, r.text
+    assert r.headers["X-Upload-Limit"] == "quota" and int(r.headers["Retry-After"]) > 0
+    assert "upload limit" in r.json()["detail"]
+    # a client that lies about the size still cannot get past it: the bytes actually received are counted
+    uid2 = requests.post(f"{base}/init", json={"filename": "c.pdf", "total_size": 1}).json()["upload_id"]
+    r = requests.put(f"{base}/{uid2}/0", data=part)
+    assert r.status_code == 429 and r.headers["X-Upload-Limit"] == "quota", (r.status_code, r.text)
+    # a single-file upload is refused before its body is read
+    pdf = b"%PDF-1.4 " + b"y" * (600 * 1024)
+    r = requests.post(f"{BASE}/s/{shop['slug']}/upload-file", files={"file": ("d.pdf", pdf, "application/pdf")})
+    assert r.status_code == 429 and r.headers["X-Upload-Limit"] == "quota", (r.status_code, r.text)
+
+    # a different shop has its own quota
+    assert requests.post(f"{BASE}/s/{other['slug']}/upload-file", files={"file": ("e.pdf", pdf, "application/pdf")}).status_code == 200
+    # small files still fit in what is left of the quota (1 MB - 600 KB)
+    assert requests.post(f"{BASE}/s/{shop['slug']}/upload-file", files={"file": ("f.pdf", b"%PDF-1.4 tiny", "application/pdf")}).status_code == 200
+
+
+def test_a_single_upload_over_quota_is_deleted_again(monkeypatch):
+    """When the real size does not fit (the declared size was wrong or missing), the stored file is removed and nothing is counted."""
+    import io
+    from fastapi import BackgroundTasks, HTTPException
+    from types import SimpleNamespace
+    from app.config import settings
+    from app import uploadguard
+    from app.routers import shop_public
+
+    monkeypatch.setattr(settings, "UPLOAD_DAILY_MB_PER_IP", 0)
+    monkeypatch.setattr(settings, "UPLOAD_DAILY_MB_PER_SHOP", 1)
+    shop = _new_shop("quotadel")
+    uploadguard.charge(shop["id"], "127.0.0.1", 1024 * 1024 - 100)       # 100 bytes of quota left
+    upload = SimpleNamespace(filename="late.pdf", file=io.BytesIO(b"%PDF-1.4 " + b"z" * 5000))
+    db = _Session()
+    try:
+        with pytest.raises(HTTPException) as err:
+            shop_public._store_uploaded_file(shop["slug"], upload, db, BackgroundTasks(), "127.0.0.1")
+    finally:
+        db.close()
+    assert err.value.status_code == 429
+    assert uploadguard.used_today("shop", shop["id"]) == 1024 * 1024 - 100
+    pending = os.path.join(os.path.abspath(os.environ["UPLOAD_DIR"]), f"shop_{shop['id']}", "pending")
+    assert not os.path.isdir(pending) or os.listdir(pending) == []       # no file and no empty folder left behind
+
+
+def test_low_disk_answers_503_while_existing_orders_stay_readable(monkeypatch):
+    from app.config import settings
+    ready = _up_pdf(2)                                          # an upload that already exists
+    base = f"{BASE}/s/test-shop"
+    monkeypatch.setattr(settings, "MIN_FREE_DISK_MB", 10 ** 9)  # a floor no disk can meet = a full disk
+
+    pdf = b"%PDF-1.4 small"
+    r = requests.post(f"{base}/upload-file", files={"file": ("n.pdf", pdf, "application/pdf")})
+    assert r.status_code == 503 and r.headers["X-Upload-Limit"] == "disk" and r.headers.get("Retry-After"), (r.status_code, r.text)
+    assert "try again" in r.json()["detail"]
+    r = requests.post(f"{base}/upload-chunk/init", json={"filename": "n.pdf", "total_size": 10})
+    assert r.status_code == 503 and r.headers["X-Upload-Limit"] == "disk"
+
+    # what is already on the server is untouched: the file can be read, and an order can still be placed with it
+    st = requests.get(f"{base}/files/{ready['job_file_id']}", params={"secret": ready["upload_secret"]})
+    assert st.status_code == 200 and st.json()["upload_status"] == "ready"
+    order = requests.post(f"{base}/jobs", json={
+        "customer_name": "Disk Full", "customer_phone": "9876500001", "payment_method": "counter", "files": [ready],
+    })
+    assert order.status_code == 200, order.text
+    assert requests.get(f"{base}/config").status_code == 200
+
+    monkeypatch.setattr(settings, "MIN_FREE_DISK_MB", 0)         # space is back: uploads work again
+    assert requests.post(f"{base}/upload-file", files={"file": ("n.pdf", pdf, "application/pdf")}).status_code == 200
+
+
+def test_a_full_disk_stops_a_chunked_upload_at_the_join_without_losing_the_parts(monkeypatch):
+    from app.config import settings
+    shop = _new_shop("diskjoin")
+    base = f"{BASE}/s/{shop['slug']}/upload-chunk"
+    import io, pypdf
+    buf = io.BytesIO(); w = pypdf.PdfWriter(); w.add_blank_page(595, 842); w.write(buf)
+    data = buf.getvalue()
+    uid = requests.post(f"{base}/init", json={"filename": "j.pdf", "total_size": len(data)}).json()["upload_id"]
+    assert requests.put(f"{base}/{uid}/0", data=data).status_code == 200
+
+    monkeypatch.setattr(settings, "MIN_FREE_DISK_MB", 10 ** 9)
+    r = requests.put(f"{base}/{uid}/1", data=b"more")             # a chunk is refused too
+    assert r.status_code == 503 and r.headers["X-Upload-Limit"] == "disk"
+    r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": 1})
+    assert r.status_code == 503 and r.headers["X-Upload-Limit"] == "disk", (r.status_code, r.text)
+
+    monkeypatch.setattr(settings, "MIN_FREE_DISK_MB", 0)          # the parts were kept: finishing now just works
+    r = requests.post(f"{base}/{uid}/complete", json={"total_chunks": 1})
+    assert r.status_code == 200, r.text
+    assert r.json()["job_file_id"]
+
+
+def test_each_shop_has_its_own_file_size_limit_and_the_page_is_told_the_real_one(monkeypatch):
+    from app.config import settings
+    from app.models import Shop
+    small, big = _new_shop("small"), _new_shop("big")
+    db = _Session()
+    try:
+        db.query(Shop).filter(Shop.id == small["id"]).update({"max_file_size_mb": 1})
+        db.query(Shop).filter(Shop.id == big["id"]).update({"max_file_size_mb": 900})
+        db.commit()
+    finally:
+        db.close()
+    assert requests.get(f"{BASE}/s/{small['slug']}/config").json()["max_file_size_mb"] == 1
+    assert requests.get(f"{BASE}/s/{big['slug']}/config").json()["max_file_size_mb"] == settings.MAX_FILE_SIZE_MB   # capped by the ceiling
+    # a new shop gets the 100 MB default
+    fresh = _new_shop("fresh")
+    assert requests.get(f"{BASE}/s/{fresh['slug']}/config").json()["max_file_size_mb"] == 100
+
+    # 2 MB file to the 1 MB shop: refused up front from the declared size, with the usual message
+    two_mb = b"%PDF-1.4 " + b"q" * (2 * 1024 * 1024)
+    r = requests.post(f"{BASE}/s/{small['slug']}/upload-file", files={"file": ("big.pdf", two_mb, "application/pdf")})
+    assert r.status_code == 400 and "max size of 1 MB" in r.json()["detail"], (r.status_code, r.text)
+    r = requests.post(f"{BASE}/s/{small['slug']}/upload-chunk/init", json={"filename": "big.pdf", "total_size": len(two_mb)})
+    assert r.status_code == 400 and "max size of 1 MB" in r.json()["detail"], (r.status_code, r.text)
+    # a file that fits is fine
+    r = requests.post(f"{BASE}/s/{small['slug']}/upload-file", files={"file": ("ok.pdf", b"%PDF-1.4 ok", "application/pdf")})
+    assert r.status_code == 200, r.text
+
+
+def test_the_upload_page_stops_retrying_when_the_server_says_quota_or_disk():
+    import pathlib
+    html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert "X-Upload-Limit" in html and "noRetry" in html
+
+
+def test_burst_of_simultaneous_single_uploads_never_freezes_the_server(monkeypatch):
+    """The quota and disk checks must not take a second database connection while the request holds one:
+    with many uploads at once that would use up the connection pool and stall everything until the pool timeout."""
+    import concurrent.futures as cf
+    import io
+    import pypdf
+    from app.routers import shop_public
+
+    # Converting 120 files is slow work that has nothing to do with this check, so skip it here.
+    monkeypatch.setattr(shop_public, "process_job_file", lambda *a, **k: None)
+    shop = _new_shop("burst2")
+    buf = io.BytesIO(); w = pypdf.PdfWriter(); w.add_blank_page(595, 842); w.write(buf)
+    pdf = buf.getvalue()
+
+    def hit(i: int) -> int:
+        return requests.post(f"{BASE}/s/{shop['slug']}/upload-file", files={"file": (f"b{i}.pdf", pdf, "application/pdf")}, timeout=25).status_code
+
+    t0 = time.time()
+    with cf.ThreadPoolExecutor(60) as ex:
+        codes = list(ex.map(hit, range(120)))
+    took = time.time() - t0
+    assert set(codes) == {200}, {c: codes.count(c) for c in set(codes)}
+    assert took < 40, f"server stalled: {took:.0f}s for 120 uploads"
+    from app import uploadguard
+    assert uploadguard.used_today("shop", shop["id"]) == 120 * len(pdf)      # every upload was counted exactly once

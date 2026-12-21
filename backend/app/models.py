@@ -1,7 +1,7 @@
 from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
+    Column, Integer, BigInteger, String, Float, Boolean, DateTime, Text, ForeignKey, Index, UniqueConstraint
 )
 from app.database import Base
 
@@ -25,8 +25,9 @@ class Shop(Base):
         String,
         default="pdf,doc,docx,ppt,pptx,xls,xlsx,odt,odp,ods,txt,csv,rtf,jpg,jpeg,png,webp,bmp,gif,tiff,zip",
     )
-    max_file_size_mb = Column(Integer, default=500)
-    max_job_size_mb = Column(Integer, default=1024)
+    # Per-shop limits. Defaults are modest on purpose; the server-wide ceiling is settings.MAX_FILE_SIZE_MB.
+    max_file_size_mb = Column(Integer, default=100)
+    max_job_size_mb = Column(Integer, default=300)
     max_files_per_job = Column(Integer, default=20)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -306,3 +307,13 @@ class PairingLockout(Base):
     failed_attempts = Column(Integer, default=0, nullable=False)
     locked_until = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
+
+
+class UploadUsage(Base):
+    """Bytes received per day, per shop and per client network: the daily upload quotas (see app/uploadguard.py)."""
+    __tablename__ = "upload_usage"
+
+    day = Column(String(10), primary_key=True)      # UTC day, YYYY-MM-DD
+    scope = Column(String(8), primary_key=True)     # "shop" or "ip"
+    key = Column(String, primary_key=True)          # the shop id, or the client network
+    bytes_used = Column(BigInteger, nullable=False, default=0)

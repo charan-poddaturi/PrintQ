@@ -18,6 +18,8 @@ class Settings(BaseSettings):
         return val
     SECRET_KEY: str = "change-me-in-production"
     UPLOAD_DIR: str = "./uploads"
+    # Server-wide ceiling for one uploaded file. Each shop has its own limit (shops.max_file_size_mb, 100 MB for a
+    # new shop); a shop can be raised towards this ceiling but never above it.
     MAX_FILE_SIZE_MB: int = 500
     MAX_JOB_SIZE_MB: int = 1024
     MAX_FILES_PER_JOB: int = 20
@@ -32,6 +34,11 @@ class Settings(BaseSettings):
     RATE_LIMIT_PAIR_SHOP_PER_MIN: int = 10
     RATE_LIMIT_JOIN_PER_HOUR: int = 30
     AUTO_DELETE_HOURS: int = 24
+    # Upload guards (they keep strangers from filling the one shared disk). 0 switches a limit off.
+    UPLOAD_DAILY_MB_PER_SHOP: int = 5000     # total received by one shop in a day (UTC day, resets 05:30 IST)
+    UPLOAD_DAILY_MB_PER_IP: int = 2000       # total received from one client network in a day, across all shops
+    MIN_FREE_DISK_MB: int = 2048             # new uploads are refused (503) when less than this is free on the upload disk
+    ABANDONED_UPLOAD_HOURS: int = 6          # half-finished chunked uploads are deleted after this many hours of silence
     # Files of a collected or cancelled order are deleted this many minutes after it finishes (0 = right away).
     # The wait lets the shop undo a wrong tap. Orders that never finish keep their files AUTO_DELETE_HOURS.
     FINISHED_DELETE_MINUTES: int = 10

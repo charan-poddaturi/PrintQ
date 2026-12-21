@@ -45,7 +45,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
 
 #### A. Supported File Formats & Auto-Cleanup
 - **Accepted formats:** `.pdf`, `.doc`, `.docx`, `.ppt`, `.pptx`, `.xls`, `.xlsx`, `.odt`, `.odp`, `.ods`, `.txt`, `.csv`, `.rtf`, `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.gif`, `.tiff`, `.zip`.
-- **Limits:** Default up to `500 MB` per file, `1024 MB` total per job, `20` files per order. Uses chunked uploads (`/upload-chunk/*`) cleanly for larger files.
+- **Limits:** A new shop accepts up to `100 MB` per file (raise one shop up to the server ceiling `MAX_FILE_SIZE_MB`, default `500`), `300 MB` total per order, `20` files per order. Uses chunked uploads (`/upload-chunk/*`) cleanly for larger files. To protect the shared disk, each shop can receive `5000 MB` a day, one network `2000 MB` a day, and uploads pause (503) when less than `2048 MB` of disk is free (`UPLOAD_DAILY_MB_PER_SHOP`, `UPLOAD_DAILY_MB_PER_IP`, `MIN_FREE_DISK_MB`).
 - **Privacy:** Uploaded files and converted PDFs are **not mounted publicly** and are deleted `10` minutes after an order is collected or cancelled (`FINISHED_DELETE_MINUTES=10`; the wait lets the shop undo a wrong tap), and always purged after `24` hours (`AUTO_DELETE_HOURS=24`), so a failed order can still be retried. A finished order keeps its row (reports and commission), but not its files. Thumbnails use short-lived HMAC tokens.
 
 #### B. Order Priority Queue (`Normal` / `Medium` / `Urgent`)

@@ -43,6 +43,13 @@ Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vp
   - `ENABLE_CHUNKED_UPLOAD=false` -> falls back to plain single-POST upload
   - `ENABLE_OFFLINE_QUEUE=false` -> disables dashboard action queuing
   - `ENABLE_AGENT_PREDOWNLOAD=false` -> agent downloads only at print time
+- **Upload guards** (they keep strangers from filling the one shared disk; settings in `.env`, `0` switches one off):
+  - Customer sees *"This shop has reached its upload limit for today"* (HTTP 429): the shop received `UPLOAD_DAILY_MB_PER_SHOP` MB today (default 5000). The count restarts at 05:30 IST. To let one busy day through, raise the number in `.env` and run `docker compose up -d api`.
+  - Customer sees *"Too many files have been uploaded from your network today"* (429): one network (for example a whole college Wi-Fi) sent `UPLOAD_DAILY_MB_PER_IP` MB today (default 2000). Raise it the same way if a real campus hits it.
+  - Customer sees *"The shop cannot take new files right now"* (HTTP 503) and you get a Telegram alert: less than `MIN_FREE_DISK_MB` (default 2048) is free. Orders already placed still print. Free space with section 6, and uploads resume by themselves.
+  - Today's usage: `docker compose exec db psql -U printq printq -c "SELECT scope, key, bytes_used/1048576 AS mb FROM upload_usage WHERE day = to_char(now() at time zone 'utc', 'YYYY-MM-DD') ORDER BY bytes_used DESC LIMIT 20"` (`shop` rows are shop ids, `ip` rows are networks).
+  - File size: a new shop accepts 100 MB per file. To give one shop more (up to `MAX_FILE_SIZE_MB`, default 500): `docker compose exec db psql -U printq printq -c "UPDATE shops SET max_file_size_mb = 250 WHERE slug = 'the-shop-slug'"`.
+  - Half-finished uploads (a phone that lost signal and never came back) are deleted automatically after `ABANDONED_UPLOAD_HOURS` (default 6).
 - **Rate Limits Note:** HTTP sliding-window rate limits (`backend/app/ratelimit.py`) are enforced **per Uvicorn worker process** (`--workers 2` allows up to 2x burst ceiling across workers with zero DB lock overhead), while agent pairing 5-failure lockouts are persisted in Postgres and shared across all workers.
 
 ## 3. If a Payment / UPI Confirmation Is Stuck

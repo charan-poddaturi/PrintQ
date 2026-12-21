@@ -1103,6 +1103,13 @@ if (!window.SHOP_CONFIG) {
               headers: hdrs,
               body: blob
             });
+            if ((putRes.status === 429 || putRes.status === 503) && putRes.headers.get('X-Upload-Limit')) {
+              // Daily limit reached or disk full: retrying will not help, so show the reason right away.
+              const lim = await putRes.json().catch(() => ({}));
+              const stop = new Error(lim.detail || 'Uploads are paused right now. Please try again later.');
+              stop.noRetry = true;
+              throw stop;
+            }
             if (putRes.status === 429) {
               const ra = parseInt(putRes.headers.get('Retry-After') || '2', 10) * 1000;
               await new Promise(r => setTimeout(r, Math.max(1000, ra)));
@@ -1111,6 +1118,7 @@ if (!window.SHOP_CONFIG) {
             if (!putRes.ok) throw new Error(`Upload interrupted (${putRes.status})`);
             sent = true;
           } catch (e) {
+            if (e && e.noRetry) throw e;
             lastErr = e;
             const waitMs = Math.min(8000, 800 * Math.pow(2, attempt));
             updateFileProgress(idx, uploadedFiles[idx].progress || 0, `Signal paused — retrying in ${Math.round(waitMs/1000)}s`);

@@ -23,9 +23,17 @@ Already done and verified (regression sweep S1–S7, R1–R10 all passing; 96 ba
 
 ## How to run the tests
 ```bash
-cd backend && python -m pytest tests -q       # needs LibreOffice for docx/pptx conversion tests; expected baseline: 96 passed
+cd backend && python -m pytest tests -q       # needs LibreOffice for docx/pptx conversion tests; SQLite; all must pass (256 at the time of H4)
 cd agent && python -m pytest -q               # uses a temp config, no config.ini needed; expected baseline: 5 passed
 ```
+CI (`.github/workflows/test.yml`) runs the backend suite twice, on SQLite and on PostgreSQL 16 (the production database), plus a Docker build and start-up check. To run it on PostgreSQL yourself, with two empty databases:
+```bash
+cd backend
+DATABASE_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_test \
+TEST_POSTGRES_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_race \
+python -m pytest tests -q
+```
+Write new tests so they pass on both: no SQLite-only options or SQL, and `ORDER BY` whenever a test takes "the first" row (PostgreSQL returns rows in no fixed order).
 (On Windows, `backend/tests/test_ops_scripts.py` runs bash scripts; if `bash` is missing those can fail for that reason only. Never delete or weaken tests.)
 
 ## Working rules

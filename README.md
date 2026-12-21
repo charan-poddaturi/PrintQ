@@ -174,7 +174,7 @@ printq/
 
 ### Automated checks (no printer needed)
 ```powershell
-cd backend; pytest -q            # server
+cd backend; pytest -q            # server (SQLite; CI also runs it on PostgreSQL 16, see AGENTS.md)
 cd ..; pytest agent -q           # agent (fake printers)
 python tools\netsim\browser_resilience.py   # real browser: offline upload resume, offline dashboard clicks, slow 3G
 python tools\netsim\e2e_fake_printers.py    # real server + real agent, two fake printers

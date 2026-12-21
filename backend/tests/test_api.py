@@ -35,9 +35,10 @@ from app.database import Base
 from app.models import Shop, User, PricingRule
 from app.auth import hash_password
 
+# The SQLite-only option must not be sent to PostgreSQL (CI runs this whole file on both).
 _engine = create_engine(
     os.environ["DATABASE_URL"],
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False} if os.environ["DATABASE_URL"].startswith("sqlite") else {},
 )
 _Session = sessionmaker(bind=_engine)
 
@@ -934,7 +935,7 @@ def test_seed_prod_guard_and_worker_claim(tmp_path):
 
     # Worker atomic claim picks pending JobFile cleanly once
     with _Session() as db:
-        s = db.query(Shop).first()
+        s = db.query(Shop).filter(Shop.slug == "test-shop").one()   # "first" has no order on PostgreSQL
         j = Job(shop_id=s.id, token="W-001", customer_name="Worker Test", customer_phone="9000000000", status="uploaded")
         db.add(j)
         db.flush()
@@ -1002,7 +1003,7 @@ def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
 
     # 2. Worker stale processing reaper: attempt 1 -> requeued, attempt 2 -> error
     with _Session() as db:
-        s = db.query(Shop).first()
+        s = db.query(Shop).filter(Shop.slug == "test-shop").one()   # "first" has no order on PostgreSQL
         j = Job(shop_id=s.id, token="R-001", customer_name="Reaper User", customer_phone="9000000000", status="printing")
         j.updated_at = datetime.utcnow() - timedelta(minutes=15)
         db.add(j)
@@ -1525,7 +1526,7 @@ def test_r3_no_upload_ghost_jobs_and_atomic_tokens():
 
     # 3. Same token on two different dates -> status returns the newest job
     with _Session() as db:
-        s = db.query(Shop).first()
+        s = db.query(Shop).filter(Shop.slug == "test-shop").one()   # "first" has no order on PostgreSQL
         old_j = Job(
             shop_id=s.id, token="Z-777", token_date="2020-01-01",
             customer_name="Old Cust", customer_phone="9876543222", status="collected",
@@ -1805,20 +1806,32 @@ def test_p1_hot_query_indexes_used():
     """P1: Worker pending claim, newest-first token lookup, and hourly cleanup use indexed lookups without full scans or temp sorts."""
     from sqlalchemy import text
 
+    q_worker = "SELECT id FROM job_files WHERE upload_status='pending' ORDER BY id ASC LIMIT 1"
+    q_token = "SELECT id FROM jobs WHERE shop_id=1 AND token='A-001' ORDER BY created_at DESC, id DESC"
+    q_cleanup = "SELECT id FROM jobs WHERE created_at < '2020-01-01'"
+
     with _engine.connect() as conn:
-        plan_worker = str(conn.execute(text(
-            "EXPLAIN QUERY PLAN SELECT id FROM job_files WHERE upload_status='pending' ORDER BY id ASC LIMIT 1"
-        )).fetchall())
+        if _engine.dialect.name == "postgresql":
+            # The test tables are tiny, so PostgreSQL would read them with a plain scan whatever indexes exist.
+            # Forbid that (for this transaction only) and look at which index the planner picks instead.
+            conn.execute(text("SET LOCAL enable_seqscan = off"))
+
+            def plan(sql: str) -> str:
+                return "\n".join(row[0] for row in conn.execute(text("EXPLAIN " + sql)))
+
+            plan_worker, plan_token, plan_cleanup = plan(q_worker), plan(q_token), plan(q_cleanup)
+            assert "Seq Scan" not in plan_worker and "Index" in plan_worker, plan_worker
+            assert "Seq Scan" not in plan_token and "Sort" not in plan_token and "Index" in plan_token, plan_token
+            assert "Seq Scan" not in plan_cleanup and "Index" in plan_cleanup, plan_cleanup
+            return
+
+        plan_worker = str(conn.execute(text("EXPLAIN QUERY PLAN " + q_worker)).fetchall())
         assert "SCAN job_files" not in plan_worker and "INDEX" in plan_worker, plan_worker
 
-        plan_token = str(conn.execute(text(
-            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE shop_id=1 AND token='A-001' ORDER BY created_at DESC, id DESC"
-        )).fetchall())
+        plan_token = str(conn.execute(text("EXPLAIN QUERY PLAN " + q_token)).fetchall())
         assert "USE TEMP B-TREE" not in plan_token and "INDEX" in plan_token, plan_token
 
-        plan_cleanup = str(conn.execute(text(
-            "EXPLAIN QUERY PLAN SELECT id FROM jobs WHERE created_at < '2020-01-01'"
-        )).fetchall())
+        plan_cleanup = str(conn.execute(text("EXPLAIN QUERY PLAN " + q_cleanup)).fetchall())
         assert "SCAN jobs" not in plan_cleanup and "INDEX" in plan_cleanup, plan_cleanup
 
 

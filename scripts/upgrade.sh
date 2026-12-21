@@ -50,4 +50,12 @@ docker compose run --rm migrate
 echo "[5/5] Restarting services..."
 docker compose up -d --remove-orphans
 docker compose ps
+
+# Keep the backup schedule current on servers installed before it changed (idempotent), and remind once about encryption.
+if ! ./scripts/install_cron.sh; then
+  echo "[warn] could not refresh the backup schedule; run ./scripts/install_cron.sh yourself" >&2
+fi
+if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  echo "[reminder] Backups are not encrypted yet. Run once: ./scripts/backup_key.sh"
+fi
 echo "Upgrade complete!"

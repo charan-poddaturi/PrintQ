@@ -6,6 +6,8 @@
 #                values with spaces, $, & and quotes. Never prints values.
 # printq_alert - sends "title: detail" to Telegram and/or ALERT_WEBHOOK_URL when configured.
 #                Always returns 0 so an alert problem never hides the real failure.
+# printq_notice - sends a calm "all good" note to Telegram (e.g. the monthly restore drill passed),
+#                so that silence means something is wrong. Always returns 0.
 
 load_dotenv() {
   local file="${1:-}"
@@ -43,6 +45,17 @@ printq_alert() {
   if [ -n "${ALERT_WEBHOOK_URL:-}" ]; then
     curl -fsS -m 15 -X POST "${ALERT_WEBHOOK_URL}" -H "Content-Type: application/json" \
       -d "{\"alert_key\":\"ops\",\"title\":\"${title}\",\"detail\":\"${detail//\"/\\\"}\"}" >/dev/null || true
+  fi
+  return 0
+}
+
+printq_notice() {
+  local title="$1" detail="${2:-}"
+  local msg="[PrintQ] ${title}: ${detail}"
+  echo "$msg"
+  if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+    curl -fsS -m 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+      -d "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=${msg}" >/dev/null || true
   fi
   return 0
 }

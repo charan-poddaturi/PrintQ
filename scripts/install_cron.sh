@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Installs (idempotently) the daily database backup and the weekly restore test into the
-# current user's crontab. Safe to run again; it replaces only its own lines.
+# Installs (idempotently) into the current user's crontab: the daily database backup (03:15), a daily backup
+# check (04:00: recent? intact? encrypted? off-server copy matches?) and the monthly restore drill (1st, 03:45).
+# Safe to run again; it replaces only its own lines.
 #
 #   ./scripts/install_cron.sh            install / refresh
 #   ./scripts/install_cron.sh --print    show the lines without touching the crontab
@@ -13,7 +14,8 @@ LOG="${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}"
 MODE="${1:-install}"
 
 LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
-30 3 * * 0 cd \"${ROOT}\" && bash ./scripts/restore_test.sh >> \"${LOG}\" 2>&1 ${MARK}"
+0 4 * * * cd \"${ROOT}\" && bash ./scripts/restore_test.sh --check >> \"${LOG}\" 2>&1 ${MARK}
+45 3 1 * * cd \"${ROOT}\" && bash ./scripts/restore_test.sh >> \"${LOG}\" 2>&1 ${MARK}"
 
 case "${MODE}" in
   --print) echo "${LINES}"; exit 0 ;;
@@ -37,5 +39,5 @@ crontab "${TMP}"
 if [ "${MODE}" = "--remove" ]; then
   echo "[cron] PrintQ backup schedule removed."
 else
-  echo "[cron] Installed: daily backup 03:15, weekly restore test Sunday 03:30 (server time). Log: ${LOG}"
+  echo "[cron] Installed: daily backup 03:15, daily backup check 04:00, monthly restore drill on the 1st at 03:45 (server time). Log: ${LOG}"
 fi

@@ -103,8 +103,11 @@ if [ "${HEALTHY}" != "1" ]; then
   exit 1
 fi
 
-# 6. Daily backup + weekly restore test
+# 6. Daily backup, daily backup check, monthly restore drill
 if ./scripts/install_cron.sh; then :; else say "WARNING: could not schedule backups. Run ./scripts/install_cron.sh yourself."; fi
+
+# 6b. Backup encryption key: the private half is shown ONCE below and is not kept on this server
+if ./scripts/backup_key.sh; then :; else say "WARNING: backup encryption is not set up. Run ./scripts/backup_key.sh yourself."; fi
 
 # 7. Alerts
 ALERTS="OFF"
@@ -127,7 +130,16 @@ else
   say "  Password   : (unchanged - see ADMIN_PASSWORD in .env if you never changed it)"
 fi
 say "  Phone alerts: ${ALERTS}"
-say "  Daily backup: scheduled 03:15 server time (./backups). Copy backups off this server - see docs/RUNBOOK.md."
+if grep -q '^BACKUP_AGE_RECIPIENT=' .env 2>/dev/null; then
+  say "  Backups     : daily 03:15 server time, encrypted (./backups). Keep the BACKUP KEY shown above: it is the only way to restore."
+else
+  say "  Backups     : daily 03:15 server time (./backups), NOT encrypted yet - run ./scripts/backup_key.sh."
+fi
+if grep -q '^OFFSITE_' .env 2>/dev/null; then
+  say "  Off-server  : each encrypted backup is also copied off this server (see OFFSITE_* in .env)."
+else
+  say "  Off-server  : no off-server copy yet - see docs/RUNBOOK.md, section 5."
+fi
 say ""
 say "  Next: log in, create your first shop, print its QR sheet, install the shop agent with the pairing code."
 say "=================================================="

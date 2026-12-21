@@ -32,7 +32,7 @@ Record in a simple daily log:
 3. Customer upload failures / retries reported at counter
 4. Commission ledger sum vs collected jobs GMV (`commission == sum(collected jobs)`)
 5. VPS disk % (`df -h`), RAM usage, and container restart count (`docker compose ps`)
-6. Daily backup status (`printq_YYYYMMDD.sql.gz` present & non-empty)
+6. Daily backup status (`printq_<time>.sql.gz.age` present & non-empty; the 04:00 check did not alert)
 
 ## Go / No-Go Criteria (End of Day 7)
 Launch to additional shops (**GO**) ONLY if ALL criteria pass:

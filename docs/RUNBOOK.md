@@ -9,18 +9,18 @@
    ```
    It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
    *(Telegram: message @BotFather, send `/newbot`, copy the token. Send any message to your new bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy the `chat` `id`.)*
-3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the daily backup, sends a test alert and prints your **admin password once**. Open `https://<domain>/admin`, log in, and change the password under **Change my password** (at the bottom of the page).
+3. The script creates strong random `SECRET_KEY` and `POSTGRES_PASSWORD` values in `.env` (readable only by you), sets `ENABLE_SEED=false` (no demo shop or demo passwords on a live server), starts everything, schedules the backups, creates the **backup key**, sends a test alert and prints your **admin password once** and your **backup key once**. Save the backup key in a password manager and one more safe place right away: it is not kept on the server, and without it the backups cannot be restored. Open `https://<domain>/admin`, log in, and change the password under **Change my password** (at the bottom of the page).
 4. Check these three things before onboarding a shop:
    - The test alert arrived on your phone. If not: fix `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` in `.env`, then `docker compose up -d` and re-run the test below.
    - `docker compose ps` shows every service healthy.
-   - `./scripts/backup.sh && ./scripts/restore_test.sh` prints `[restore_test] PASSED`.
+   - `./scripts/backup.sh && ./scripts/restore_test.sh` prints `[restore_test] PASSED`, and the backup file in `./backups` ends in `.sql.gz.age` (encrypted).
 5. Copy backups off the server (section 5). Then: create the first shop in the admin page, print its QR sheet, install the shop agent and pair it with the code shown.
 
 Re-test alerts any time:
 ```bash
 docker compose exec api python -c "from app.alerts import send_admin_alert as s; print('ALERT OK' if s('test','Alert test','hello') else 'ALERT NOT SENT - check .env')"
 ```
-Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vps_setup.sh`; re-install with `./scripts/install_cron.sh`, check with `crontab -l`, log in `backups/cron.log`. A failed backup or restore test alerts your phone. If the weekly restore test says "no backup file found", the daily backup is not running.
+Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/upgrade.sh`): the daily backup (03:15), a daily backup check (04:00: is the newest backup recent, intact, really encrypted, and does the off-server copy match?) and the monthly restore drill (1st of the month, 03:45). Re-install with `./scripts/install_cron.sh`, check with `crontab -l`, log in `backups/cron.log`. A failed backup, check or drill alerts your phone, and a passed monthly drill sends a short "PASSED" note: **if a month goes by without that note, something is wrong**. Every drill result is kept in `backups/restore_drill.log`. If the check says "no backup file found" or "hours old", the daily backup is not running.
 
 ## 0b. Forgot a Password
 - **Shop owner:** open `/admin`, find the shop, press **Reset password**. A new temporary password is shown once; give it to the owner, who changes it under **Settings, Change password**. Anyone signed in with the old password is signed out.
@@ -63,17 +63,21 @@ Daily backup (03:15) and weekly restore test (Sunday 03:30) are scheduled by `vp
 
 ## 5. Backups, Upgrades & Database Migration Rollback
 - **One-command upgrade:** `./scripts/upgrade.sh` (runs `./scripts/backup.sh` first and **aborts immediately** if backup fails; pass `--first-install` only for initial empty-VPS setup).
-- **Manual backup & restore test:** `./scripts/backup.sh && ./scripts/restore_test.sh`
+- **Manual backup & restore test:** `./scripts/backup.sh && ./scripts/restore_test.sh` (quick check only: `./scripts/restore_test.sh --check`).
+- **Backups are encrypted** with [age](https://github.com/FiloSottile/age). `./scripts/backup_key.sh` (run once; `vps_setup.sh` does it for new servers) puts the public key in `.env` as `BACKUP_AGE_RECIPIENT` and shows the private key **once**. Backups are written as `printq_<time>.sql.gz.age`; no plain-text copy is ever written, and older plain backups are encrypted the next time `backup.sh` runs. The script never replaces an existing key (older backups would become unreadable). If the private key is lost, the backups cannot be restored: store it in a password manager **and** a second place. If `BACKUP_AGE_RECIPIENT` is missing, backups still run (unencrypted, local only) and the daily alert says so.
+  - On a server set up before this change: `git pull` (or `./scripts/upgrade.sh`), then run `./scripts/install_cron.sh` and `./scripts/backup_key.sh` once.
 - **Off-Server Backup Copy (required before taking real shop payments):**
-  - Never rely only on `./backups` on the same VPS disk. Set one of the following in `.env` so `./scripts/backup.sh` replicates every `.sql.gz` + `.sha256` off-server automatically:
+  - Never rely only on `./backups` on the same VPS disk. Only the **encrypted** file (plus its `.sha256`) is ever sent off the server; with no key set up, nothing is sent and `backup.sh` alerts. Set one or more of these in `.env`:
+    - **Telegram (free, nothing to install):** `OFFSITE_TELEGRAM=1` (needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`; `backup_key.sh` switches it on by itself when Telegram alerts are already set up). Works while the encrypted backup is under about 45 MB; bigger ones alert and need one of the options below.
     - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:printq-backups/prod`.
     - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/` with key-based auth.
-  - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails.
+  - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails. The daily check downloads the newest copy from the `rclone` / `rsync` target and compares it with the local file; a Telegram copy cannot be fetched back by a script, so it is not compared.
+- **Restore drill (monthly, automatic):** restores into an empty scratch database and compares the row count of **every table** with the dump itself; `shops`, `jobs` and `commission_ledger` must be present. The private key is deliberately not on the server, so by default the drill restores a fresh dump of the live database (`mode=pipeline`: proves dump and restore work). To test the stored encrypted file itself (`mode=full`), run `./scripts/restore_test.sh --key -` and paste the private key (or `--key /path/to/key.txt`); nothing is kept on the server. Do this after any key change and now and then.
 - **Rollback a bad schema migration (written rollback procedure):**
   1. Stop API & worker so no writes happen: `docker compose stop api worker`
   2. Roll back 1 migration step cleanly: `docker compose run --rm api alembic downgrade -1`
      - Notice: for `c1d2e3f4a5b6` (`uq_commission_ledger_job_id`) or `d2e3f4a5b6c7` (`idempotency_keys`), `downgrade` cleanly drops only the new constraint/table without deleting job/shop rows.
-  3. Or restore pre-upgrade `.sql.gz` dump: `gunzip -c backups/<file>.sql.gz | docker compose exec -T db psql -U printq printq`
+  3. Or restore a pre-upgrade dump (`.sql.gz.age` is encrypted: have the private key in `key.txt`; for an older plain `.sql.gz` use `gunzip -c` alone): `age -d -i key.txt backups/<file>.sql.gz.age | gunzip | docker compose exec -T db psql -U printq printq`, then delete `key.txt`
   4. Restart older code commit: `git checkout <prev-commit> && docker compose up -d --build`
 
 ## 6. If VPS Disk Alert Fires (> 80%)

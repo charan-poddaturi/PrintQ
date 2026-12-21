@@ -9,14 +9,14 @@ Short, plain-language list of what protects the site and what to do yourself. La
 - **Shop isolation**: every dashboard lookup is filtered by the signed-in user's own shop.
 - **Network**: no CORS (pages and API are the same site), HSTS on https, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options: DENY`, `nosniff`, and a Content-Security-Policy. `/docs` and `/openapi.json` are off in production. `/admin` and `/dashboard` carry `noindex`.
 - **Abuse limits**: 1 MB cap on normal requests; uploads limited per file, per chunk and per upload session; rate limits on orders, uploads, status checks, sign-ups, sign-ins and wrong shop-PC keys.
-- **Database**: PostgreSQL is only reachable from inside Docker (no published port). Backups are owner-only files.
+- **Database**: PostgreSQL is only reachable from inside Docker (no published port). Backups are owner-only files, encrypted with `age` (the private key is not on the server), and only encrypted files are ever copied off the server.
 - **Secrets**: `.env` is `chmod 600`, git-ignored, and was checked: no secret has ever been committed.
 
 ## Do these yourself
 1. After you change your admin password, remove the old `ADMIN_PASSWORD=` line from `.env` on the server (`sed -i '/^ADMIN_PASSWORD=/d' .env`), then `docker compose up -d`.
 2. Keep the server updated: `apt update && apt upgrade` monthly, and run `./scripts/upgrade.sh` for new PrintQ versions.
 3. Run `pip-audit -r backend/requirements.txt` now and then (or after each upgrade) and fix what it reports.
-4. Set up an off-server backup copy (`OFFSITE_RCLONE_TARGET` or `OFFSITE_SSH_TARGET` in `.env`).
+4. Keep the backup key (shown once by `vps_setup.sh` / `scripts/backup_key.sh`) in a password manager plus one more place, and set up an off-server backup copy (`OFFSITE_TELEGRAM=1`, `OFFSITE_RCLONE_TARGET` or `OFFSITE_SSH_TARGET` in `.env`).
 5. Turn on two-step login (2FA) on MilesWeb, GitHub and DuckDNS/your domain registrar.
 
 ## Known limits (accepted for now)

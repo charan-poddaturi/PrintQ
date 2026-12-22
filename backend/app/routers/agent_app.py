@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app import agent_release
-from app.agent_bundle import AppNotReady, build_shop_zip, server_address
+from app.agent_bundle import APP_BEING_UPDATED, AppNotReady, AppTooOld, build_shop_zip, server_address
 from app.auth import verify_agent_download
 from app.database import get_db
 from app.models import Shop
@@ -26,6 +26,8 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
         raise HTTPException(status_code=403, detail="This shop is not active yet.")
     try:
         path = build_shop_zip(shop, server_address(request), db)
+    except AppTooOld:
+        raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
         raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
     name = re.sub(r"[^A-Za-z0-9-]", "", shop.slug) or "shop"

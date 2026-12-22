@@ -403,7 +403,7 @@ def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.3.0"
+AGENT_VERSION = "1.4.0"
 _last_heartbeat = 0.0
 _cached_printer_info: list[dict] = []
 _last_printer_scan = 0.0

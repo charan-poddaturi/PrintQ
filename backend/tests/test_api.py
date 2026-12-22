@@ -4204,9 +4204,12 @@ def test_admin_page_has_no_plan_picker():
 # One download for the shop PC: the server puts this shop's address and key inside the app zip
 # ---------------------------------------------------------------------------
 
-def _fake_app_zip(path):
+def _fake_app_zip(path, version="9.9.9"):
+    """A pretend release. `version` None = built before VERSION.txt existed."""
     import zipfile
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        if version:
+            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version={version}\nsha256={'a' * 64}\nbuilt=2026-12-22T10:00:00Z\n")
         z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ-windowless-app")
         z.writestr("PrintQ-ShopPC/PrintQ-debug.exe", b"MZ-app-with-window")
         z.writestr("PrintQ-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
@@ -5614,3 +5617,46 @@ def test_h2_a_self_signup_shop_gets_no_key_until_its_pc_pairs():
     key = _pair(approved["pairing_code"])
     assert _agent_gets(key) == 200
     _forget_bad_key_guesses()
+
+
+def test_h2_an_app_that_cannot_pair_itself_is_never_handed_out_and_no_code_is_spent(monkeypatch, app_zip):
+    """An app built before this change cannot read a pairing code and would stop with an error on the shop PC."""
+    from app import agent_bundle
+    shop = _new_shop("h2-old")
+    auth = _login(shop)
+    before = _raw_shop_row(shop["id"])["pairing_code_hash"]
+    for version in ("1.3.0", None):             # an old release, and one built before VERSION.txt existed
+        agent_bundle._cache_path().unlink(missing_ok=True)
+        monkeypatch.setattr(agent_bundle, "_download", lambda url, dest, v=version: _fake_app_zip(dest, version=v))
+        r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+        assert r.status_code == 503 and "being updated" in r.json()["detail"], (version, r.text)
+    assert _raw_shop_row(shop["id"])["pairing_code_hash"] == before, "a refused download must not replace the shop's pairing code"
+
+
+def test_h2_an_old_kept_copy_is_replaced_at_once_when_a_newer_release_exists(monkeypatch, app_zip):
+    from app import agent_bundle
+    shop = _new_shop("h2-newer")
+    auth = _login(shop)
+    monkeypatch.setattr(agent_bundle, "_download", lambda url, dest: _fake_app_zip(dest, version="1.3.0"))
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).status_code == 503
+    fetched = []
+
+    def newer(url, dest):
+        fetched.append(url)
+        _fake_app_zip(dest, version="1.4.0")
+
+    monkeypatch.setattr(agent_bundle, "_download", newer)
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
+    assert r.status_code == 200 and len(fetched) == 1, "the release was rebuilt: no need to wait for the six-hour copy to expire"
+    zipped = _read_zip(requests.get(BASE + r.json()["url"]).content)
+    assert b"pairing_code" in zipped["PrintQ-ShopPC/config.ini"] and len(fetched) == 1
+
+
+def test_h2_the_first_app_that_can_pair_is_the_one_the_server_asks_for():
+    import re
+    from pathlib import Path
+    from app import agent_bundle, agent_release
+    src = (Path(__file__).resolve().parents[2] / "agent" / "agent.py").read_text(encoding="utf-8")
+    version = re.search(r'^AGENT_VERSION = "([0-9.]+)"', src, re.M).group(1)
+    assert not agent_release.is_older(version, agent_bundle.MIN_PAIRING_APP_VERSION), "agent.py must be at least the version the server requires"
+    assert "def ensure_paired" in src

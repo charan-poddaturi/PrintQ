@@ -13,6 +13,7 @@ When --base-url is omitted:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -312,7 +313,10 @@ def main() -> int:
             subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=str(backend_dir), env=env, check=True, capture_output=True)
             subprocess.run([sys.executable, "seed.py"], cwd=str(backend_dir), env=env, check=True, capture_output=True)
             conn = sqlite3.connect(db_path)
-            api_key = conn.execute("SELECT api_key FROM shops WHERE slug='test-shop'").fetchone()[0]
+            api_key = "netsim" + "0" * 58     # shop keys are stored hashed now, so give the seeded shop a key this script knows
+            conn.execute("UPDATE shops SET api_key_hash = ?, api_key_prefix = ? WHERE slug='test-shop'",
+                         (hashlib.sha256(api_key.encode()).hexdigest(), api_key[:8]))
+            conn.commit()
             conn.close()
 
             proc = subprocess.Popen(
@@ -336,11 +340,10 @@ def main() -> int:
         ).json()
         dash_token = login_r["access_token"]
         if not api_key:
-            api_key = requests.get(
-                f"http://{upstream_host}:{upstream_port}/api/dashboard/shop/settings",
-                headers={"Authorization": f"Bearer {dash_token}"},
-                timeout=10,
-            ).json()["api_key"]
+            # a running server only knows a hash of the key: pair a PC for the key (dashboard code -> /api/jobs/pair)
+            base = f"http://{upstream_host}:{upstream_port}"
+            code = requests.post(f"{base}/api/dashboard/shop/pairing-code", headers={"Authorization": f"Bearer {dash_token}"}, timeout=10).json()["pairing_code"]
+            api_key = requests.post(f"{base}/api/jobs/pair", json={"pairing_code": code}, timeout=10).json()["api_key"]
 
         cust_proxy = NetSimProxy(upstream_host, upstream_port, CUSTOMER_PROFILE)
         shop_proxy = NetSimProxy(upstream_host, upstream_port, SHOP_PROFILE)

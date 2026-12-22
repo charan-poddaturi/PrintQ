@@ -82,7 +82,10 @@ def main() -> int:
         subprocess.run([sys.executable, "seed.py"], cwd=str(backend_dir), env=env, check=True, capture_output=True)
 
         conn = sqlite3.connect(db_path)
-        api_key = conn.execute("SELECT api_key FROM shops WHERE slug='test-shop'").fetchone()[0]
+        api_key = "netsim" + "0" * 58     # shop keys are stored hashed now, so give the seeded shop a key this script knows
+        conn.execute("UPDATE shops SET api_key_hash = ?, api_key_prefix = ? WHERE slug='test-shop'",
+                     (hashlib.sha256(api_key.encode()).hexdigest(), api_key[:8]))
+        conn.commit()
         conn.close()
 
         proc = subprocess.Popen(

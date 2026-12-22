@@ -5,7 +5,8 @@ Short, plain-language list of what protects the site and what to do yourself. La
 ## What is built in
 - **Passwords**: stored as bcrypt hashes (never readable). Sign-in is limited to 8 wrong tries per account+device and 40 per device in 15 minutes.
 - **Admin page**: the admin cookie is `HttpOnly`, `SameSite=Lax`, `Secure` on https, and every change needs an `X-Requested-With` header, so another website cannot act for you.
-- **Roles**: `admin` (platform), `owner` and `staff` (a shop). Staff run the counter (queue, payments, open/close). Only owners change prices, the UPI ID, the shop's secret key, the PC app download, pairing codes and see earnings history.
+- **Roles**: `admin` (platform), `owner` and `staff` (a shop). Staff run the counter (queue, payments, open/close). Only owners change prices, the UPI ID, the PC app download, pairing codes, disconnecting the shop PC, the payment-SMS secret and see earnings history.
+- **Shop PC keys**: only a SHA-256 hash (and the first 8 characters, to tell keys apart) is stored, so a database leak or a backup does not reveal a working key. The downloaded app holds a one-time pairing code that lasts 24 hours, not a key. An owner or the admin can cut a shop PC off at once (the old key is refused immediately), and each reset is logged. The UPI payment-SMS webhook has its own secret (also stored only as a hash); neither secret opens the other's routes.
 - **Shop isolation**: every dashboard lookup is filtered by the signed-in user's own shop.
 - **Network**: no CORS (pages and API are the same site), HSTS on https, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options: DENY`, `nosniff`, and a Content-Security-Policy. `/docs` and `/openapi.json` are off in production. `/admin` and `/dashboard` carry `noindex`.
 - **Abuse limits**: 1 MB cap on normal requests; uploads limited per file, per chunk and per upload session; rate limits on orders, uploads, status checks, sign-ups, sign-ins and wrong shop-PC keys.

@@ -25,7 +25,7 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
     if not shop or not shop.is_active or getattr(shop, "signup_status", "active") != "active":
         raise HTTPException(status_code=403, detail="This shop is not active yet.")
     try:
-        path = build_shop_zip(shop, server_address(request))
+        path = build_shop_zip(shop, server_address(request), db)
     except AppNotReady:
         raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
     name = re.sub(r"[^A-Za-z0-9-]", "", shop.slug) or "shop"

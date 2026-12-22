@@ -15,9 +15,9 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from app import agentkeys
 from app.database import get_db
 from app.ratelimit import reject_bad_api_key
-from app.safecmp import safe_equal
 from app.models import Job, AuditLog, Shop
 
 upi_router = APIRouter(tags=["payments"])
@@ -34,16 +34,16 @@ def upi_notification_webhook(
     shop_slug: str,
     body: dict,
     request: Request,
-    x_api_key: str = Header(...),
+    x_webhook_secret: str = Header(""),
     db: Session = Depends(get_db),
 ):
     """
     Matches an incoming UPI payment alert (from an Android SMS / notification
     forwarder on the shop owner's phone) against open unpaid orders for that shop.
-    Protected by X-API-Key (matching Shop.api_key) and deduplicated by UTR.
+    Protected by the shop's own webhook secret in X-Webhook-Secret (not the shop PC key) and deduplicated by UTR.
     """
     shop = db.query(Shop).filter(Shop.slug == shop_slug, Shop.is_active == True).first()
-    if not shop or not safe_equal(shop.api_key or "", x_api_key):
+    if not shop or not agentkeys.webhook_secret_ok(shop, x_webhook_secret):
         reject_bad_api_key(request)
 
     raw_text = str(body.get("raw_text") or body.get("message") or "")

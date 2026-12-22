@@ -13,6 +13,7 @@ Exit code 0 = all passed.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -118,7 +119,10 @@ def main() -> int:
         subprocess.run([PY, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True, capture_output=True)
         subprocess.run([PY, "seed.py"], cwd=BACKEND, env=env, check=True, capture_output=True)
         conn = sqlite3.connect(db)
-        api_key = conn.execute("SELECT api_key FROM shops WHERE slug='test-shop'").fetchone()[0]
+        api_key = "netsim" + "0" * 58     # shop keys are stored hashed now, so give the seeded shop a key this script knows
+        conn.execute("UPDATE shops SET api_key_hash = ?, api_key_prefix = ? WHERE slug='test-shop'",
+                     (hashlib.sha256(api_key.encode()).hexdigest(), api_key[:8]))
+        conn.commit()
         conn.close()
         slog = open(t / "server.log", "w")
         server = subprocess.Popen([PY, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(PORT), "--workers", "1"],

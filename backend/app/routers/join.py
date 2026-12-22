@@ -102,7 +102,7 @@ def signup(body: dict, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="This payment ID was already used. Check the ID in your UPI app.")
 
     shop = Shop(
-        name=name, slug=_free_slug(db, name), owner_email=email, api_key=secrets.token_hex(32),
+        name=name, slug=_free_slug(db, name), owner_email=email,
         commission_pct=float(settings.PLATFORM_COMMISSION_PCT), plan="basic", is_active=False,
         signup_status="pending", owner_name=owner_name or None, owner_phone=phone,
         onboarding_fee=float(terms["fee"]), onboarding_utr=utr,

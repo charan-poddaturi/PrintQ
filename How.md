@@ -74,7 +74,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    - If the shop owner entered a **UPI ID** (e.g. `myshop@okicici`) in **Settings**, the customer gets a **"Pay ₹XX via UPI App"** button + inline **"Show UPI QR"** (`/s/{slug}/jobs/{token}/upi-qr.svg`, pre-filled exact ₹ amount and `PrintQ-{token}` remark).
    - Customer can tap **"✓ I Paid via UPI"** (switches order to `🟡 Verifying UPI` — never self-marks `paid`) or **"💵 Paying Cash"** (`POST /s/{slug}/jobs/{token}/pay-intent`, phone-verified).
 3. **Optional Auto-UPI Webhook (`POST /api/upi-webhook/{shop_slug}`):**
-   - Not shown on the owner's screen any more (to keep it simple and to keep the shop key out of sight). The endpoint still works for anyone who already uses it; the shop key is the `api_key` in the shop's `config.ini`.
+   - Not shown on the owner's screen any more (to keep it simple and to keep the shop key out of sight). The endpoint still works for anyone who already uses it, with its own secret (not the shop PC key): the owner makes it in Settings, Connect your shop PC, More, **Make a secret**.
    - Optionally use an Android SMS/notification forwarder on the counter phone (remember to **disable Android battery optimization** so the OS doesn't kill it in background). Note that SMS formats differ across banks, so keep manual **`✓ Confirm UPI`** as your primary fast fallback.
 
 ---
@@ -93,7 +93,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    - **QR Code Tab:** Download/print the counter QR poster (`GET /api/shop/{slug}/qr.png`) and stick it on the counter/desk.
    - **Queue Toolbar:** Toggle **Auto-Print** ON (prints automatically) and optionally **Auto-WhatsApp** ON.
 3. **Connect the shop PC.** On the shop PC, open `/dashboard` → **Settings → Connect your shop PC** → **Download PrintQ for this shop**. Extract the zip, double-click **PrintQ**, and click OK on the “PrintQ is connected” box. The page turns green and printers appear in **Settings → Printers**; tick the ones you use. Nothing is typed: the zip has the shop's address and key inside. You can do the same from `/admin` with the **💻 PC app** button. (Developers can run `python agent.py --setup --server URL --code CODE` instead.) Build the app once with GitHub → Actions → **Build shop PC app** → Run workflow.
-4. *(Optional, advanced)* **Auto-UPI Android Bridge:** Install an Android SMS/Notification forwarder on the shop owner's phone pointing `POST` requests to `https://your-domain.com/api/upi-webhook/{shop_slug}` with header `X-API-Key: <shop_api_key>` and JSON body `{"raw_text": "<notification text>"}`.
+4. *(Optional, advanced)* **Auto-UPI Android Bridge:** Install an Android SMS/Notification forwarder on the shop owner's phone pointing `POST` requests to `https://your-domain.com/api/upi-webhook/{shop_slug}` with header `X-Webhook-Secret: <secret from Settings, Connect your shop PC, More>` and JSON body `{"raw_text": "<notification text>"}`.
 
 ### B. Running Locally (Development / Shop Demo)
 1. **Start Backend Server:**

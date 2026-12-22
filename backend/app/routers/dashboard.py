@@ -18,11 +18,12 @@ from app.models import (
     PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
 from app import agent_release
+from app import agentkeys
 from app import printers as printer_logic
 from app import push
 from app.cleanup import all_files_deleted
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
-from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
+from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures, get_client_ip
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
@@ -574,7 +575,12 @@ def get_shop_settings(
     if _is_owner(current_user):
         # the shop's secret key, pairing and billing details are for the owner only
         settings_out.update({
-            "api_key": shop.api_key,
+            "agent_key": {
+                "set": bool(shop.api_key_hash),
+                "prefix": shop.api_key_prefix if shop.api_key_hash else None,
+                "set_at": shop.api_key_set_at.isoformat() if shop.api_key_hash and shop.api_key_set_at else None,
+            },
+            "webhook_secret_set": bool(shop.webhook_secret_hash),
             "pairing_code_active": pair_active,
             "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
             "plan": shop.plan,
@@ -745,6 +751,35 @@ def dashboard_generate_pairing_code(
         "expires_at": exp.isoformat(),
         "ttl_minutes": 15,
     }
+
+
+@router.post("/shop/agent-key/reset")
+def dashboard_reset_agent_key(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cut the shop PC off at once. Its key stops working; pairing again (Connect card) brings it back."""
+    shop = _require_owner(current_user, db)
+    agentkeys.clear_key(shop)
+    db.add(AuditLog(shop_id=shop.id, user_id=current_user.id, action="agent_key_reset", detail=json.dumps({"by": "owner"}), ip=get_client_ip(request)))
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/shop/webhook-secret")
+def dashboard_make_webhook_secret(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Make the secret for the payment-SMS forwarder on the owner's phone. Shown once; a new one replaces the old."""
+    shop = _require_owner(current_user, db)
+    secret = agentkeys.new_webhook_secret()
+    agentkeys.set_webhook_secret(shop, secret)
+    db.add(AuditLog(shop_id=shop.id, user_id=current_user.id, action="webhook_secret_made", ip=get_client_ip(request)))
+    db.commit()
+    return {"secret": secret}
 
 
 # ---------------------------------------------------------------------------

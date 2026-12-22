@@ -24,6 +24,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key")
 os.environ.setdefault("UPLOAD_DIR", "./test_uploads")
 
 TEST_API_KEY = secrets.token_hex(32)
+TEST_WEBHOOK_SECRET = secrets.token_hex(24)
 BASE = "http://127.0.0.1:8765"
 
 # ---------------------------------------------------------------------------
@@ -43,6 +44,24 @@ _engine = create_engine(
 _Session = sessionmaker(bind=_engine)
 
 
+def _restore_test_shop_key():
+    """Pairing hands out a fresh key (as it should); put the seeded shop's known key back for the tests that follow."""
+    from app import agentkeys
+    db = _Session()
+    try:
+        agentkeys.set_key(db.query(Shop).filter(Shop.slug == "test-shop").one(), TEST_API_KEY)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _pair(code: str) -> str:
+    """What a shop PC does at first start: trade a one-time code for its key."""
+    r = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code})
+    assert r.status_code == 200, r.text
+    return r.json()["api_key"]
+
+
 def _seed():
     Base.metadata.drop_all(bind=_engine)   # fresh schema every run
     Base.metadata.create_all(bind=_engine)
@@ -58,6 +77,7 @@ def _seed():
         slug="test-shop",
         owner_email="admin@printq.local",
         api_key=TEST_API_KEY,
+        webhook_secret=TEST_WEBHOOK_SECRET,
         is_active=True,
         commission_pct=5.0,
     )
@@ -877,14 +897,14 @@ def test_counter_payment_and_upi_webhook():
     # 6. Auto-UPI webhook rejects bad API key (401), matches raw SMS alert, deduplicates UTR
     assert requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
-        headers={"X-API-Key": "wrong-key"},
+        headers={"X-Webhook-Secret": "wrong-key"},
         json={"raw_text": "Credited Rs 16.50 Ref 412345678901"},
     ).status_code == 401
 
     amt_upi = f"{j_upi['total_price']:.2f}"
     r_wh = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
-        headers={"X-API-Key": TEST_API_KEY},
+        headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
         json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901 PrintQ-{j_upi['token']}"},
     )
     assert r_wh.status_code == 200
@@ -895,7 +915,7 @@ def test_counter_payment_and_upi_webhook():
     # Duplicate UTR webhook is idempotent
     r_wh2 = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
-        headers={"X-API-Key": TEST_API_KEY},
+        headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
         json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901"},
     )
     assert r_wh2.status_code == 200
@@ -1271,7 +1291,7 @@ def test_s6_upi_webhook_rejects_debit_sms():
     ):
         res = requests.post(
             f"{BASE}/api/upi-webhook/test-shop",
-            headers={"X-API-Key": TEST_API_KEY},
+            headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
             json={"raw_text": msg},
         )
         assert res.status_code == 200
@@ -1281,7 +1301,7 @@ def test_s6_upi_webhook_rejects_debit_sms():
     # Real credit SMS still matches cleanly
     res_ok = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
-        headers={"X-API-Key": TEST_API_KEY},
+        headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
         json={"raw_text": f"A/C X123 credited by Rs {amt} UTR 999888777669 PrintQ-{tok}"},
     )
     assert res_ok.status_code == 200
@@ -1984,7 +2004,8 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
     assert created_shop.status_code == 200
     sdata = created_shop.json()
     sid, slug = sdata["id"], sdata["slug"]
-    api_key = sdata["api_key"]
+    assert "api_key" not in sdata, "the admin answer must not carry a permanent key"
+    api_key = _pair(sdata["pairing_code"])
     shop_login = requests.post(
         f"{BASE}/api/dashboard/auth/login",
         json={"email": "comm-proof@printq.local", "password": sdata["temp_password"]},
@@ -2176,7 +2197,9 @@ def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
     assert pair_code.startswith("PQ-")
     paired = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": pair_code})
     assert paired.status_code == 200
-    assert paired.json()["api_key"] == TEST_API_KEY
+    assert len(paired.json()["api_key"]) == 64 and paired.json()["api_key"] != TEST_API_KEY
+    assert requests.get(f"{BASE}/api/jobs", headers={"X-API-Key": paired.json()["api_key"]}).status_code == 200
+    _restore_test_shop_key()
     assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": "PQ-1-BADCODEX"}).status_code == 401
 
 
@@ -2675,7 +2698,8 @@ def test_2_one_time_pairing_code_security():
 
     # 3. Valid code works once and is burned on first use (reuse -> 401)
     r_ok = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
-    assert r_ok.status_code == 200 and r_ok.json()["api_key"] == TEST_API_KEY
+    assert r_ok.status_code == 200 and len(r_ok.json()["api_key"]) == 64
+    _restore_test_shop_key()
     r_reuse = requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code2})
     assert r_reuse.status_code == 401, f"Reused pairing code returned {r_reuse.status_code}"
 
@@ -2869,7 +2893,7 @@ def test_2_pairing_normalization_and_per_ip_lockout():
         variant = transform(code)
         r = owner_client.post("/api/jobs/pair", json={"pairing_code": variant})
         assert r.status_code == 200, f"Variant {variant!r} of {code!r} failed: {r.status_code} {r.text}"
-        assert r.json()["api_key"] == TEST_API_KEY
+        assert len(r.json()["api_key"]) == 64
 
     # 2. Formatting mistakes (wrong length, missing prefix, invalid chars, non-ASCII) do NOT count toward lockout
     fresh_code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=dash_h).json()["pairing_code"]
@@ -2892,7 +2916,8 @@ def test_2_pairing_normalization_and_per_ip_lockout():
 
     r_owner = owner_client.post("/api/jobs/pair", json={"pairing_code": shop_code.replace("-", " ").lower()})
     assert r_owner.status_code == 200, f"Stranger blocked legitimate shop from pairing! got {r_owner.status_code} {r_owner.text}"
-    assert r_owner.json()["api_key"] == TEST_API_KEY
+    assert len(r_owner.json()["api_key"]) == 64
+    _restore_test_shop_key()
 
     ratelimit._BUCKETS.clear()
     from app.models import PairingLockout
@@ -2976,7 +3001,7 @@ def test_non_ascii_input_never_500s():
     res = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
         json={"raw_text": "nothing"},
-        headers={"X-API-Key": "é".encode("latin-1")},
+        headers={"X-Webhook-Secret": "é".encode("latin-1")},
     )
     assert res.status_code == 401, res.status_code
     # thumbnail signature
@@ -4212,7 +4237,7 @@ def _read_zip(content: bytes) -> dict:
     return {n: z.read(n) for n in z.namelist()}
 
 
-def test_shop_pc_app_zip_has_the_shops_address_and_key_inside(app_zip):
+def test_shop_pc_app_zip_has_the_shops_address_and_a_pairing_code_inside(app_zip):
     import configparser
     shop = _new_shop("pcapp")
     auth = _login(shop)
@@ -4228,7 +4253,8 @@ def test_shop_pc_app_zip_has_the_shops_address_and_key_inside(app_zip):
     assert files["PrintQ-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
     cfg = configparser.ConfigParser()
     cfg.read_string(files["PrintQ-ShopPC/config.ini"].decode())
-    assert cfg["server"]["api_key"] == shop["key"]
+    assert "api_key" not in cfg["server"] and shop["key"] not in files["PrintQ-ShopPC/config.ini"].decode()
+    assert cfg["server"]["pairing_code"].startswith(f"PQ-{shop['id']}-")
     assert cfg["server"]["url"] == BASE                       # no BASE_URL set in tests: the address the owner used
     assert cfg["agent"]["auto_collect_seconds"] == "1800" and cfg["agent"]["separator_page"] == "true"
     assert len(app_zip) == 1                                  # downloaded once ...
@@ -4258,7 +4284,8 @@ def test_admin_can_make_the_pc_app_for_any_shop_but_owners_cannot(app_zip):
     r = admin.post(f"{BASE}/api/admin/shops/{sid}/agent-download")
     assert r.status_code == 200, r.text
     files = _read_zip(requests.get(BASE + r.json()["url"]).content)
-    assert shop["key"] in files["PrintQ-ShopPC/config.ini"].decode()
+    ini = files["PrintQ-ShopPC/config.ini"].decode()
+    assert shop["key"] not in ini and f"pairing_code = PQ-{sid}-" in ini
     r = requests.post(f"{BASE}/api/admin/shops/{sid}/agent-download", headers=_login(shop))
     assert r.status_code in (401, 403)
     assert admin.post(f"{BASE}/api/admin/shops/999999/agent-download").status_code == 404
@@ -4468,6 +4495,8 @@ def test_staff_cannot_use_owner_only_controls_but_can_run_the_counter():
         ("patch", "/shop/settings", {"min_order": 5}),
         ("post", "/shop/pairing-code", None),
         ("post", "/shop/agent-download", None),
+        ("post", "/shop/agent-key/reset", None),
+        ("post", "/shop/webhook-secret", None),
         ("post", "/pricing/rules", {"color_mode": "color", "sides": "double", "paper_size": "A3", "price_per_page": 9}),
         ("put", f"/pricing/rules/{rule_id}", {"price_per_page": 99}),
         ("delete", f"/pricing/rules/{rule_id}", None),
@@ -4503,11 +4532,12 @@ def test_staff_cannot_use_owner_only_controls_but_can_run_the_counter():
     assert requests.get(f"{d}/shop/settings", headers=owner).json()["upi_id"] is None
     # ... but the shop's secret key and pairing details are for owners only
     staff_cfg = requests.get(f"{d}/shop/settings", headers=staff).json()
-    assert "api_key" not in staff_cfg and "pairing_code_active" not in staff_cfg and staff_cfg["slug"] == shop["slug"]
+    assert "agent_key" not in staff_cfg and "pairing_code_active" not in staff_cfg and staff_cfg["slug"] == shop["slug"]
     assert shop["key"] not in requests.get(f"{d}/shop/settings", headers=staff).text
 
-    # owners are unchanged: every owner-only call still works for them (and they still see the key)
-    assert requests.get(f"{d}/shop/settings", headers=owner).json()["api_key"] == shop["key"]
+    # owners are unchanged: every owner-only call still works for them (they see the start of the key, never all of it)
+    owner_cfg = requests.get(f"{d}/shop/settings", headers=owner)
+    assert owner_cfg.json()["agent_key"]["prefix"] == shop["key"][:8] and shop["key"] not in owner_cfg.text
     for method, path, body in owner_only:
         kw = {"json": body} if body is not None else {}
         r = requests.request(method, d + path, headers=owner, **kw)
@@ -4716,7 +4746,7 @@ def test_guessing_order_tokens_and_api_keys_is_slowed_down():
     codes = [requests.get(f"{BASE}/api/jobs", headers={"X-API-Key": f"wrong-{i}"}).status_code for i in range(ratelimit.BAD_KEY_LIMIT + 3)]
     assert codes[0] == 401 and codes[-1] == 429, codes
     assert requests.get(f"{BASE}/api/jobs", headers=good).status_code == 200
-    r = requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"amount": 1, "utr": "X1"}, headers={"X-API-Key": "wrong-again"})
+    r = requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"amount": 1, "utr": "X1"}, headers={"X-Webhook-Secret": "wrong-again"})
     assert r.status_code == 429
     ratelimit._BUCKETS.pop(("bad_api_key", "127.0.0.1"), None)
 
@@ -5016,7 +5046,7 @@ def test_queue_tells_the_dashboard_if_the_shop_pc_was_ever_connected():
     q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
     assert q["agent_online"] is False and q["agent_ever_connected"] is False
     hb = requests.post(f"{BASE}/api/jobs/heartbeat", json={"version": "1.0.0", "printer_names": ["HP LaserJet"]},
-                       headers={"X-Api-Key": shop["api_key"]})
+                       headers={"X-Api-Key": _pair(shop["pairing_code"])})
     assert hb.status_code == 200, hb.text
     q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth).json()
     assert q["agent_online"] is True and q["agent_ever_connected"] is True
@@ -5389,3 +5419,198 @@ def test_h6_owner_dashboard_reports_an_update_for_an_older_shop_pc():
         else:
             kept.write_bytes(backup)
         requests.post(f"{BASE}/api/jobs/heartbeat", headers=agent_h, json={"version": "1.1.0", "printer_names": ["HP LaserJet"]})
+
+
+# ===========================================================================
+# H2: shop keys are stored hashed, can be reset, and the UPI webhook has its own secret
+# ===========================================================================
+
+def _forget_bad_key_guesses():
+    from app import ratelimit
+    ratelimit._BUCKETS.pop(("bad_api_key", "127.0.0.1"), None)
+
+
+def _raw_shop_row(shop_id: int) -> dict:
+    from sqlalchemy import text
+    db = _Session()
+    try:
+        row = db.execute(text("SELECT * FROM shops WHERE id = :i"), {"i": shop_id}).mappings().one()
+        return dict(row)
+    finally:
+        db.close()
+
+
+def _agent_gets(key: str) -> int:
+    return requests.get(f"{BASE}/api/jobs", headers={"X-API-Key": key}).status_code
+
+
+def test_h2_the_database_never_holds_a_shop_key_in_the_clear():
+    import hashlib
+    shop = _new_shop("h2-hash")
+    row = _raw_shop_row(shop["id"])
+    assert "api_key" not in row, "the plain-text column must be gone"
+    assert row["api_key_hash"] == hashlib.sha256(shop["key"].encode()).hexdigest()
+    assert row["api_key_prefix"] == shop["key"][:8] and row["api_key_set_at"] is not None
+    assert shop["key"] not in repr(row)
+    assert _agent_gets(shop["key"]) == 200
+
+
+def test_h2_pairing_gives_the_pc_a_fresh_key_and_the_old_key_stops():
+    shop = _new_shop("h2-pair")
+    auth = _login(shop)
+    code = lambda: requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=auth).json()["pairing_code"]
+    first = _pair(code())
+    assert len(first) == 64 and first != shop["key"]
+    assert _agent_gets(first) == 200 and _agent_gets(shop["key"]) == 401
+    second = _pair(code())
+    assert second != first
+    assert _agent_gets(second) == 200 and _agent_gets(first) == 401
+    assert _raw_shop_row(shop["id"])["api_key_prefix"] == second[:8]
+    _forget_bad_key_guesses()
+
+
+def test_h2_reset_stops_the_old_key_at_once_is_logged_and_is_for_owners_only():
+    from app.models import AuditLog
+    shop = _new_shop("h2-reset")
+    auth = _login(shop)
+    staff = _staff_auth(shop)
+    assert _agent_gets(shop["key"]) == 200
+    assert requests.post(f"{BASE}/api/dashboard/shop/agent-key/reset", headers=staff).status_code == 403
+    assert _agent_gets(shop["key"]) == 200, "staff must not be able to cut the shop PC off"
+    r = requests.post(f"{BASE}/api/dashboard/shop/agent-key/reset", headers=auth)
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert _agent_gets(shop["key"]) == 401
+    row = _raw_shop_row(shop["id"])
+    assert row["api_key_hash"] is None and row["api_key_prefix"] is None
+    # the owner can see the PC is cut off, and a new code brings it back
+    assert requests.get(f"{BASE}/api/dashboard/shop/settings", headers=auth).json()["agent_key"] == {"set": False, "prefix": None, "set_at": None}
+    code = requests.post(f"{BASE}/api/dashboard/shop/pairing-code", headers=auth).json()["pairing_code"]
+    assert _agent_gets(_pair(code)) == 200
+    db = _Session()
+    try:
+        logged = db.query(AuditLog).filter(AuditLog.shop_id == shop["id"], AuditLog.action == "agent_key_reset").all()
+        assert len(logged) == 1 and shop["key"] not in (logged[0].detail or "")
+    finally:
+        db.close()
+    _forget_bad_key_guesses()
+
+
+def test_h2_the_owner_sees_only_the_start_of_the_key():
+    shop = _new_shop("h2-show")
+    r = requests.get(f"{BASE}/api/dashboard/shop/settings", headers=_login(shop))
+    info = r.json()["agent_key"]
+    assert info["set"] is True and info["prefix"] == shop["key"][:8] and info["set_at"]
+    assert shop["key"] not in r.text and "api_key" not in r.json()
+
+
+def test_h2_the_upi_webhook_has_its_own_secret_that_cannot_call_agent_routes():
+    import hashlib
+    shop = _new_shop("h2-hook")
+    auth = _login(shop)
+    hook = f"{BASE}/api/upi-webhook/{shop['slug']}"
+    body = {"raw_text": "A/C X1 credited by Rs 10.00 UTR 111122223333"}
+    post = lambda secret=None, **h: requests.post(hook, json=body, headers=({"X-Webhook-Secret": secret} if secret else {}) | h)
+
+    # no secret made yet: nothing opens the webhook, not even the PC key
+    assert post(shop["key"]).status_code == 401
+    assert post(**{"X-API-Key": shop["key"]}).status_code == 401
+
+    made = requests.post(f"{BASE}/api/dashboard/shop/webhook-secret", headers=auth)
+    assert made.status_code == 200, made.text
+    secret = made.json()["secret"]
+    assert len(secret) >= 32 and secret != shop["key"]
+    assert post(secret).status_code == 200
+    # the two secrets are not interchangeable
+    assert _agent_gets(secret) == 401
+    assert post(shop["key"]).status_code == 401
+    # a new secret replaces the old one, and only a hash is stored
+    newer = requests.post(f"{BASE}/api/dashboard/shop/webhook-secret", headers=auth).json()["secret"]
+    assert newer != secret and post(secret).status_code == 401 and post(newer).status_code == 200
+    row = _raw_shop_row(shop["id"])
+    assert row["webhook_secret_hash"] == hashlib.sha256(newer.encode()).hexdigest() and newer not in repr(row)
+    # resetting the PC key leaves the webhook alone
+    requests.post(f"{BASE}/api/dashboard/shop/agent-key/reset", headers=auth)
+    assert post(newer).status_code == 200
+    # another shop's secret does not open this shop's webhook
+    other = _new_shop("h2-hook2")
+    other_secret = requests.post(f"{BASE}/api/dashboard/shop/webhook-secret", headers=_login(other)).json()["secret"]
+    assert post(other_secret).status_code == 401
+    _forget_bad_key_guesses()
+
+
+def test_h2_the_seeded_test_shop_webhook_still_works_with_its_secret():
+    r = requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"raw_text": "nothing here"}, headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET})
+    assert r.status_code == 200
+    assert requests.post(f"{BASE}/api/upi-webhook/test-shop", json={"raw_text": "x"}, headers={"X-API-Key": TEST_API_KEY}).status_code == 401
+    _forget_bad_key_guesses()
+
+
+def test_h2_the_zip_carries_a_one_time_code_for_a_day_and_a_new_pc_pairs_with_it(app_zip):
+    import configparser
+    from datetime import datetime, timedelta
+    shop = _new_shop("h2-zip")
+    auth = _login(shop)
+
+    def download_code():
+        link = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).json()["url"]
+        ini = _read_zip(requests.get(BASE + link).content)["PrintQ-ShopPC/config.ini"].decode()
+        cfg = configparser.ConfigParser()
+        cfg.read_string(ini)
+        assert shop["key"] not in ini and "api_key" not in cfg["server"]
+        return cfg["server"]["pairing_code"]
+
+    code = download_code()
+    expires = _raw_shop_row(shop["id"])["pairing_code_expires_at"]
+    expires = datetime.fromisoformat(expires) if isinstance(expires, str) else expires
+    assert timedelta(hours=23) < expires - datetime.utcnow() <= timedelta(hours=24, minutes=1), "a downloaded app has a day to be opened"
+    key = _pair(code)
+    assert _agent_gets(key) == 200 and _agent_gets(shop["key"]) == 401
+    assert requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": code}).status_code == 401, "one use only"
+    # downloading again makes a new code and the earlier one stops (the newest download is the one to use)
+    stale = download_code()
+    fresh = download_code()
+    assert stale != fresh and requests.post(f"{BASE}/api/jobs/pair", json={"pairing_code": stale}).status_code == 401
+    assert _agent_gets(_pair(fresh)) == 200
+    _forget_bad_key_guesses()
+
+
+def test_h2_a_shop_made_by_the_admin_has_no_key_until_its_pc_pairs():
+    import secrets as _s
+    admin = _admin_session(_new_admin("h2"))
+    r = admin.post(f"{BASE}/api/admin/shops", json={"name": "H2 Admin Shop", "owner_email": f"h2-{_s.token_hex(3)}@printq.local", "commission_pct": 5.0})
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert "api_key" not in made and made["pairing_code"].startswith(f"PQ-{made['id']}-")
+    row = _raw_shop_row(made["id"])
+    assert row["api_key_hash"] is None
+    key = _pair(made["pairing_code"])
+    assert _agent_gets(key) == 200
+
+    # the admin can cut the shop PC off, and owners cannot use the admin route
+    owner_like = _new_shop("h2-notadmin")
+    assert requests.post(f"{BASE}/api/admin/shops/{made['id']}/agent-key/reset", headers=_login(owner_like)).status_code in (401, 403)
+    assert _agent_gets(key) == 200
+    assert admin.post(f"{BASE}/api/admin/shops/{made['id']}/agent-key/reset").status_code == 200
+    assert _agent_gets(key) == 401
+    assert admin.post(f"{BASE}/api/admin/shops/999999/agent-key/reset").status_code == 404
+    _forget_bad_key_guesses()
+
+
+def test_h2_a_self_signup_shop_gets_no_key_until_its_pc_pairs():
+    from app.models import Shop
+    admin = _platform_admin()
+    _open_signups(admin)
+    body = _signup_body("h2key")
+    r = requests.post(f"{BASE}/api/join/signup", json=body)
+    assert r.status_code == 200, r.text
+    db = _Session()
+    try:
+        shop_id = db.query(Shop).filter(Shop.slug == r.json()["slug"]).one().id
+    finally:
+        db.close()
+    assert _raw_shop_row(shop_id)["api_key_hash"] is None
+    pending = [s for s in admin.get(f"{BASE}/api/admin/signups").json() if s["slug"] == r.json()["slug"]][0]
+    approved = admin.post(f"{BASE}/api/admin/signups/{pending['id']}/approve").json()
+    key = _pair(approved["pairing_code"])
+    assert _agent_gets(key) == 200
+    _forget_bad_key_guesses()

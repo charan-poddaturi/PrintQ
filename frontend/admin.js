@@ -265,6 +265,7 @@ async function loadShops() {
           <button type="button" class="btn btn-sm btn-secondary" data-action="edit-details" data-shop-id="${Number(s.id)}">✏️ Details</button>
           <button type="button" class="btn btn-sm btn-primary" data-action="pc-app" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">💻 PC app</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-action="pc-reset" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">⛔ Disconnect PC</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="reset-pw" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔒 Reset password</button>
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
@@ -419,7 +420,7 @@ async function newPairingCode(shopId, shopName) {
     const r = await apiFetch(`${API}/api/admin/shops/${shopId}/pairing-code`, { method: 'POST' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || 'Failed to generate pairing code');
-    alert(`One-time pairing code for ${shopName} (valid 15 min, single use):\n\n${d.pairing_code}`);
+    alert(`One-time pairing code for ${shopName} (valid 15 min, single use):\n\n${d.pairing_code}\n\nThe PC that uses it becomes the shop's PC; a PC on the old key stops.`);
   } catch (e) {
     alert('Error: ' + e.message);
   }
@@ -434,6 +435,19 @@ async function downloadPcApp(shopId, shopName) {
     window.location.href = d.url;
   } catch (e) {
     alert(`Error for ${shopName}: ${e.message}`);
+  }
+}
+
+// Cut the shop PC off at once (lost or shared zip, stolen PC). It must pair again with a new code or download.
+async function resetPcKey(shopId, shopName) {
+  if (!confirm(`Disconnect the shop PC of ${shopName}?\n\nIts key stops working at once. Printing stops until the PC pairs again (Code or Download).`)) return;
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/agent-key/reset`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not disconnect the PC');
+    alert(`${shopName}: the shop PC is disconnected.`);
+  } catch (e) {
+    alert('Error: ' + e.message);
   }
 }
 
@@ -643,6 +657,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const id = Number(btn.dataset.shopId);
     if (btn.dataset.action === 'pc-app') downloadPcApp(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'pair-code') newPairingCode(id, btn.dataset.shopName || '');
+    if (btn.dataset.action === 'pc-reset') resetPcKey(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'reset-pw') resetOwnerPassword(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'save-shop') saveShopTerms(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'mark-paid') markFeePaid(id, btn.dataset.shopName || '', true);

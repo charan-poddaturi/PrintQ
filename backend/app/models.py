@@ -14,7 +14,13 @@ class Shop(Base):
     slug = Column(String, unique=True, index=True, nullable=False)
     logo_url = Column(String, nullable=True)
     is_active = Column(Boolean, default=True)
-    api_key = Column(String, unique=True, index=True, nullable=False)
+    # Shop PC key and payment-SMS webhook secret: only hashes are stored (see app/agentkeys.py). A shop whose PC has not
+    # paired yet, or whose key was reset, has no key hash and no PC can log in as it.
+    api_key_hash = Column(String, unique=True, index=True, nullable=True)
+    api_key_prefix = Column(String(8), nullable=True)
+    api_key_set_at = Column(DateTime, nullable=True)
+    webhook_secret_hash = Column(String, nullable=True)
+    webhook_secret_set_at = Column(DateTime, nullable=True)
     owner_email = Column(String, nullable=False)
     commission_pct = Column(Float, default=5.0)
     min_order = Column(Float, default=0.0)
@@ -52,6 +58,26 @@ class Shop(Base):
     onboarding_paid_at = Column(DateTime, nullable=True)
     # When the owner ticked "I agree" to the Terms and Conditions (empty = not yet).
     terms_accepted_at = Column(DateTime, nullable=True)
+
+
+    @property
+    def api_key(self):
+        raise AttributeError("A shop key is stored as a hash and cannot be read back; see app/agentkeys.py.")
+
+    @api_key.setter
+    def api_key(self, value):
+        """Shop(api_key=...) and shop.api_key = ... store the hash, so the key itself never reaches the database."""
+        from app import agentkeys
+        agentkeys.set_key(self, value)
+
+    @property
+    def webhook_secret(self):
+        raise AttributeError("A webhook secret is stored as a hash and cannot be read back; see app/agentkeys.py.")
+
+    @webhook_secret.setter
+    def webhook_secret(self, value):
+        from app import agentkeys
+        agentkeys.set_webhook_secret(self, value)
 
 
 class PlatformSetting(Base):

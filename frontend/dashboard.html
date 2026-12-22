@@ -490,6 +490,23 @@
       </ol>
       <div id="cp-update" style="display:none;font-size:13px;margin-top:12px;padding:10px 12px;border:1px solid var(--grey-300);border-radius:10px;"></div>
       <div style="font-size:12px;color:var(--grey-500);margin-top:8px;">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. <a href="/run-anyway" target="_blank" rel="noopener">One-page guide, and how to check the file</a>. This page turns green when the PC is connected, and your printers appear below.</div>
+      <details id="cp-advanced" style="display:none;margin-top:14px;font-size:13px;color:var(--grey-600);">
+        <summary style="cursor:pointer;">More: disconnect the shop PC, payment SMS</summary>
+        <div style="margin-top:10px;">
+          <div id="cp-key-info"></div>
+          <button type="button" class="btn btn-secondary" id="cp-reset" style="margin-top:8px;">Disconnect the shop PC</button>
+          <div id="cp-reset-msg" style="display:none;margin-top:8px;"></div>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--grey-200);">
+          <b>Payment SMS forwarder (optional)</b>
+          <div style="margin-top:4px;">Only if an Android app on your phone forwards bank SMS to PrintQ. Make a secret and give it to that app as the header <code>X-Webhook-Secret</code>. It is shown once. A new secret replaces the old one.</div>
+          <button type="button" class="btn btn-secondary" id="cp-secret" style="margin-top:8px;">Make a secret</button>
+          <div id="cp-secret-out" style="display:none;margin-top:8px;">
+            <input class="input" type="text" id="cp-secret-val" readonly onclick="this.select()" />
+            <div style="margin-top:4px;color:var(--red);">Copy it now. PrintQ cannot show it again.</div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="printers-card">
@@ -1789,6 +1806,7 @@
       document.getElementById('set-shop-name').value = data.name || data.shop_name || '';
       document.getElementById('set-upi-id').value    = data.upi_id || '';
       document.getElementById('set-open').checked    = !!(data.open ?? data.is_open);
+      cpShowKey(data);
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
     }
@@ -2325,6 +2343,58 @@
   }
 
   document.getElementById('cp-get').addEventListener('click', cpDownload);
+
+  /* The shop PC's key is kept by PrintQ only as a scrambled copy: owners see its first characters and can cut the PC off. */
+  function cpShowKey(data) {
+    const box = document.getElementById('cp-advanced');
+    if (!box) return;
+    if (!data || !data.agent_key) { box.style.display = 'none'; return; }   // counter staff do not get this
+    box.style.display = 'block';
+    const k = data.agent_key;
+    document.getElementById('cp-key-info').textContent = k.set
+      ? 'Your shop PC is linked. Its key starts with ' + k.prefix + ' and was made on ' + String(k.set_at || '').slice(0, 10) + '. PrintQ keeps only a scrambled copy of it.'
+      : 'No shop PC is linked right now. Download PrintQ above and open it on the shop PC.';
+    document.getElementById('cp-reset').disabled = !k.set;
+    document.getElementById('cp-secret').textContent = data.webhook_secret_set ? 'Make a new secret (replaces the old one)' : 'Make a secret';
+  }
+
+  async function cpReset() {
+    const msg = document.getElementById('cp-reset-msg');
+    if (!confirm('Disconnect the shop PC?\n\nPrinting stops until you download PrintQ again and open it on the shop PC.')) return;
+    msg.style.display = 'none';
+    try {
+      const res = await fetch('/api/dashboard/shop/agent-key/reset', { method: 'POST', headers: authHeaders() });
+      if (!res.ok) throw new Error('Could not disconnect. Please try again.');
+      msg.style.color = 'var(--grey-600)';
+      msg.textContent = 'Done. The shop PC is disconnected. Use the Download button above to connect it again.';
+      msg.style.display = 'block';
+      fetchSettings();
+      cpCheck();
+    } catch (e) {
+      msg.style.color = 'var(--red)';
+      msg.textContent = e.message;
+      msg.style.display = 'block';
+    }
+  }
+
+  async function cpMakeSecret() {
+    const out = document.getElementById('cp-secret-out');
+    try {
+      const res = await fetch('/api/dashboard/shop/webhook-secret', { method: 'POST', headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.secret) throw new Error('Could not make a secret. Please try again.');
+      const box = document.getElementById('cp-secret-val');
+      box.value = data.secret;
+      out.style.display = 'block';
+      box.select();
+      document.getElementById('cp-secret').textContent = 'Make a new secret (replaces the old one)';
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
+  document.getElementById('cp-reset').addEventListener('click', cpReset);
+  document.getElementById('cp-secret').addEventListener('click', cpMakeSecret);
 
   /* ── Unauth handler ── */
   function handleUnauth() {

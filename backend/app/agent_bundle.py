@@ -86,10 +86,22 @@ def server_address(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-def build_shop_zip(shop, server_url: str) -> Path:
-    """A temporary zip: the released app plus this shop's config.ini. The caller deletes the file."""
+# A downloaded app is usually opened within minutes, but may sit in Downloads until the next day.
+ZIP_PAIRING_TTL_MINUTES = 24 * 60
+
+
+def build_shop_zip(shop, server_url: str, db) -> Path:
+    """A temporary zip: the released app plus this shop's config.ini. The caller deletes the file.
+
+    The config carries a one-time pairing code (good for a day), never the shop's key: the app trades the code for its
+    own key the first time it starts, so a zip that is shared by WhatsApp or email holds nothing that works for long.
+    A newer download or pairing code replaces this one.
+    """
+    from app.auth import generate_pairing_code
+
+    code, _expires = generate_pairing_code(shop, db, ttl_minutes=ZIP_PAIRING_TTL_MINUTES)
     cfg = configparser.ConfigParser()
-    cfg["server"] = {"url": server_url, "api_key": shop.api_key}
+    cfg["server"] = {"url": server_url, "pairing_code": code}
     cfg["agent"] = {"poll_interval": "5", "separator_page": "true", "auto_whatsapp": "false", "auto_collect_seconds": "1800"}
     text = io.StringIO()
     cfg.write(text)

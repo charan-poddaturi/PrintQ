@@ -88,6 +88,15 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 5. A release built before this change has no `VERSION.txt`: nobody gets a notice until the workflow is run once.
 6. Not done yet (needs a database change, waits for your approval and PostgreSQL in CI): several PCs for one shop.
 
+## 5c. Shop PC keys, a lost zip, and the payment-SMS secret
+- **What is stored:** a shop PC's key is kept only as a SHA-256 hash plus its first 8 characters. Nobody, including you, can read it back; owners see only the first 8 characters (Settings, Connect your shop PC, More).
+- **How a PC gets its key:** the downloaded zip holds a one-time **pairing code** (good for 24 hours, one use), not a key. On its first start the app trades the code for its own key and saves it in `config.ini`. A zip that is shared by WhatsApp or email is useless after a day, or after the first PC used it.
+- **The last PC to pair is the shop's PC.** Pairing (a download, or a code from the dashboard or admin page) makes a new key and replaces the old one. A second PC still on the old key is refused until it pairs again. A newer download or code also replaces an unused older one: tell the owner to use the newest download.
+- **Lost zip, stolen or shared PC, or an owner who left:** owner dashboard, Settings, Connect your shop PC, More, **Disconnect the shop PC**; or the admin page, the shop's **Disconnect PC** button. The old key stops at once, the dashboard shows the shop PC as not connected, and the PC shows "cannot sign in". Reconnect with **Download** (or a **Code**) on the shop PC. Each reset is written to the audit log (`agent_key_reset`).
+- **UPI payment-SMS forwarder (optional):** it no longer uses the PC key. The owner makes its own secret (More, **Make a secret**, shown once; making another replaces it) and the phone app sends it as the header `X-Webhook-Secret`. Until a secret is made the webhook accepts nothing. Resetting the PC key does not touch the webhook secret, and the webhook secret cannot call the shop PC routes.
+- **Upgrading from an older version:** the database upgrade (`alembic upgrade head`, run by `scripts/upgrade.sh`) hashes every key already in use, so **shop PCs that are running keep working** and nobody has to do anything. Forwarders that used the old key in `X-API-Key` stop (HTTP 401) until the owner makes a secret and puts it in the phone app as `X-Webhook-Secret`.
+- **Rolling back this migration** (`alembic downgrade -1`, or restoring a dump) brings the plain `api_key` column back filled with NEW random keys, because a hash cannot be turned back into a key: **every shop PC must pair again**. Restoring a pre-upgrade dump restores the old keys instead.
+
 ## 6. If VPS Disk Alert Fires (> 80%)
 1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`
 2. Prune unused Docker build cache/images: `docker system prune -f`

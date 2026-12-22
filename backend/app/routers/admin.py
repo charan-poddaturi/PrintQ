@@ -222,8 +222,6 @@ def create_shop(
     if existing:
         raise HTTPException(status_code=409, detail=f"Slug '{slug}' already exists")
 
-    api_key = secrets.token_hex(32)
-
     # Generate a temporary password for the owner
     temp_password = _new_temp_password()
 
@@ -231,7 +229,6 @@ def create_shop(
         name=name,
         slug=slug,
         owner_email=owner_email,
-        api_key=api_key,
         commission_pct=commission_pct,
         plan=plan,
         is_active=True,
@@ -267,7 +264,6 @@ def create_shop(
         "plan": shop.plan,
         "is_active": shop.is_active,
         **_terms_out(shop),
-        "api_key": api_key,
         "pairing_code": p_code,
         "pairing_code_expires_at": p_exp.isoformat(),
         "temp_password": temp_password,
@@ -328,6 +324,25 @@ def admin_generate_pairing_code(
         "expires_at": exp.isoformat(),
         "ttl_minutes": 15,
     }
+
+
+@router.post("/shops/{shop_id}/agent-key/reset")
+def admin_reset_agent_key(
+    shop_id: int,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Cut the shop PC off at once: its key stops working until the PC pairs again (for a lost or shared zip or PC)."""
+    from app import agentkeys
+    from app.models import AuditLog
+
+    shop = db.query(Shop).filter(Shop.id == shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    agentkeys.clear_key(shop)
+    db.add(AuditLog(shop_id=shop.id, user_id=admin.id, action="agent_key_reset", detail='{"by": "admin"}'))
+    db.commit()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

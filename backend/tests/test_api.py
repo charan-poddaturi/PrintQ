@@ -5355,3 +5355,37 @@ def test_burst_of_simultaneous_single_uploads_never_freezes_the_server(monkeypat
     assert took < 40, f"server stalled: {took:.0f}s for 120 uploads"
     from app import uploadguard
     assert uploadguard.used_today("shop", shop["id"]) == 120 * len(pdf)      # every upload was counted exactly once
+
+
+def test_h6_owner_dashboard_reports_an_update_for_an_older_shop_pc():
+    """Audit H6: a shop PC running an older app version makes /api/dashboard/queue carry an update notice."""
+    import zipfile
+    from pathlib import Path
+    from app.config import settings
+
+    kept = Path(settings.UPLOAD_DIR) / "_shop_pc_app.zip"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    backup = kept.read_bytes() if kept.exists() else None
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    agent_h = {"X-Api-Key": TEST_API_KEY}
+    sha = "cd" * 32
+    try:
+        with zipfile.ZipFile(kept, "w") as z:
+            z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ")
+            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version=9.9.0\r\nsha256={sha}\r\nbuilt=2026-12-22T10:00:00Z\r\n")
+        beat = lambda v: requests.post(f"{BASE}/api/jobs/heartbeat", headers=agent_h, json={"version": v, "printer_names": ["HP LaserJet"]})
+        assert beat("1.3.0").status_code == 200
+        q = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h)
+        assert q.json()["agent_update"] == {"latest": "9.9.0", "current": "1.3.0", "sha256": sha}
+        # the same screen must not be answered 304 from a stale copy once the PC has updated
+        etag = q.headers["etag"]
+        assert beat("9.9.0").status_code == 200
+        q2 = requests.get(f"{BASE}/api/dashboard/queue", headers={**owner_h, "If-None-Match": etag})
+        assert q2.status_code == 200 and q2.json()["agent_update"] is None
+    finally:
+        if backup is None:
+            kept.unlink(missing_ok=True)
+        else:
+            kept.write_bytes(backup)
+        requests.post(f"{BASE}/api/jobs/heartbeat", headers=agent_h, json={"version": "1.1.0", "printer_names": ["HP LaserJet"]})

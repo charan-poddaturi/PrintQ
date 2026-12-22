@@ -80,6 +80,14 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
   3. Or restore a pre-upgrade dump (`.sql.gz.age` is encrypted: have the private key in `key.txt`; for an older plain `.sql.gz` use `gunzip -c` alone): `age -d -i key.txt backups/<file>.sql.gz.age | gunzip | docker compose exec -T db psql -U printq printq`, then delete `key.txt`
   4. Restart older code commit: `git checkout <prev-commit> && docker compose up -d --build`
 
+## 5b. Releasing a new shop PC app version
+1. Bump `AGENT_VERSION` in `agent/agent.py` (for example `1.3.0` to `1.4.0`) and merge it.
+2. GitHub, Actions, **Build shop PC app**, Run workflow. It builds the Windows app and publishes the zip with a `VERSION.txt` inside (version, SHA-256 of `PrintQ.exe`, build time). The release notes list both SHA-256 numbers.
+3. Nothing to configure on the server: it keeps that zip, reads `VERSION.txt` from it (checked hourly on a live server, so the notice can take up to an hour and a little more to appear), and every owner whose shop PC reports an older version sees **"A new PrintQ app is ready"** on the dashboard and in Settings, Connect your shop PC. Steps for the owner are on `/run-anyway`.
+4. The app is **not code-signed** (your decision of 20 December), so Windows shows "Run anyway". Owners get the one-page guide at `https://<your address>/run-anyway`; it also shows the published SHA-256 of `PrintQ.exe` so a careful owner can check the file with `certutil -hashfile PrintQ.exe SHA256`.
+5. A release built before this change has no `VERSION.txt`: nobody gets a notice until the workflow is run once.
+6. Not done yet (needs a database change, waits for your approval and PostgreSQL in CI): several PCs for one shop.
+
 ## 6. If VPS Disk Alert Fires (> 80%)
 1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`
 2. Prune unused Docker build cache/images: `docker system prune -f`

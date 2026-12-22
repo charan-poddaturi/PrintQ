@@ -488,7 +488,8 @@
         <li>Open the new folder and double-click <b>PrintQ</b>.</li>
         <li>A box says <b>“PrintQ is connected”</b>. Click OK. Done.</li>
       </ol>
-      <div style="font-size:12px;color:var(--grey-500);">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. This page turns green when the PC is connected, and your printers appear below.</div>
+      <div id="cp-update" style="display:none;font-size:13px;margin-top:12px;padding:10px 12px;border:1px solid var(--grey-300);border-radius:10px;"></div>
+      <div style="font-size:12px;color:var(--grey-500);margin-top:8px;">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. <a href="/run-anyway" target="_blank" rel="noopener">One-page guide, and how to check the file</a>. This page turns green when the PC is connected, and your printers appear below.</div>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="printers-card">
@@ -722,7 +723,7 @@
   const prevStatuses = new Map();
   let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
-  const pcState = { owner: false, online: null, ever: false };   // is the shop PC connected? (drives the big connect prompt)
+  const pcState = { owner: false, online: null, ever: false, update: null };   // is the shop PC connected? (drives the big connect prompt)
   let autoPrint   = false;
   let enableOfflineQueue = true;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
@@ -1064,6 +1065,7 @@
       if (typeof data.agent_online === 'boolean') {
         pcState.online = data.agent_online;
         pcState.ever = !!data.agent_ever_connected;
+        pcState.update = data.agent_update || null;      // {latest, current, sha256} when the shop PC runs an older app
         showConnectBanner();
       }
       const dot = document.getElementById('agent-dot');
@@ -1539,6 +1541,14 @@
   function showConnectBanner() {
     const el = document.getElementById('connect-banner');
     if (!el) return;
+    if (pcState.owner && pcState.online !== false && pcState.update) {     // connected, but the app on the PC is older than the newest one
+      el.classList.remove('cb-lost');
+      document.getElementById('cb-title').textContent = 'A new PrintQ app is ready (version ' + pcState.update.latest + ')';
+      document.getElementById('cb-sub').textContent = 'Your shop PC runs version ' + pcState.update.current + '. Updating takes about 2 minutes and orders keep waiting safely.';
+      document.getElementById('cb-btn').textContent = 'Update the PC app';
+      el.hidden = false;
+      return;
+    }
     if (!(pcState.owner && pcState.online === false)) { el.hidden = true; return; }   // staff, or the PC is connected
     const lost = pcState.ever;                       // it worked before, so something just needs a nudge
     el.classList.toggle('cb-lost', lost);
@@ -2264,6 +2274,15 @@
       const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
       if (!res.ok) throw new Error('x');
       const data = await res.json();
+      const upd = document.getElementById('cp-update');
+      if (upd) {
+        if (data.agent_update) {
+          upd.textContent = 'A new PrintQ app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old PrintQ (Ctrl+Shift+Esc, PrintQ, End task) and open the new one. Steps: /run-anyway';
+          upd.style.display = 'block';
+        } else {
+          upd.style.display = 'none';
+        }
+      }
       if (data.agent_online) {
         el.style.color = 'var(--green)';
         el.textContent = '✅ Shop PC connected' + (data.agent_paused ? ' (printing is paused)' : '');

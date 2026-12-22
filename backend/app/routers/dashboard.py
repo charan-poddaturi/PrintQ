@@ -17,6 +17,7 @@ from app.models import (
     Shop, Job, JobFile, User, AgentHeartbeat, AuditLog,
     PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
+from app import agent_release
 from app import printers as printer_logic
 from app import push
 from app.cleanup import all_files_deleted
@@ -191,7 +192,8 @@ def get_queue(
         f"{p['id']}:{p['name']}:{int(p['is_enabled'])}:{int(p['is_default'])}:{p['status']}:{'/'.join(p['faults'])}"
         for p in printers_out
     )
-    etag_src = f"{shop.id}|{agent_online}|{hb is not None}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}"
+    agent_update = agent_release.update_for(hb.version if hb else None)     # None unless the shop PC runs an older app (audit H6)
+    etag_src = f"{shop.id}|{agent_online}|{hb is not None}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}|{agent_update}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
@@ -200,6 +202,7 @@ def get_queue(
         "agent_online": agent_online,
         "agent_ever_connected": hb is not None,
         "agent_paused": agent_paused,
+        "agent_update": agent_update,
         "paused_reason": paused_reason,
         "stalled_jobs": stalled_jobs,
         "auto_print": auto_print,

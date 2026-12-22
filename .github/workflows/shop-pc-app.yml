@@ -44,7 +44,18 @@ jobs:
           $sumatra = Get-ChildItem sumatra -Filter "SumatraPDF*.exe" | Select-Object -First 1
           if (-not $sumatra) { throw "SumatraPDF.exe not found in the download" }
           Copy-Item $sumatra.FullName PrintQ-ShopPC/SumatraPDF.exe
+          # VERSION.txt rides inside the zip: the PrintQ server reads the newest version and the SHA-256 of PrintQ.exe from it,
+          # tells owners whose shop PC runs an older app, and shows the SHA-256 on its /run-anyway page.
+          $ver = (Select-String -Path agent/agent.py -Pattern '^AGENT_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
+          if (-not $ver) { throw "AGENT_VERSION not found in agent/agent.py" }
+          $exeSha = (Get-FileHash PrintQ-ShopPC/PrintQ.exe -Algorithm SHA256).Hash.ToLower()
+          $built = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          Set-Content -Path PrintQ-ShopPC/VERSION.txt -Value @("version=$ver", "sha256=$exeSha", "built=$built") -Encoding ascii
           Compress-Archive -Path PrintQ-ShopPC -DestinationPath PrintQ-ShopPC.zip
+          $zipSha = (Get-FileHash PrintQ-ShopPC.zip -Algorithm SHA256).Hash.ToLower()
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "EXE_SHA256=$exeSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_SHA256=$zipSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Publish as the latest release
         shell: pwsh
@@ -53,4 +64,4 @@ jobs:
         run: |
           gh release view shop-pc-app *> $null
           if ($LASTEXITCODE -eq 0) { gh release delete shop-pc-app --yes --cleanup-tag }
-          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for shop PCs. Shop owners do not download this directly: the PrintQ dashboard gives each shop its own copy with the settings inside." --target $env:GITHUB_SHA --latest
+          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for shop PCs, version $env:APP_VERSION. Shop owners do not download this directly: the PrintQ dashboard gives each shop its own copy with the settings inside. Not code-signed: Windows may show Run anyway. SHA-256 of PrintQ.exe: $env:EXE_SHA256. SHA-256 of this zip: $env:ZIP_SHA256. Check with: certutil -hashfile PrintQ.exe SHA256" --target $env:GITHUB_SHA --latest

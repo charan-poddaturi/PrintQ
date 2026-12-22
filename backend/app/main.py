@@ -52,6 +52,8 @@ def _start_cleanup_scheduler():
                 if tick % 12 == 0:
                     from app.cleanup import cleanup_old_files
                     cleanup_old_files()
+                    from app import agent_release     # hourly: is there a newer shop PC app? (own thread: a download may take a while)
+                    threading.Thread(target=agent_release.refresh, daemon=True, name="agent-release").start()
                 from app.database import SessionLocal
                 with SessionLocal() as db:
                     evaluate_health_alerts(db)
@@ -208,6 +210,12 @@ async def join_page():
 @app.get("/terms", include_in_schema=False)
 async def terms_page():
     p = FRONTEND_DIR / "terms.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
+@app.get("/run-anyway", include_in_schema=False)
+async def run_anyway_page():
+    p = FRONTEND_DIR / "run-anyway.html"
     return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 

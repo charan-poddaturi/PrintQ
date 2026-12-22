@@ -11,6 +11,7 @@
 - [ ] Complete `./docs/PAIRING_CHECKLIST.md` on the shop PC (< 5 minutes, unattended observer confirms zero config-file editing)
 - [ ] Print shop QR poster via `/admin` or `/dashboard` QR tab and tape it at the counter
 - [ ] Run `./scripts/backup.sh` and `./scripts/restore_test.sh` once to confirm backup restore passes
+- [ ] Give each pilot owner the one-page "Run anyway" guide (`/run-anyway` on the PrintQ address) before they install the shop PC app
 
 ## Adding a second printer (3 steps, 2 minutes)
 1. Plug in / install the new printer on the shop PC in Windows like any printer. Restart **PrintQ Agent** (or wait ~1 minute).

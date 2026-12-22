@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Opening the PrintQ app on Windows - PrintQ</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.6;font-size:1rem}
+  .wrap{max-width:720px;margin:0 auto;padding:20px 16px 56px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;margin-bottom:18px;text-decoration:none;color:var(--ink)}
+  .mark{width:32px;height:32px;border-radius:9px;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+  h1{font-size:1.7rem;letter-spacing:-.02em;line-height:1.2;margin-bottom:8px}
+  h2{font-size:1.2rem;letter-spacing:-.01em;margin-bottom:10px}
+  p{margin-bottom:10px;color:#27272A}
+  section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 18px;margin-bottom:16px}
+  ol{margin:0 0 10px 22px;color:#27272A}
+  li{margin-bottom:8px}
+  code,.sum{font-family:ui-monospace,Consolas,'Courier New',monospace;font-size:.9rem;background:#F4F4F5;border:1px solid var(--line);border-radius:6px;padding:2px 6px}
+  .sum{display:block;word-break:break-all;padding:10px 12px;margin:8px 0}
+  .note{background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:10px 12px;font-size:.92rem;margin:12px 0 0}
+  .mute{color:var(--mute);font-size:.9rem}
+  a{color:var(--accent)}
+  @media (min-width: 900px){.wrap{padding-top:40px}h1{font-size:2.1rem}section{padding:26px 30px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="brand" href="/"><span class="mark">P</span> PrintQ</a>
+
+  <h1>Opening the PrintQ app on Windows</h1>
+  <p>The first time you open PrintQ on the shop PC, Windows may show a blue box that says <b>Windows protected your PC</b>. This happens because the PrintQ app is not code-signed yet, so Windows does not know who made it. It does not mean the file is broken.</p>
+
+  <section>
+    <h2>If you see the blue box</h2>
+    <ol>
+      <li>Click <b>More info</b> (small text in the box).</li>
+      <li>Click <b>Run anyway</b>.</li>
+    </ol>
+    <p>You only do this once on each PC.</p>
+    <div class="note"><b>Only do this for the file you downloaded from your own PrintQ dashboard</b> (Settings, then Connect your shop PC). If someone sends you a PrintQ file in WhatsApp or by email, do not run it. Ask PrintQ first.</div>
+  </section>
+
+  <section>
+    <h2>Check the file yourself (optional, 1 minute)</h2>
+    <p>Every PrintQ app has a fingerprint (a SHA-256 number). You can check that your file has the same one as the one PrintQ published.</p>
+    <ol>
+      <li>Extract the zip and open the folder that has <b>PrintQ</b> in it.</li>
+      <li>Click the address bar at the top of that folder, type <code>cmd</code> and press Enter. A black window opens.</li>
+      <li>Type this and press Enter: <code>certutil -hashfile PrintQ.exe SHA256</code></li>
+      <li>Compare the long line of letters and numbers with this one. They must be the same:</li>
+    </ol>
+    <span class="sum" id="sum">Loading the published number...</span>
+    <p class="mute" id="ver"></p>
+  </section>
+
+  <section>
+    <h2>When PrintQ says a new app is ready</h2>
+    <p>Your dashboard shows a notice when the app on your shop PC is older than the newest one. To update, on the shop PC:</p>
+    <ol>
+      <li>Open your PrintQ dashboard, go to <b>Settings</b>, and click <b>Download PrintQ for this shop</b> again.</li>
+      <li>Close the old PrintQ: press <b>Ctrl+Shift+Esc</b>, click <b>PrintQ</b> in the list, then click <b>End task</b>.</li>
+      <li>Extract the new zip and double-click <b>PrintQ</b> in the new folder. A box says <b>PrintQ is connected</b>. Click OK.</li>
+      <li>You can delete the old folder. Orders that were waiting are printed as usual.</li>
+    </ol>
+  </section>
+
+  <p class="mute">Questions? Tell PrintQ support and we will help you on the phone.</p>
+</div>
+<script>
+(function () {
+  var sum = document.getElementById('sum'), ver = document.getElementById('ver');
+  fetch('/api/agent/release', { cache: 'no-cache' }).then(function (r) { return r.json(); }).then(function (d) {
+    if (d && d.sha256) {
+      sum.textContent = d.sha256;
+      ver.textContent = 'PrintQ.exe, app version ' + (d.version || '') + (d.built ? ' (built ' + d.built + ')' : '') + '.';
+    } else {
+      sum.textContent = 'The number for the newest app is not published yet. Ask PrintQ support.';
+    }
+  }).catch(function () {
+    sum.textContent = 'Could not load the number. Check your internet and reload this page.';
+  });
+})();
+</script>
+</body>
+</html>

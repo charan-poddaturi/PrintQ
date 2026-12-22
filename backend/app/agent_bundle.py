@@ -53,7 +53,7 @@ def base_zip() -> Path:
     if path.exists() and time.time() - path.stat().st_mtime < CACHE_HOURS * 3600:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
+    part = path.with_suffix(f".{os.getpid()}.part")   # two server workers must never write the same partial file
     try:
         _download(settings.AGENT_APP_ZIP_URL, part)
         if not zipfile.is_zipfile(part):

@@ -28,7 +28,9 @@ FINISHED_STATUSES = {"collected", "cancelled"}
 def _delete_job_file_artifacts(jf: JobFile) -> int:
     deleted = 0
     up_root = os.path.abspath(settings.UPLOAD_DIR)
-    for rel_path in [jf.stored_path, jf.pdf_path, jf.thumbnail_path]:
+    stuck = set()      # files the disk refused to delete: the row keeps pointing at them so the next sweep tries again
+    for field in ("stored_path", "pdf_path", "thumbnail_path"):
+        rel_path = getattr(jf, field)
         if not rel_path:
             continue
         abs_path = os.path.join(up_root, rel_path)
@@ -38,6 +40,7 @@ def _delete_job_file_artifacts(jf: JobFile) -> int:
                 deleted += 1
             except OSError as e:
                 logger.warning(f"Could not delete {abs_path}: {e}")
+                stuck.add(field)
     if jf.pdf_path:
         abs_pdf = os.path.join(up_root, jf.pdf_path)
         for pattern in (f"{abs_pdf}_nup*.pdf*", f"{abs_pdf}_print_*.pdf*"):
@@ -47,9 +50,14 @@ def _delete_job_file_artifacts(jf: JobFile) -> int:
                     deleted += 1
                 except OSError:
                     pass
-    jf.stored_path = ""
-    jf.pdf_path = None
-    jf.thumbnail_path = None
+    # Forget a file only when it is really gone. Forgetting one that could not be deleted would leave the customer's
+    # document on the server for good while the order says "files deleted".
+    if "stored_path" not in stuck:
+        jf.stored_path = ""
+    if "pdf_path" not in stuck:
+        jf.pdf_path = None
+    if "thumbnail_path" not in stuck:
+        jf.thumbnail_path = None
     return deleted
 
 

@@ -227,10 +227,10 @@ def parse_pairing_shop_id(code: str) -> int | None:
     return parsed[0] if parsed is not None else None
 
 
-def generate_pairing_code(shop, db) -> tuple[str, datetime]:
-    """Mint a random 8-char one-time pairing code (no look-alikes), store hashed with 15m expiry."""
+def generate_pairing_code(shop, db, ttl_minutes: int = PAIRING_TTL_MINUTES) -> tuple[str, datetime]:
+    """Mint a random 8-char one-time pairing code (no look-alikes), store hashed. 15 minutes unless told otherwise."""
     secret = "".join(secrets.choice(PAIRING_ALPHABET) for _ in range(PAIRING_SECRET_LEN))
-    expires_at = datetime.utcnow() + timedelta(minutes=PAIRING_TTL_MINUTES)
+    expires_at = datetime.utcnow() + timedelta(minutes=ttl_minutes)
     shop.pairing_code_hash = _hash_pairing_secret(shop.id, secret)
     shop.pairing_code_expires_at = expires_at
     shop.pairing_failed_attempts = 0

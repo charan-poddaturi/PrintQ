@@ -5,6 +5,8 @@ PrintQ - shop PC app
    (If Windows says "Windows protected your PC": click "More info", then "Run anyway".)
 3. A box says "PrintQ is connected". Click OK. That's all.
 
+Open PrintQ within a day of downloading it. If a box says "PrintQ needs a fresh download", download it again from your PrintQ page and use the newest one.
+
 PrintQ starts by itself whenever Windows starts. Keep this PC on during shop hours.
 Orders print by themselves. Your PrintQ page shows "Shop PC connected" in green.
 

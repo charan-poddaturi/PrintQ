@@ -7,7 +7,7 @@
 3. **[ ] Open the new folder and double-click `PrintQ`.** If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
 4. **[ ] A box says "PrintQ is connected."** Click OK. The dashboard turns green (**Shop PC connected / Printer Online**). PrintQ now starts by itself whenever Windows starts. Tape your printed **QR Sheet** at the counter!
 
-The zip already has the shop's web address and key inside, so there is no pairing code, no server address and no `config.ini` to edit. Something wrong? Open `PrintQ-debug` instead: it shows a window with what is happening.
+The zip already has the shop's web address and a one-time pairing code inside (good for 24 hours, used once), so there is nothing to type and no `config.ini` to edit: PrintQ pairs itself the first time it opens and keeps its own key. If a box says **PrintQ needs a fresh download**, the code was already used or is more than a day old: tap **Download** again and use the newest zip only. Something wrong? Open `PrintQ-debug` instead: it shows a window with what is happening.
 
 **Two or more printers?** Open the Shop Dashboard → **Settings → Printers**. Every printer on the PC is listed. Switch on the ones you want, tick what each can do (B&W / Colour / Double-sided / A4 / A3) and pick the **Main** one. Orders then go to the right printer by themselves. Virtual printers (Print to PDF, OneNote…) are switched off automatically. To send one order's file to a particular printer: open the order → **Print on**.
 

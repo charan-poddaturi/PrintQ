@@ -7,6 +7,7 @@ import math
 import os
 import pathlib
 import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -20,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, Response
 from sqlalchemy import and_, func, or_, text as sa_text
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import get_db, SessionLocal
 from app.models import (
     Shop, Job, JobFile, PricingRule, BindingOption, PaperOption,
     CommissionLedger, AuditLog
@@ -34,7 +35,8 @@ from app.safecmp import safe_equal
 from app.pricing import calculate_job_price, parse_page_range
 from app.tasks import process_job_file
 from app.config import settings
-from app.ratelimit import enforce_rate_limit
+from app.ratelimit import enforce_rate_limit, get_client_ip
+from app import uploadguard
 from app.textclean import clean_text
 from app import push
 from app.idempotency import (
@@ -91,7 +93,7 @@ def _build_shop_config(shop: Shop, db: Session) -> dict:
         name=shop.name,
         logo_url=shop.logo_url,
         accepted_file_types=shop.accepted_file_types,
-        max_file_size_mb=shop.max_file_size_mb,
+        max_file_size_mb=uploadguard.effective_max_file_mb(shop),
         max_job_size_mb=shop.max_job_size_mb,
         max_files_per_job=shop.max_files_per_job,
         min_order=shop.min_order or 0.0,
@@ -190,11 +192,11 @@ def _validate_upload_ext_and_size(shop: Shop, filename: str, size_bytes: int | N
             detail=f"File type '{ext}' not accepted. Accepted: {shop.accepted_file_types}",
         )
     if size_bytes is not None:
-        max_bytes = shop.max_file_size_mb * 1024 * 1024
-        if size_bytes > max_bytes:
+        max_mb = uploadguard.effective_max_file_mb(shop)
+        if size_bytes > max_mb * 1024 * 1024:
             raise HTTPException(
                 status_code=400,
-                detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+                detail=f"File exceeds max size of {max_mb} MB",
             )
 
 
@@ -306,6 +308,14 @@ async def upload_file(
     db: Session = Depends(get_db),
 ):
     enforce_rate_limit(request, "upload_file", settings.RATE_LIMIT_UPLOAD_PER_MIN, subject_key=f"upload:{shop_slug}")
+    ip = get_client_ip(request)
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    # Refuse a file that is too big, a full disk or a used-up quota BEFORE the body is received (own short
+    # database session, closed before we wait for a slow phone).
+    await run_in_threadpool(_precheck_upload, shop_slug, declared, ip)
     # Receive the body first: no database connection may be held while we wait for a slow phone.
     form = await request.form(max_files=3, max_fields=10)
     upload = form.get("file")
@@ -314,10 +324,23 @@ async def upload_file(
     if not isinstance(upload, StarletteUploadFile):
         raise HTTPException(status_code=422, detail="The file field must be a file")
     # The database and disk work runs in a worker thread so it never blocks other requests.
-    return await run_in_threadpool(_store_uploaded_file, shop_slug, upload, db, background_tasks)
+    return await run_in_threadpool(_store_uploaded_file, shop_slug, upload, db, background_tasks, ip)
 
 
-def _store_uploaded_file(shop_slug, upload, db: Session, background_tasks: BackgroundTasks):
+def _precheck_upload(shop_slug: str, declared_bytes: int, ip: str) -> None:
+    """Cheap refusals before a single-file upload body is read: shop closed, file too big, disk full, quota used up."""
+    with SessionLocal() as db:
+        shop = get_shop_or_404(shop_slug, db)
+        _require_open_shop(shop)
+        max_mb = uploadguard.effective_max_file_mb(shop)
+        # the form body is a little bigger than the file itself (boundaries, headers)
+        if declared_bytes > max_mb * 1024 * 1024 + 1024 * 1024:
+            raise HTTPException(status_code=400, detail=f"File exceeds max size of {max_mb} MB")
+        uploadguard.require_disk_space(declared_bytes)
+        uploadguard.check_quota(shop.id, ip, declared_bytes, db=db)
+
+
+def _store_uploaded_file(shop_slug, upload, db: Session, background_tasks: BackgroundTasks, ip: str = "unknown"):
     shop = get_shop_or_404(shop_slug, db)
     _require_open_shop(shop)
 
@@ -330,20 +353,31 @@ def _store_uploaded_file(shop_slug, upload, db: Session, background_tasks: Backg
     os.makedirs(abs_dir, exist_ok=True)
     abs_path = os.path.join(abs_dir, filename)
 
-    max_bytes = shop.max_file_size_mb * 1024 * 1024
+    max_mb = uploadguard.effective_max_file_mb(shop)
+    max_bytes = max_mb * 1024 * 1024
+    shop_id = shop.id
+    # Give the connection back while the file is written to disk (and before the quota is counted on its own
+    # short connection): a request must never hold two connections, or many uploads at once could freeze the server.
+    db.rollback()
     total_bytes = 0
     with open(abs_path, "wb") as out:
         while chunk := upload.file.read(1024 * 1024):
             total_bytes += len(chunk)
             if total_bytes > max_bytes:
                 out.close()
-                os.remove(abs_path)
-                db.rollback()
+                shutil.rmtree(abs_dir, ignore_errors=True)
                 raise HTTPException(
                     status_code=400,
-                    detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+                    detail=f"File exceeds max size of {max_mb} MB",
                 )
             out.write(chunk)
+
+    # Count what was really received (the declared size can be wrong). Over the daily quota: delete it again.
+    try:
+        uploadguard.charge(shop_id, ip, total_bytes)
+    except HTTPException:
+        shutil.rmtree(abs_dir, ignore_errors=True)
+        raise
 
     stored_path = os.path.join(rel_dir, filename)
     return _finalize_uploaded_file(db, shop, filename, stored_path, background_tasks, pub_id=pub_id)
@@ -372,6 +406,9 @@ def chunk_upload_init(
     filename = _safe_filename(body.get("filename"))
     total_size = _int_field(body, "total_size")
     _validate_upload_ext_and_size(shop, filename, total_size)
+    # Say no now, before the phone sends anything: disk nearly full, or today's quota cannot hold this file.
+    uploadguard.require_disk_space(total_size)
+    uploadguard.check_quota(shop.id, get_client_ip(request), total_size, db=db)
 
     idem_key = extract_idempotency_key(request)
     req_hash = canonical_request_hash({"shop": shop.id, "filename": filename, "total_size": total_size, "sha": body.get("file_sha256")})
@@ -390,7 +427,7 @@ def chunk_upload_init(
         "total_size": total_size,
         "chunk_size": preferred,
         "file_sha256": (str(body.get("file_sha256") or "").strip().lower() or None),
-        "max_bytes": shop.max_file_size_mb * 1024 * 1024,
+        "max_bytes": uploadguard.effective_max_file_mb(shop) * 1024 * 1024,
     }
     with open(os.path.join(chunk_dir, "meta.json"), "w", encoding="utf-8") as mf:
         json.dump(meta, mf)
@@ -456,7 +493,26 @@ async def chunk_upload_part(
     if len(data) > CHUNK_SIZE_BYTES * 2:
         raise HTTPException(status_code=400, detail="Chunk too large")
     chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
+    # Disk floor and daily quota first, on their own short connection: the request's own connection is only
+    # taken afterwards, so a chunk request never holds two connections at once.
+    await run_in_threadpool(_guard_chunk, upload_id, chunk_index, data, chunk_sha, get_client_ip(request))
     return await run_in_threadpool(_save_chunk, shop_slug, upload_id, chunk_index, data, chunk_sha, db)
+
+
+def _guard_chunk(upload_id: str, chunk_index: int, data: bytes, expected_chunk_sha: str, ip: str) -> None:
+    """Refuse a chunk (503 disk nearly full, 429 daily quota) before anything is written. Counts only new bytes."""
+    chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
+    meta_path = os.path.join(chunk_dir, "meta.json")
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail="Upload session not found")
+    with open(meta_path, "r", encoding="utf-8") as mf:
+        meta = json.load(mf)
+    if expected_chunk_sha and not safe_equal(hashlib.sha256(data).hexdigest(), expected_chunk_sha):
+        raise HTTPException(status_code=400, detail="Chunk checksum mismatch")     # a damaged chunk is not counted
+    part_path = os.path.join(chunk_dir, f"part_{chunk_index:06d}")
+    already = os.path.getsize(part_path) if os.path.exists(part_path) else 0      # a chunk sent again replaces the old one
+    uploadguard.require_disk_space(len(data))
+    uploadguard.charge(int(meta.get("shop_id") or 0), ip, max(0, len(data) - already))
 
 
 def _save_chunk(shop_slug: str, upload_id: str, chunk_index: int, data: bytes, expected_chunk_sha: str, db: Session):
@@ -501,7 +557,6 @@ def chunk_upload_complete(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
-    import shutil
     enforce_rate_limit(request, "upload_chunk", settings.RATE_LIMIT_CHUNKS_PER_MIN, subject_key=f"session:{upload_id}")
     shop = get_shop_or_404(shop_slug, db)
     if not upload_id.isalnum():
@@ -545,6 +600,16 @@ def chunk_upload_complete(
             },
         )
 
+    # Putting the parts together writes a second copy of the file while the parts still exist.
+    # If the disk cannot take it, answer 503 and keep the parts, so the phone can simply try again later.
+    try:
+        uploadguard.require_disk_space(
+            sum(os.path.getsize(os.path.join(chunk_dir, f"part_{idx:06d}")) for idx in range(total_chunks))
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+
     pub_id = uuid.uuid4().hex
     rel_dir = os.path.join(f"shop_{shop.id}", "pending", pub_id)
     abs_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), rel_dir)
@@ -565,7 +630,7 @@ def chunk_upload_complete(
                         if assembled_bytes > max_bytes:
                             raise HTTPException(
                                 status_code=400,
-                                detail=f"File exceeds max size of {shop.max_file_size_mb} MB",
+                                detail=f"File exceeds max size of {uploadguard.effective_max_file_mb(shop)} MB",
                             )
                         file_hasher.update(buf)
                         out.write(buf)
@@ -815,6 +880,17 @@ def _count_queue_ahead(db: Session, shop_id: int, job: Job) -> int:
     )
 
 
+def _tracking_numbers(db: Session, shop_id: int, job: Job) -> dict:
+    """What the customer's tracker card shows. Numbers only: the status link works with the token alone."""
+    ahead = _count_queue_ahead(db, shop_id, job)
+    return {
+        "queue_position": ahead,
+        "estimated_minutes": ahead * 5,
+        "total_pages": int(job.total_pages or 0),
+        "files_count": db.query(JobFile).filter(JobFile.job_id == job.id).count(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # POST "/jobs"
 # ---------------------------------------------------------------------------
@@ -1022,14 +1098,12 @@ def create_job(
     db.refresh(job)
 
     # Queue position computed inside the same atomic commit transaction
-    queue_position = _count_queue_ahead(db, shop.id, job)
-
     resp_data = {
         "token": token,
         "job_id": job.id,
         "total_price": total_price,
         "status": status_val,
-        "queue_position": queue_position,
+        **_tracking_numbers(db, shop.id, job),
     }
     finish_idempotent(claim, 200, resp_data)
     db.commit()
@@ -1053,9 +1127,6 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    queue_position = _count_queue_ahead(db, shop.id, job)
-    estimated_minutes = queue_position * 5
-
     out = JobStatusOut(
         token=job.token,
         status=job.status,
@@ -1063,11 +1134,13 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
         payment_status=job.payment_status or "unpaid",
         payment_method=job.payment_method,
         total_price=float(job.total_price or 0.0),
-        queue_position=queue_position,
-        estimated_minutes=estimated_minutes,
         created_at=job.created_at,
+        **_tracking_numbers(db, shop.id, job),
     )
-    etag_src = f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}:{queue_position}"
+    etag_src = (
+        f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}"
+        f":{out.queue_position}:{out.total_pages}:{out.files_count}"
+    )
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})

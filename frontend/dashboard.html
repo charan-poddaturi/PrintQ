@@ -5,34 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PrintQ — Shop Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
-  <style>
+  <link rel="stylesheet" href="/static/theme.css">
+<style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --indigo: #18181B;
-      --indigo-dark: #27272A;
-      --indigo-light: #F4F4F5;
-      --grey-50: #FAFAFA;
-      --grey-100: #F4F4F5;
-      --grey-200: #E4E4E7;
-      --grey-300: #D4D4D8;
-      --grey-400: #A1A1AA;
-      --grey-600: #52525B;
-      --grey-700: #3F3F46;
-      --grey-800: #18181B;
-      --green: #16A34A;
-      --green-dark: #15803D;
-      --green-light: #F0FDF4;
-      --red: #DC2626;
-      --red-light: #FEF2F2;
-      --amber: #D97706;
-      --amber-light: #FFFBEB;
-      --blue: #2563EB;
-      --blue-light: #EFF6FF;
-      --radius: 14px;
-      --shadow: 0 1px 2px rgba(0,0,0,.03);
-      --shadow-md: 0 8px 24px rgba(0,0,0,.06);
-    }
 
     body { font-family: system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background: var(--grey-50); color: var(--grey-800); min-height: 100vh; -webkit-font-smoothing: antialiased; }
 
@@ -56,7 +31,7 @@
     /* Header */
     .app-header {
       background: rgba(255,255,255,.92); backdrop-filter: blur(8px); color: var(--grey-800);
-      border-bottom: 1px solid var(--grey-200); padding: 0 20px;
+      border-bottom: 1px solid var(--grey-200); padding: 0 max(20px, calc((100% - 1140px) / 2));
       display: flex; align-items: center; gap: 10px; height: 56px;
       position: sticky; top: 0; z-index: 200;
     }
@@ -68,12 +43,13 @@
     }
     .agent-dot.offline { background: #EF4444; }
     .agent-label { font-size: 12px; color: var(--grey-600); font-weight: 500; }
+    .status-pair { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin-left: 10px; }
 
     /* Tabs */
     .tab-bar {
       background: #fff; border-bottom: 1px solid var(--grey-200);
       display: flex; overflow-x: auto; position: sticky; top: 56px; z-index: 100;
-      scrollbar-width: none; padding: 0 12px;
+      scrollbar-width: none; padding: 0 max(12px, calc((100% - 1140px) / 2 - 16px));
     }
     .tab-bar::-webkit-scrollbar { display: none; }
     .tab-btn {
@@ -134,13 +110,51 @@
     /* Terms agreed with PrintQ (owner only) */
     #billing-wrap { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
     #billing-wrap:empty, #billing-wrap[hidden] { display: none; }
-    .billing-due { background: var(--amber-light); border: 1px solid #FCD34D; border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .billing-due { background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
     .billing-due .amt { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
     .billing-due .lbl { font-size: 12px; color: var(--grey-600); }
     .billing-due .upi { font-weight: 600; word-break: break-all; }
     .billing-due img { width: 120px; height: 120px; background: #fff; border-radius: 10px; border: 1px solid var(--grey-200); }
     .billing-line { background: #fff; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 9px 14px; font-size: 12.5px; color: var(--grey-600); display: flex; gap: 8px 14px; align-items: center; flex-wrap: wrap; }
     @media (max-width: 600px) { #billing-wrap { padding: 12px 14px 0; } }
+
+    /* Terms strip: shown to the owner until they tap "I agree" */
+    #terms-strip { display: flex; gap: 8px 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; font-size: 13px; margin-bottom: 12px; }
+    #terms-strip[hidden] { display: none; }
+    #terms-strip a { color: var(--ink); font-weight: 600; text-decoration: underline; }
+    #terms-err { color: var(--red); font-size: 12px; flex-basis: 100%; }
+
+    /* Big "connect your shop PC" prompt: owner only, until the PC is connected. Black card, white button. */
+    #connect-banner { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
+    #connect-banner[hidden], body[data-tab="settings"] #connect-banner { display: none; }
+    #connect-banner .cb-inner { display: flex; align-items: center; justify-content: space-between; gap: 18px 28px; flex-wrap: wrap; background: var(--ink); color: #fff; border-radius: 18px; padding: 24px 28px; box-shadow: 0 12px 32px rgba(24,24,27,.22); }
+    .cb-text { flex: 1; min-width: 240px; }
+    .cb-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+    #connect-banner.cb-lost .cb-title::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--red); margin-right: 10px; vertical-align: 2px; }
+    .cb-sub { font-size: 15px; color: var(--line-strong); margin-top: 6px; line-height: 1.45; }
+    .cb-action { display: flex; align-items: center; gap: 14px; }
+    .cb-hand { font-size: 52px; line-height: 1; display: inline-block; animation: cb-nudge 1s ease-in-out infinite; }
+    .cb-btn { font-family: inherit; font-size: 22px; font-weight: 700; padding: 18px 34px; border-radius: 14px; border: none; background: #fff; color: var(--ink); cursor: pointer; animation: cb-pulse 1.8s ease-out infinite; }
+    .cb-btn:hover { background: var(--soft); }
+    .cb-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+    @keyframes cb-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(14px); } }
+    @keyframes cb-nudge-down { 0%, 100% { transform: rotate(90deg) translateX(0); } 50% { transform: rotate(90deg) translateX(14px); } }
+    @keyframes cb-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.55); } 70%, 100% { box-shadow: 0 0 0 18px rgba(255,255,255,0); } }
+    @media (max-width: 600px) {
+      #connect-banner { padding: 12px 14px 0; }
+      #connect-banner .cb-inner { padding: 20px 16px; text-align: center; }
+      .cb-title { font-size: 21px; }
+      .cb-action { flex-direction: column; width: 100%; gap: 4px; }
+      .cb-hand { font-size: 46px; transform: rotate(90deg); animation-name: cb-nudge-down; margin: 8px 0 14px; }
+      .cb-btn { width: 100%; font-size: 21px; padding: 18px 16px; }
+    }
+    #connect-card { scroll-margin-top: 130px; }
+    #connect-card.cb-flash { animation: cb-flash 2.6s ease-out 1; }
+    @keyframes cb-flash { 0%, 55% { box-shadow: 0 0 0 4px var(--ink); } 100% { box-shadow: 0 0 0 4px rgba(24,24,27,0); } }
+    @media (prefers-reduced-motion: reduce) {
+      .cb-hand, .cb-btn { animation: none !important; }
+      #connect-card.cb-flash { animation: none; box-shadow: 0 0 0 4px var(--ink); }
+    }
 
     /* Toggle switch */
     .toggle-wrap { display: flex; align-items: center; gap: 10px; }
@@ -275,9 +289,8 @@
       .tab-panel { padding: 14px; }
       .app-header { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 12px; row-gap: 6px; }
       .app-header .header-spacer { display: none; }
-      .app-header a[href^="http://127."] { display: none; }   /* Quick Print only works on the shop PC */
+      .app-header #qp-btn { display: none; }   /* Quick Print only works on the shop PC, never on a phone */
       .app-header .agent-label { font-size: 12px; }
-      #set-api-key { word-break: break-all; }
     }
   </style>
 </head>
@@ -321,24 +334,40 @@
       <div class="shop-name" id="header-shop-name">Dashboard</div>
     </div>
     <div class="header-spacer"></div>
-    <div class="agent-dot" id="link-dot" style="background:#22c55e;"></div>
-    <div class="agent-label" id="link-label" style="margin-right:10px;">Internet OK</div>
-    <div class="agent-dot" id="agent-dot"></div>
-    <div class="agent-label" id="agent-label">Agent</div>
-    <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener" class="btn btn-secondary btn-sm"
-      style="margin-left:8px;text-decoration:none;" title="Print walk-in files directly without internet">
+    <span class="status-pair"><span class="agent-dot" id="link-dot" style="background:#22c55e;"></span><span class="agent-label" id="link-label">Internet OK</span></span>
+    <span class="status-pair"><span class="agent-dot" id="agent-dot"></span><span class="agent-label" id="agent-label">Agent</span></span>
+    <button type="button" class="btn btn-secondary btn-sm" id="qp-btn" style="margin-left:8px;"
+      title="Print walk-in files straight from the shop PC">
       Quick Print
-    </a>
-    <a href="/" class="btn btn-secondary btn-sm" style="margin-left:4px;text-decoration:none;">
-      Portals
-    </a>
+    </button>
     <button class="btn btn-secondary btn-sm" id="btn-logout" style="margin-left:4px;">
       Logout
     </button>
   </div>
 
   <!-- What this shop agreed with PrintQ: fixed commission, and the setup fee until it is marked paid (owner only) -->
-  <div id="billing-wrap" hidden><div id="billing-card"></div></div>
+  <!-- Big prompt for the owner while the shop PC is not connected (the hand points at the button) -->
+  <div id="connect-banner" hidden>
+    <div class="cb-inner">
+      <div class="cb-text">
+        <div class="cb-title" id="cb-title">Connect your shop PC to start printing</div>
+        <div class="cb-sub" id="cb-sub">Do this once, on the shop's Windows PC. It takes about 2 minutes.</div>
+      </div>
+      <div class="cb-action">
+        <span class="cb-hand" aria-hidden="true">👉</span>
+        <button type="button" class="cb-btn" id="cb-btn">Connect your PC</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="billing-wrap" hidden>
+    <div id="terms-strip" hidden>
+      <span>Please read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.</span>
+      <button type="button" class="btn btn-primary btn-sm" id="terms-agree">I agree</button>
+      <div id="terms-err" hidden></div>
+    </div>
+    <div id="billing-card"></div>
+  </div>
 
   <!-- Tab bar -->
   <div class="tab-bar">
@@ -446,16 +475,6 @@
         </div>
       </div>
       <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
-
-      <div style="margin-top:20px;padding:12px;background:var(--grey-50);border:1px solid var(--grey-200);border-radius:8px;font-size:12px;">
-        <div style="font-weight:700;color:var(--grey-700);margin-bottom:4px;">📲 Auto-UPI SMS Webhook (Optional Add-On, Zero KYC)</div>
-        <div style="color:var(--grey-600);margin-bottom:6px;">Use 1-click <strong>✓ Confirm UPI / 💵 Cash</strong> in the Queue as your reliable daily flow. Optionally forward UPI bank alerts from Android (disable battery optimization for forwarder apps) to auto-confirm:</div>
-        <div style="font-family:monospace;font-size:11px;word-break:break-all;background:#fff;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;margin-bottom:6px;" id="set-webhook-url">—</div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <span style="color:var(--grey-600);">Header <code>X-API-Key</code>:</span>
-          <code id="set-api-key" style="font-size:11px;background:#fff;padding:2px 6px;border:1px solid var(--grey-200);border-radius:4px;">—</code>
-        </div>
-      </div>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="connect-card">
@@ -469,7 +488,25 @@
         <li>Open the new folder and double-click <b>PrintQ</b>.</li>
         <li>A box says <b>“PrintQ is connected”</b>. Click OK. Done.</li>
       </ol>
-      <div style="font-size:12px;color:var(--grey-500);">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. This page turns green when the PC is connected, and your printers appear below.</div>
+      <div id="cp-update" style="display:none;font-size:13px;margin-top:12px;padding:10px 12px;border:1px solid var(--grey-300);border-radius:10px;"></div>
+      <div style="font-size:12px;color:var(--grey-500);margin-top:8px;">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. <a href="/run-anyway" target="_blank" rel="noopener">One-page guide, and how to check the file</a>. This page turns green when the PC is connected, and your printers appear below.</div>
+      <details id="cp-advanced" style="display:none;margin-top:14px;font-size:13px;color:var(--grey-600);">
+        <summary style="cursor:pointer;">More: disconnect the shop PC, payment SMS</summary>
+        <div style="margin-top:10px;">
+          <div id="cp-key-info"></div>
+          <button type="button" class="btn btn-secondary" id="cp-reset" style="margin-top:8px;">Disconnect the shop PC</button>
+          <div id="cp-reset-msg" style="display:none;margin-top:8px;"></div>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--grey-200);">
+          <b>Payment SMS forwarder (optional)</b>
+          <div style="margin-top:4px;">Only if an Android app on your phone forwards bank SMS to PrintQ. Make a secret and give it to that app as the header <code>X-Webhook-Secret</code>. It is shown once. A new secret replaces the old one.</div>
+          <button type="button" class="btn btn-secondary" id="cp-secret" style="margin-top:8px;">Make a secret</button>
+          <div id="cp-secret-out" style="display:none;margin-top:8px;">
+            <input class="input" type="text" id="cp-secret-val" readonly onclick="this.select()" />
+            <div style="margin-top:4px;color:var(--red);">Copy it now. PrintQ cannot show it again.</div>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="card" style="max-width:720px;margin-top:16px;" id="printers-card">
@@ -662,6 +699,21 @@
   </div>
 
   <!-- ── Job Detail Modal ── -->
+  <div class="modal-backdrop" id="qp-dialog" role="dialog" aria-modal="true" aria-labelledby="qp-title">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-head">
+        <h3 id="qp-title" style="font-size:18px;font-weight:700;">Quick Print</h3>
+      </div>
+      <p style="color:var(--grey-700);font-size:14px;line-height:1.55;margin-bottom:10px;">Print a walk-in customer's file from a pen drive or phone, even when the internet is down.</p>
+      <p style="font-size:14px;line-height:1.55;margin-bottom:10px;"><b>Quick Print only works on the shop PC</b>, the PC where PrintQ is running. On any other device it will not open.</p>
+      <p id="qp-warn" hidden style="font-size:13px;color:var(--red);margin-bottom:10px;">PrintQ is not connected right now. Turn on the shop PC and open PrintQ there first.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
+        <a class="btn btn-primary" id="qp-open" href="http://127.0.0.1:8766/" target="_blank" rel="noopener" style="text-decoration:none;">Open Quick Print</a>
+        <button type="button" class="btn btn-secondary" id="qp-close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="job-modal">
     <div class="modal-card">
       <div class="modal-head">
@@ -672,6 +724,7 @@
     </div>
   </div>
 
+  <div style="text-align:center;padding:28px 0 36px;font-size:12px;"><a href="/terms" target="_blank" rel="noopener" style="color:var(--grey-500);">Terms and Conditions</a></div>
 </div><!-- /app-screen -->
 
 <script>
@@ -687,6 +740,7 @@
   const prevStatuses = new Map();
   let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
   let queueTimer  = null;
+  const pcState = { owner: false, online: null, ever: false, update: null };   // is the shop PC connected? (drives the big connect prompt)
   let autoPrint   = false;
   let enableOfflineQueue = true;
   let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
@@ -916,6 +970,7 @@
     const roleBadge = document.getElementById('header-role-badge');
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
 
+    pcState.owner = savedRole === 'owner';   // only the owner can set up the shop PC
     fetchBilling();
     fetchQueue();
     queueTimer = setInterval(() => { if (!document.hidden) fetchQueue(); }, 3000);
@@ -933,6 +988,7 @@
         document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('tab-' + tab).classList.add('active');
+        document.body.dataset.tab = tab;          // the big connect prompt hides itself while Settings is open
 
         if (tab === 'reports')    fetchReports();
         if (tab === 'commission') fetchCommission();
@@ -941,6 +997,13 @@
         if (tab === 'pricing')    fetchPricing();
       });
     });
+
+    document.getElementById('cb-btn').onclick = goToConnectCard;
+    document.getElementById('qp-btn').onclick = openQuickPrint;
+    document.getElementById('qp-close').onclick = closeQuickPrint;
+    document.getElementById('qp-open').onclick = closeQuickPrint;
+    document.getElementById('qp-dialog').onclick = e => { if (e.target.id === 'qp-dialog') closeQuickPrint(); };
+    document.getElementById('terms-agree').onclick = agreeToTerms;
 
     // Auto-print toggle (persisted to server)
     document.getElementById('auto-print').addEventListener('change', async e => {
@@ -1016,6 +1079,12 @@
       const jobs = Array.isArray(data) ? data : (data.jobs || []);
 
       // Update agent online indicator & persisted auto_print
+      if (typeof data.agent_online === 'boolean') {
+        pcState.online = data.agent_online;
+        pcState.ever = !!data.agent_ever_connected;
+        pcState.update = data.agent_update || null;      // {latest, current, sha256} when the shop PC runs an older app
+        showConnectBanner();
+      }
       const dot = document.getElementById('agent-dot');
       const lbl = document.getElementById('agent-label');
       if (dot && lbl && typeof data.agent_online === 'boolean') {
@@ -1292,7 +1361,7 @@
             <strong>📄 ${esc(f.original_filename)}</strong>
             ${f.has_pdf
               ? `<button class="btn btn-sm btn-secondary" onclick="openProtectedPdf(${j.id},${f.id})">View PDF</button>`
-              : '<span style="font-size:11px;color:var(--grey-400);">No PDF attached</span>'}
+              : `<span style="font-size:11px;color:var(--grey-400);">${j.files_deleted ? '🗑 Files deleted' : 'No PDF attached'}</span>`}
           </div>
           <div style="font-size:12px;color:var(--grey-700);display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:4px;">
             <span>Pages: <b>${esc(f.page_count)}</b></span>
@@ -1319,9 +1388,10 @@
           <span>Attempt: <b>#${esc(j.print_attempt || 1)}</b></span>
         </div>
         ${j.notes ? `<div class="alert alert-info">Customer Note: ${esc(j.notes)}</div>` : ''}
+        ${j.files_deleted ? '<div class="alert alert-info">🗑 Files deleted after this order finished. To print it again, the customer needs to send it again.</div>' : ''}
         ${filesHtml || '<div class="empty">No files</div>'}
         <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
-          <button class="btn btn-secondary btn-sm" onclick="triggerReprint(${j.id})">🔁 Reprint</button>
+          ${j.files_deleted ? '' : `<button class="btn btn-secondary btn-sm" onclick="triggerReprint(${j.id})">🔁 Reprint</button>`}
           <button class="btn btn-primary btn-sm" onclick="patchStatus(${j.id},'ready');closeJobModal();">✅ Mark Ready</button>
         </div>
       `;
@@ -1484,6 +1554,66 @@
     setTimeout(() => { btn.textContent = 'Copy UPI ID'; }, 2500);
   }
 
+  /* ── Big "connect your shop PC" prompt ── */
+  function showConnectBanner() {
+    const el = document.getElementById('connect-banner');
+    if (!el) return;
+    if (pcState.owner && pcState.online !== false && pcState.update) {     // connected, but the app on the PC is older than the newest one
+      el.classList.remove('cb-lost');
+      document.getElementById('cb-title').textContent = 'A new PrintQ app is ready (version ' + pcState.update.latest + ')';
+      document.getElementById('cb-sub').textContent = 'Your shop PC runs version ' + pcState.update.current + '. Updating takes about 2 minutes and orders keep waiting safely.';
+      document.getElementById('cb-btn').textContent = 'Update the PC app';
+      el.hidden = false;
+      return;
+    }
+    if (!(pcState.owner && pcState.online === false)) { el.hidden = true; return; }   // staff, or the PC is connected
+    const lost = pcState.ever;                       // it worked before, so something just needs a nudge
+    el.classList.toggle('cb-lost', lost);
+    document.getElementById('cb-title').textContent = lost ? 'Your shop PC is offline' : 'Connect your shop PC to start printing';
+    document.getElementById('cb-sub').textContent = lost
+      ? 'Turn on the shop PC and open PrintQ there. If it still does not connect, tap the button.'
+      : "Do this once, on the shop's Windows PC. It takes about 2 minutes.";
+    document.getElementById('cb-btn').textContent = lost ? 'Fix the connection' : 'Connect your PC';
+    el.hidden = false;
+  }
+
+  function openQuickPrint() {
+    document.getElementById('qp-warn').hidden = pcState.online !== false;   // known offline: say so
+    document.getElementById('qp-dialog').classList.add('open');
+    document.getElementById('qp-open').focus();
+  }
+  function closeQuickPrint() { document.getElementById('qp-dialog').classList.remove('open'); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeQuickPrint(); });
+
+  function goToConnectCard() {
+    const tab = document.querySelector('.tab-btn[data-tab="settings"]');
+    if (tab) tab.click();
+    const card = document.getElementById('connect-card');
+    if (!card) return;
+    const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+    card.classList.remove('cb-flash');
+    void card.offsetWidth;                          // restart the highlight if it is tapped twice
+    card.classList.add('cb-flash');
+  }
+
+  async function agreeToTerms() {
+    const btn = document.getElementById('terms-agree');
+    const err = document.getElementById('terms-err');
+    err.hidden = true;
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/dashboard/terms/accept', { method: 'POST', headers: authHeaders() });
+      if (!res.ok) throw new Error('x');
+      document.getElementById('terms-strip').hidden = true;
+    } catch (_) {
+      err.textContent = 'Could not save. Check your internet and tap I agree again.';
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function fetchBilling() {
     const wrap = document.getElementById('billing-wrap');
     const card = document.getElementById('billing-card');
@@ -1491,6 +1621,7 @@
       const res = await fetch('/api/dashboard/billing', { headers: authHeaders() });
       if (!res.ok) { wrap.hidden = true; return; }          // staff accounts do not see money terms
       const b = await res.json();
+      document.getElementById('terms-strip').hidden = b.terms_accepted !== false;
       const due = Number(b.fee_due || 0);
       const upi = b.upi_id || '';
       const pay = esc(upi);
@@ -1675,10 +1806,7 @@
       document.getElementById('set-shop-name').value = data.name || data.shop_name || '';
       document.getElementById('set-upi-id').value    = data.upi_id || '';
       document.getElementById('set-open').checked    = !!(data.open ?? data.is_open);
-      const whEl = document.getElementById('set-webhook-url');
-      if (whEl && data.slug) whEl.textContent = `${location.origin}/api/upi-webhook/${data.slug}`;
-      const keyEl = document.getElementById('set-api-key');
-      if (keyEl && data.api_key) keyEl.textContent = data.api_key;
+      cpShowKey(data);
     } catch(e) {
       showAlert('settings-alert', e.message, 'error');
     }
@@ -2164,6 +2292,15 @@
       const res = await fetch('/api/dashboard/queue', { headers: authHeaders() });
       if (!res.ok) throw new Error('x');
       const data = await res.json();
+      const upd = document.getElementById('cp-update');
+      if (upd) {
+        if (data.agent_update) {
+          upd.textContent = 'A new PrintQ app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old PrintQ (Ctrl+Shift+Esc, PrintQ, End task) and open the new one. Steps: /run-anyway';
+          upd.style.display = 'block';
+        } else {
+          upd.style.display = 'none';
+        }
+      }
       if (data.agent_online) {
         el.style.color = 'var(--green)';
         el.textContent = '✅ Shop PC connected' + (data.agent_paused ? ' (printing is paused)' : '');
@@ -2206,6 +2343,58 @@
   }
 
   document.getElementById('cp-get').addEventListener('click', cpDownload);
+
+  /* The shop PC's key is kept by PrintQ only as a scrambled copy: owners see its first characters and can cut the PC off. */
+  function cpShowKey(data) {
+    const box = document.getElementById('cp-advanced');
+    if (!box) return;
+    if (!data || !data.agent_key) { box.style.display = 'none'; return; }   // counter staff do not get this
+    box.style.display = 'block';
+    const k = data.agent_key;
+    document.getElementById('cp-key-info').textContent = k.set
+      ? 'Your shop PC is linked. Its key starts with ' + k.prefix + ' and was made on ' + String(k.set_at || '').slice(0, 10) + '. PrintQ keeps only a scrambled copy of it.'
+      : 'No shop PC is linked right now. Download PrintQ above and open it on the shop PC.';
+    document.getElementById('cp-reset').disabled = !k.set;
+    document.getElementById('cp-secret').textContent = data.webhook_secret_set ? 'Make a new secret (replaces the old one)' : 'Make a secret';
+  }
+
+  async function cpReset() {
+    const msg = document.getElementById('cp-reset-msg');
+    if (!confirm('Disconnect the shop PC?\n\nPrinting stops until you download PrintQ again and open it on the shop PC.')) return;
+    msg.style.display = 'none';
+    try {
+      const res = await fetch('/api/dashboard/shop/agent-key/reset', { method: 'POST', headers: authHeaders() });
+      if (!res.ok) throw new Error('Could not disconnect. Please try again.');
+      msg.style.color = 'var(--grey-600)';
+      msg.textContent = 'Done. The shop PC is disconnected. Use the Download button above to connect it again.';
+      msg.style.display = 'block';
+      fetchSettings();
+      cpCheck();
+    } catch (e) {
+      msg.style.color = 'var(--red)';
+      msg.textContent = e.message;
+      msg.style.display = 'block';
+    }
+  }
+
+  async function cpMakeSecret() {
+    const out = document.getElementById('cp-secret-out');
+    try {
+      const res = await fetch('/api/dashboard/shop/webhook-secret', { method: 'POST', headers: authHeaders() });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.secret) throw new Error('Could not make a secret. Please try again.');
+      const box = document.getElementById('cp-secret-val');
+      box.value = data.secret;
+      out.style.display = 'block';
+      box.select();
+      document.getElementById('cp-secret').textContent = 'Make a new secret (replaces the old one)';
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
+  document.getElementById('cp-reset').addEventListener('click', cpReset);
+  document.getElementById('cp-secret').addEventListener('click', cpMakeSecret);
 
   /* ── Unauth handler ── */
   function handleUnauth() {

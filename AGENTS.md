@@ -11,21 +11,29 @@ PrintQ = QR-based print-shop SaaS. Customers scan a QR → open `/s/<shop-slug>`
 1. **Simplicity is priority #1.** Shop owners are non-technical. No config files to edit, no terminal commands for owners, plain words in the UI. A shop with one printer must see **no new steps**.
 2. **Never print twice, never lose an order.** Idempotency and crash recovery matter more than speed.
 3. **Don't weaken existing security/robustness**: per-IP pairing lockout, one-time pairing codes, Quick Print localhost checks (Host/Origin/per-run token), upload secrets, `safe_equal` constant-time compares (`backend/app/safecmp.py`), idempotency keys, rate limits, request-size caps. If a change touches these, add tests.
-4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `b7c8d9e0f1a2` and work on SQLite **and** Postgres.
+4. **Alembic owns the schema.** Never use `create_all` outside tests. New migration must chain after the current head `c8d9e0f1a2b3` and work on SQLite **and** Postgres.
 5. **Every change comes with a test.** Write the failing test first, then the fix. Commit after each green step with a clear message.
 6. Do not refactor unrelated code. Do not upgrade pinned dependencies — except to fix a vulnerability reported by `pip-audit` (run the full test suite after, and say so in the commit).
 
 ## State of the project (don't redo or break these)
 
-Already done and verified (regression sweep S1–S7, R1–R10 all passing; 96 backend tests): duplicate-order race under 2 workers (idempotency keys), pairing brute-force protection, Quick Print cross-site protection, upload secrets / file-theft fix, chunked resumable uploads with SHA-256, agent outbox + pre-download, dashboard offline outbox, commission ledger only counts `collected`, structured logs + Telegram/webhook alerts, daily backup + weekly restore test scheduled by `vps_setup.sh`, first-run admin bootstrap, demo credentials hidden in production UI, non-ASCII input can no longer cause HTTP 500, page range accepts `all` and typographic dashes.
+Already done and verified (regression sweep S1–S7, R1–R10 all passing; 96 backend tests): duplicate-order race under 2 workers (idempotency keys), pairing brute-force protection, Quick Print cross-site protection, upload secrets / file-theft fix, chunked resumable uploads with SHA-256, agent outbox + pre-download, dashboard offline outbox, commission ledger only counts `collected`, structured logs + Telegram/webhook alerts, shop PC update notice, published SHA-256 and the /run-anyway guide (audit H6, the no-database-change part; several PCs per shop is NOT done), daily backup (encrypted with age, only encrypted files go off-server) + daily backup check + monthly restore drill scheduled by `vps_setup.sh` (audit H5), shop PC keys stored only as hashes, resettable, with their own webhook secret and a key-free download that pairs itself (audit H2 and A2), first-run admin bootstrap, demo credentials hidden in production UI, non-ASCII input can no longer cause HTTP 500, page range accepts `all` and typographic dashes.
 
-**Not verifiable by earlier sessions** (keep in mind, flag in your report, don't claim them): real `docker compose build/up`, Caddy HTTP/3, the Windows agent printing to a real printer / autostart, Telegram + rclone delivery, a real phone on 4G.
+**Not verifiable by earlier sessions** (keep in mind, flag in your report, don't claim them): real `docker compose build/up`, Caddy HTTP/3, the Windows agent printing to a real printer / autostart, Telegram + rclone delivery (incl. the encrypted off-server copy), a real phone on 4G.
 
 ## How to run the tests
 ```bash
-cd backend && python -m pytest tests -q       # needs LibreOffice for docx/pptx conversion tests; expected baseline: 96 passed
+cd backend && python -m pytest tests -q       # needs LibreOffice for docx/pptx conversion tests; SQLite; all must pass (256 at the time of H4)
 cd agent && python -m pytest -q               # uses a temp config, no config.ini needed; expected baseline: 5 passed
 ```
+CI (`.github/workflows/test.yml`) runs the backend suite twice, on SQLite and on PostgreSQL 16 (the production database), plus a Docker build and start-up check. To run it on PostgreSQL yourself, with two empty databases:
+```bash
+cd backend
+DATABASE_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_test \
+TEST_POSTGRES_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_race \
+python -m pytest tests -q
+```
+Write new tests so they pass on both: no SQLite-only options or SQL, and `ORDER BY` whenever a test takes "the first" row (PostgreSQL returns rows in no fixed order).
 (On Windows, `backend/tests/test_ops_scripts.py` runs bash scripts; if `bash` is missing those can fail for that reason only. Never delete or weaken tests.)
 
 ## Working rules

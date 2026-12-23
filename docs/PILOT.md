@@ -11,6 +11,7 @@
 - [ ] Complete `./docs/PAIRING_CHECKLIST.md` on the shop PC (< 5 minutes, unattended observer confirms zero config-file editing)
 - [ ] Print shop QR poster via `/admin` or `/dashboard` QR tab and tape it at the counter
 - [ ] Run `./scripts/backup.sh` and `./scripts/restore_test.sh` once to confirm backup restore passes
+- [ ] Give each pilot owner the one-page "Run anyway" guide (`/run-anyway` on the PrintQ address) before they install the shop PC app
 
 ## Adding a second printer (3 steps, 2 minutes)
 1. Plug in / install the new printer on the shop PC in Windows like any printer. Restart **PrintQ Agent** (or wait ~1 minute).
@@ -32,7 +33,7 @@ Record in a simple daily log:
 3. Customer upload failures / retries reported at counter
 4. Commission ledger sum vs collected jobs GMV (`commission == sum(collected jobs)`)
 5. VPS disk % (`df -h`), RAM usage, and container restart count (`docker compose ps`)
-6. Daily backup status (`printq_YYYYMMDD.sql.gz` present & non-empty)
+6. Daily backup status (`printq_<time>.sql.gz.age` present & non-empty; the 04:00 check did not alert)
 
 ## Go / No-Go Criteria (End of Day 7)
 Launch to additional shops (**GO**) ONLY if ALL criteria pass:

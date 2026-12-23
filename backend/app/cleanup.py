@@ -7,15 +7,22 @@ Call cleanup_old_files() from a scheduler or background thread.
 import glob
 import logging
 import os
+import shutil
+import time
 from datetime import datetime, timedelta
 
+from sqlalchemy import or_
+
 from app.database import SessionLocal
-from app.models import Job, JobFile, IdempotencyKey
+from app.models import Job, JobFile, IdempotencyKey, UploadUsage
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = {"collected", "cancelled", "failed"}
+# An order is finished when the customer has the prints (collected) or it was called off (cancelled).
+# A failed order is not finished: the shop may retry it, so its files stay until the 24-hour sweep.
+FINISHED_STATUSES = {"collected", "cancelled"}
 
 
 def _delete_job_file_artifacts(jf: JobFile) -> int:
@@ -46,8 +53,90 @@ def _delete_job_file_artifacts(jf: JobFile) -> int:
     return deleted
 
 
+def all_files_deleted(files) -> bool:
+    """True when there are files and every one of them has been deleted (nothing left to print)."""
+    files = list(files)
+    return bool(files) and all(not jf.stored_path and not jf.pdf_path for jf in files)
+
+
+def files_deleted(db, job_id: int) -> bool:
+    """True when the order had files and all of them were deleted. A file still being converted keeps its upload."""
+    return all_files_deleted(db.query(JobFile).filter(JobFile.job_id == job_id).all())
+
+
+def cleanup_finished_files() -> int:
+    """Delete the files of collected or cancelled orders once the undo period (FINISHED_DELETE_MINUTES) has passed.
+
+    The order itself stays, so reports and commission are not affected. Returns how many files were deleted.
+    Only orders from the last AUTO_DELETE_HOURS are looked at (uses the created_at index): older ones were
+    already cleared by cleanup_old_files().
+    """
+    db = SessionLocal()
+    now = datetime.utcnow()
+    cutoff = now - timedelta(minutes=settings.FINISHED_DELETE_MINUTES)
+    window_start = now - timedelta(hours=settings.AUTO_DELETE_HOURS)
+    deleted_files = 0
+    try:
+        rows = (
+            db.query(JobFile)
+            .join(Job, Job.id == JobFile.job_id)
+            .filter(
+                Job.status.in_(FINISHED_STATUSES),
+                Job.created_at >= window_start,
+                Job.updated_at < cutoff,
+                or_(JobFile.stored_path != "", JobFile.pdf_path.isnot(None), JobFile.thumbnail_path.isnot(None)),
+            )
+            .limit(500)
+            .all()
+        )
+        for jf in rows:
+            deleted_files += _delete_job_file_artifacts(jf)
+        db.commit()
+        if rows:
+            logger.info(f"Cleanup: deleted {deleted_files} files of {len(rows)} finished order files")
+    except Exception as e:
+        logger.error(f"Finished-order cleanup error: {e}", exc_info=True)
+        db.rollback()
+        deleted_files = 0
+    finally:
+        db.close()
+    return deleted_files
+
+
+def cleanup_abandoned_uploads() -> int:
+    """Delete chunked uploads that were started and never finished (nothing written for ABANDONED_UPLOAD_HOURS).
+
+    Their parts sit in uploads/_chunks and belong to no order, so no other sweep would ever find them.
+    A phone that is still sending keeps touching its folder, so a live upload is never removed.
+    Returns how many upload folders were deleted.
+    """
+    root = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks")
+    if not os.path.isdir(root):
+        return 0
+    cutoff = time.time() - settings.ABANDONED_UPLOAD_HOURS * 3600
+    removed = 0
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        try:
+            if not os.path.isdir(path):
+                continue
+            newest = os.path.getmtime(path)
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    newest = max(newest, entry.stat().st_mtime)
+            if newest < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError as e:
+            logger.warning(f"Could not check upload folder {path}: {e}")
+    if removed:
+        logger.info(f"Cleanup: deleted {removed} abandoned chunked uploads")
+    return removed
+
+
 def cleanup_old_files():
     """Delete uploaded/converted/N-up files for jobs or orphan uploads older than AUTO_DELETE_HOURS."""
+    cleanup_abandoned_uploads()
     db = SessionLocal()
     cutoff = datetime.utcnow() - timedelta(hours=settings.AUTO_DELETE_HOURS)
     try:
@@ -70,6 +159,8 @@ def cleanup_old_files():
         for jf in orphan_files:
             deleted_files += _delete_job_file_artifacts(jf)
         db.query(IdempotencyKey).filter(IdempotencyKey.created_at < cutoff).delete()
+        # Daily upload totals are only needed for today; keep a week for support questions.
+        db.query(UploadUsage).filter(UploadUsage.day < (datetime.utcnow() - timedelta(days=7)).strftime("%Y-%m-%d")).delete()
         db.commit()
         if deleted_files:
             logger.info(f"Cleanup: deleted {deleted_files} files from {len(old_jobs)} old jobs")

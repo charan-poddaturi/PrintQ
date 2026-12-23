@@ -21,10 +21,17 @@ from app.config import settings
 
 CACHE_HOURS = 6
 APP_EXE = "PrintQ.exe"
+# The first app version that can start from a one-time pairing code in config.ini (audit A2). An older app would stop
+# at start-up with an error on the shop PC, so the server never hands one out with a code.
+MIN_PAIRING_APP_VERSION = "1.4.0"
 
 
 class AppNotReady(Exception):
     pass
+
+
+class AppTooOld(AppNotReady):
+    """The released app is older than MIN_PAIRING_APP_VERSION (or has no VERSION.txt): the release must be rebuilt."""
 
 
 def _cache_path() -> Path:
@@ -47,13 +54,13 @@ def _find_app_folder(names: list[str]) -> str | None:
     return None
 
 
-def base_zip() -> Path:
-    """The released app on disk. Re-fetched after a few hours; an older copy is used if GitHub is unreachable."""
+def base_zip(force: bool = False) -> Path:
+    """The released app on disk. Re-fetched after a few hours (or at once with force); an older copy is used if GitHub is unreachable."""
     path = _cache_path()
-    if path.exists() and time.time() - path.stat().st_mtime < CACHE_HOURS * 3600:
+    if not force and path.exists() and time.time() - path.stat().st_mtime < CACHE_HOURS * 3600:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
+    part = path.with_suffix(f".{os.getpid()}.part")   # two server workers must never write the same partial file
     try:
         _download(settings.AGENT_APP_ZIP_URL, part)
         if not zipfile.is_zipfile(part):
@@ -67,6 +74,24 @@ def base_zip() -> Path:
         if path.exists():
             return path
         raise AppNotReady("The shop PC app is not ready yet.")
+    return path
+
+
+def _can_pair(path: Path) -> bool:
+    from app import agent_release   # imported here: agent_release itself reads this module's cache
+
+    info = agent_release._read(path)
+    return bool(info) and not agent_release.is_older(info["version"], MIN_PAIRING_APP_VERSION)
+
+
+def pairing_capable_zip() -> Path:
+    """The released app, checked to be new enough to pair itself. A kept copy that is too old is replaced at once, since
+    the release may have been rebuilt less than CACHE_HOURS ago. Raises AppTooOld when the newest release is still old."""
+    path = base_zip()
+    if not _can_pair(path):
+        path = base_zip(force=True)
+        if not _can_pair(path):
+            raise AppTooOld("The newest shop PC app is older than the server needs.")
     return path
 
 
@@ -86,14 +111,29 @@ def server_address(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-def build_shop_zip(shop, server_url: str) -> Path:
-    """A temporary zip: the released app plus this shop's config.ini. The caller deletes the file."""
+APP_BEING_UPDATED = "The shop PC app is being updated. Please try again in a few hours, or tell PrintQ support."
+
+# A downloaded app is usually opened within minutes, but may sit in Downloads until the next day.
+ZIP_PAIRING_TTL_MINUTES = 24 * 60
+
+
+def build_shop_zip(shop, server_url: str, db) -> Path:
+    """A temporary zip: the released app plus this shop's config.ini. The caller deletes the file.
+
+    The config carries a one-time pairing code (good for a day), never the shop's key: the app trades the code for its
+    own key the first time it starts, so a zip that is shared by WhatsApp or email holds nothing that works for long.
+    A newer download or pairing code replaces this one.
+    """
+    from app.auth import generate_pairing_code
+
+    base = pairing_capable_zip()     # first: a refused download must not replace the shop's pairing code
+    code, _expires = generate_pairing_code(shop, db, ttl_minutes=ZIP_PAIRING_TTL_MINUTES)
     cfg = configparser.ConfigParser()
-    cfg["server"] = {"url": server_url, "api_key": shop.api_key}
+    cfg["server"] = {"url": server_url, "pairing_code": code}
     cfg["agent"] = {"poll_interval": "5", "separator_page": "true", "auto_whatsapp": "false", "auto_collect_seconds": "1800"}
     text = io.StringIO()
     cfg.write(text)
-    with zipfile.ZipFile(base_zip()) as src:
+    with zipfile.ZipFile(base) as src:
         folder = _find_app_folder(src.namelist()) or ""
         fd, tmp = tempfile.mkstemp(suffix=".zip")
         os.close(fd)
@@ -113,7 +153,9 @@ def build_shop_zip(shop, server_url: str) -> Path:
 def download_link(shop_id: int) -> dict:
     """Checks the app is available (fetching it if needed) and returns the short-lived download address."""
     try:
-        base_zip()
+        pairing_capable_zip()
+    except AppTooOld:
+        raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
         raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
     sig, exp = sign_agent_download(shop_id)

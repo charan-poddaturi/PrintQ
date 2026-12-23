@@ -26,7 +26,7 @@ For complete step-by-step usage, onboarding, and deployment instructions, see **
 - **Rush-Proof Counter Payments & Optional Auto-UPI:**
   - Shop dashboard shows high-contrast `🔴 UNPAID`, `🟡 UPI CLAIMED`, or `🟢 PAID (Cash / UPI)` boxes beside every order with 1-click **`✓ Confirm UPI`** & **`💵 Cash`** primary controls, an `🔴 Unpaid (N)` filter chip, and an Unpaid guard before marking `Collected`.
   - Setting a **Shop UPI ID** displays a dynamic pre-filled UPI QR (`/s/{slug}/jobs/{token}/upi-qr.svg`) and `upi://pay` button directly to customers without gateway KYC or MDR fees.
-  - Optional `POST /api/upi-webhook/{shop_slug}` (`X-API-Key` protected, UTR-deduplicated) for Android SMS/notification forwarders alongside manual 1-click confirm.
+  - Advanced, not shown in the owner UI: `POST /api/upi-webhook/{shop_slug}` (protected by its own `X-Webhook-Secret`, UTR-deduplicated) for Android SMS/notification forwarders alongside manual 1-click confirm.
 - **Production Seeding Guard (`seed.py`):** `docker-compose.yml` sets `APP_ENV=production` & `ENABLE_SEED=false` so demo shops/passwords (`admin123`) are never created on a live VPS; supports `ADMIN_EMAIL` + `ADMIN_PASSWORD` clean admin bootstrapping instead.
 - **Strict 3-Role Portals & Commission Tracking:**
   - **Portal Directory (`/`):** Quick links + LAN/tunnel QR URL.
@@ -72,6 +72,8 @@ pip install -r requirements.txt
 
 **The owner, by themselves:** send them `/join` (the admin page has a Copy / Share button). They fill in the shop details, pay the setup fee (default ₹2,000) to your UPI ID from any UPI app or by scanning the QR, and enter the payment ID. The signup appears under **New shop signups** on `/admin`. Check the payment in your UPI app, then tap **Approve**. The shop goes live at 5% commission, and you can message the owner on WhatsApp from the same screen. Reject sends the owner your reason when they try to sign in.
 
+**Terms and Conditions:** `/terms` is a public page with one part for shop owners and one for customers (plain text, no JavaScript; edit `frontend/terms.html`). Signup requires the "I agree" box, owners you add yourself get an **I agree** bar on their dashboard, and `/admin` shows who has agreed and when. **Connect your PC:** while the shop PC is not connected, the owner's dashboard shows a big "Connect your PC" button with a pointing hand that opens the download steps.
+
 Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved. There is no payment gateway: you confirm each payment yourself. New signups also send a Telegram alert if Telegram is configured.
 
 **Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download PrintQ for this shop**, extract the zip and double-click **PrintQ**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
@@ -86,7 +88,7 @@ Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/
    cd agent
    python agent.py --setup
    ```
-   Set the Cloud Server URL, the Shop pairing code (or `X-API-Key` from `/dashboard` → **Settings**), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
+   Set the Cloud Server URL, the Shop pairing code (the downloaded app already has one inside and pairs by itself), separator sheet, auto-WhatsApp, and auto-collect delay. Printers are found automatically — choose which to use in `/dashboard` → **Settings → Printers**.
    For developers, with no questions: `python agent.py --setup --server https://your-site --code PQ-1-A1B2-C3D4` (admin → **🔑 Code** makes the code).
 3. Start the agent:
    ```powershell
@@ -172,7 +174,7 @@ printq/
 
 ### Automated checks (no printer needed)
 ```powershell
-cd backend; pytest -q            # server
+cd backend; pytest -q            # server (SQLite; CI also runs it on PostgreSQL 16, see AGENTS.md)
 cd ..; pytest agent -q           # agent (fake printers)
 python tools\netsim\browser_resilience.py   # real browser: offline upload resume, offline dashboard clicks, slow 3G
 python tools\netsim\e2e_fake_printers.py    # real server + real agent, two fake printers

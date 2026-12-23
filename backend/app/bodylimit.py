@@ -19,7 +19,9 @@ _METHODS_WITH_BODY = {"POST", "PUT", "PATCH", "DELETE"}
 def body_limit_for(path: str) -> int:
     """Largest request body (bytes) allowed for this URL path."""
     if _UPLOAD_FILE.match(path):
-        return (max(settings.MAX_FILE_SIZE_MB, settings.MAX_JOB_SIZE_MB) + 1) * MiB
+        # One file per request, so the file-size ceiling (not the whole-order size) bounds the body.
+        # The handler refines this to the shop's own, lower limit from the Content-Length header.
+        return (settings.MAX_FILE_SIZE_MB + 1) * MiB
     if _UPLOAD_CHUNK.match(path):
         return CHUNK_LIMIT
     return JSON_LIMIT

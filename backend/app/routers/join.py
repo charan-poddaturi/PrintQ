@@ -5,6 +5,7 @@ import re
 import secrets
 import threading
 import urllib.parse
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from slugify import slugify
@@ -91,6 +92,8 @@ def signup(body: dict, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail=problem)
     if not re.fullmatch(r"[A-Z0-9]{8,24}", utr):
         raise HTTPException(status_code=422, detail="Enter the payment ID (UTR) shown in your UPI app after paying.")
+    if body.get("accepted_terms") is not True:
+        raise HTTPException(status_code=422, detail="Please tick the box to agree to the Terms and Conditions.")
 
     if db.query(User.id).filter(func.lower(User.email) == email).first() or \
             db.query(Shop.id).filter(func.lower(Shop.owner_email) == email).first():
@@ -99,10 +102,11 @@ def signup(body: dict, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="This payment ID was already used. Check the ID in your UPI app.")
 
     shop = Shop(
-        name=name, slug=_free_slug(db, name), owner_email=email, api_key=secrets.token_hex(32),
+        name=name, slug=_free_slug(db, name), owner_email=email,
         commission_pct=float(settings.PLATFORM_COMMISSION_PCT), plan="basic", is_active=False,
         signup_status="pending", owner_name=owner_name or None, owner_phone=phone,
         onboarding_fee=float(terms["fee"]), onboarding_utr=utr,
+        terms_accepted_at=datetime.utcnow(),
     )
     db.add(shop)
     db.flush()

@@ -17,10 +17,13 @@ from app.models import (
     Shop, Job, JobFile, User, AgentHeartbeat, AuditLog,
     PricingRule, PaperOption, BindingOption, ShopPrinter,
 )
+from app import agent_release
+from app import agentkeys
 from app import printers as printer_logic
 from app import push
+from app.cleanup import all_files_deleted
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
-from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
+from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures, get_client_ip
 from app.idempotency import (
     extract_idempotency_key,
     canonical_request_hash,
@@ -190,14 +193,17 @@ def get_queue(
         f"{p['id']}:{p['name']}:{int(p['is_enabled'])}:{int(p['is_default'])}:{p['status']}:{'/'.join(p['faults'])}"
         for p in printers_out
     )
-    etag_src = f"{shop.id}|{agent_online}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}"
+    agent_update = agent_release.update_for(hb.version if hb else None)     # None unless the shop PC runs an older app (audit H6)
+    etag_src = f"{shop.id}|{agent_online}|{hb is not None}|{agent_paused}|{paused_reason}|{auto_print}|{len(stalled_jobs)}|{','.join(printer_names)}|{printer_sig}|{sorted(waiting_by_job.items())}|{job_sig}|{agent_update}"
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
 
     payload = {
         "agent_online": agent_online,
+        "agent_ever_connected": hb is not None,
         "agent_paused": agent_paused,
+        "agent_update": agent_update,
         "paused_reason": paused_reason,
         "stalled_jobs": stalled_jobs,
         "auto_print": auto_print,
@@ -220,6 +226,19 @@ def get_queue(
 # ---------------------------------------------------------------------------
 # PATCH "/jobs/{job_id}/status"
 # ---------------------------------------------------------------------------
+
+FILES_DELETED_MESSAGE = (
+    "The files of this order were deleted after it finished. Ask the customer to send it again."
+)
+
+
+def _refuse_if_files_deleted(db: Session, job: Job) -> None:
+    """A finished order's files are gone (privacy), so printing it again would only fail. Say so clearly."""
+    from app.cleanup import files_deleted
+    if files_deleted(db, job.id):
+        db.rollback()
+        raise HTTPException(status_code=409, detail=FILES_DELETED_MESSAGE)
+
 
 VALID_STATUSES = {
     "uploaded", "awaiting_payment", "queued", "printing", "printed",
@@ -254,6 +273,8 @@ def update_job_status(
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
 
+    if new_status == "queued":
+        _refuse_if_files_deleted(db, job)
     old_status = job.status
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
@@ -554,7 +575,12 @@ def get_shop_settings(
     if _is_owner(current_user):
         # the shop's secret key, pairing and billing details are for the owner only
         settings_out.update({
-            "api_key": shop.api_key,
+            "agent_key": {
+                "set": bool(shop.api_key_hash),
+                "prefix": shop.api_key_prefix if shop.api_key_hash else None,
+                "set_at": shop.api_key_set_at.isoformat() if shop.api_key_hash and shop.api_key_set_at else None,
+            },
+            "webhook_secret_set": bool(shop.webhook_secret_hash),
             "pairing_code_active": pair_active,
             "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if pair_active else None,
             "plan": shop.plan,
@@ -725,6 +751,35 @@ def dashboard_generate_pairing_code(
         "expires_at": exp.isoformat(),
         "ttl_minutes": 15,
     }
+
+
+@router.post("/shop/agent-key/reset")
+def dashboard_reset_agent_key(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cut the shop PC off at once. Its key stops working; pairing again (Connect card) brings it back."""
+    shop = _require_owner(current_user, db)
+    agentkeys.clear_key(shop)
+    db.add(AuditLog(shop_id=shop.id, user_id=current_user.id, action="agent_key_reset", detail=json.dumps({"by": "owner"}), ip=get_client_ip(request)))
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/shop/webhook-secret")
+def dashboard_make_webhook_secret(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Make the secret for the payment-SMS forwarder on the owner's phone. Shown once; a new one replaces the old."""
+    shop = _require_owner(current_user, db)
+    secret = agentkeys.new_webhook_secret()
+    agentkeys.set_webhook_secret(shop, secret)
+    db.add(AuditLog(shop_id=shop.id, user_id=current_user.id, action="webhook_secret_made", ip=get_client_ip(request)))
+    db.commit()
+    return {"secret": secret}
 
 
 # ---------------------------------------------------------------------------
@@ -1134,7 +1189,21 @@ def billing_terms(
 ):
     from app.platform_settings import fee_fields, payment_details
     shop = _require_owner(current_user, db)
-    return {"commission_pct": shop.commission_pct, **fee_fields(shop), **payment_details(db)}
+    return {"commission_pct": shop.commission_pct, "terms_accepted": shop.terms_accepted_at is not None,
+            **fee_fields(shop), **payment_details(db)}
+
+
+@router.post("/terms/accept")
+def accept_terms(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The owner taps "I agree" under the Terms and Conditions. The first time is kept; later taps change nothing."""
+    shop = _require_owner(current_user, db)
+    if shop.terms_accepted_at is None:
+        shop.terms_accepted_at = datetime.utcnow()
+        db.commit()
+    return {"accepted": True}
 
 
 @router.get("/billing/qr.svg")
@@ -1180,6 +1249,7 @@ def trigger_manual_print(
     if not job:
         db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
+    _refuse_if_files_deleted(db, job)
     job.manual_print_approved = True
     job.status = "queued"
     job.updated_at = datetime.utcnow()
@@ -1210,6 +1280,7 @@ def trigger_reprint(
     if not job:
         db.rollback()
         raise HTTPException(status_code=404, detail="Job not found")
+    _refuse_if_files_deleted(db, job)
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, "queued", db)
     job.print_attempt = (job.print_attempt or 1) + 1
@@ -1290,6 +1361,8 @@ def dashboard_update_job_status(
     if not new_status or new_status not in DASHBOARD_VALID_STATUSES:
         db.rollback()
         raise HTTPException(status_code=422, detail=f"Invalid status: {new_status}")
+    if new_status == "queued":
+        _refuse_if_files_deleted(db, job)
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)
     old_status = job.status
@@ -1366,6 +1439,7 @@ def dashboard_job_detail(
         "notes": job.notes,
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,
+        "files_deleted": all_files_deleted(files),
         "files": file_items,
     }
 

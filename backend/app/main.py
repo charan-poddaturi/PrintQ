@@ -47,16 +47,20 @@ def _start_cleanup_scheduler():
         tick = 0
         while True:
             try:
+                from app.cleanup import cleanup_finished_files
+                cleanup_finished_files()
                 if tick % 12 == 0:
                     from app.cleanup import cleanup_old_files
                     cleanup_old_files()
+                    from app import agent_release     # hourly: is there a newer shop PC app? (own thread: a download may take a while)
+                    threading.Thread(target=agent_release.refresh, daemon=True, name="agent-release").start()
                 from app.database import SessionLocal
                 with SessionLocal() as db:
                     evaluate_health_alerts(db)
             except Exception as e:
                 logger.error(json.dumps({"level": "ERROR", "event": "scheduler_error", "error": str(e)}))
             tick += 1
-            time.sleep(300)  # check disk & offline agents every 5m; file cleanup every 60m
+            time.sleep(300)  # every 5m: finished-order files, disk and offline agents; every 60m: the 24-hour file sweep
     t = threading.Thread(target=_loop, daemon=True, name="cleanup-and-alerts")
     t.start()
 
@@ -203,6 +207,18 @@ async def join_page():
     return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 
+@app.get("/terms", include_in_schema=False)
+async def terms_page():
+    p = FRONTEND_DIR / "terms.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
+@app.get("/run-anyway", include_in_schema=False)
+async def run_anyway_page():
+    p = FRONTEND_DIR / "run-anyway.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
 @app.get("/dashboard", include_in_schema=False)
 async def dashboard_page():
     p = FRONTEND_DIR / "dashboard.html"
@@ -237,6 +253,11 @@ async def admin_js(v: str | None = None):
 async def service_worker():
     # Served from the root so it can cover every shop page.
     return FileResponse(str(FRONTEND_DIR / "sw.js"), media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/static/theme.css", include_in_schema=False)
+async def theme_css():
+    return FileResponse(str(FRONTEND_DIR / "theme.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/static/idcard.js", include_in_schema=False)

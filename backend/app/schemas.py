@@ -178,6 +178,8 @@ class JobStatusOut(BaseModel):
     total_price: float = 0.0
     queue_position: int
     estimated_minutes: int
+    total_pages: int = 0
+    files_count: int = 0
     created_at: datetime
 
 

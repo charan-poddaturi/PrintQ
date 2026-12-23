@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Open your print shop on PrintQ</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+<link rel="stylesheet" href="/static/theme.css">
 <style>
-  :root{--ink:#18181B;--mute:#52525B;--line:#E4E4E7;--bg:#FAFAFA;--card:#fff;--accent:#2563EB;--red:#DC2626;--green:#16A34A}
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
   body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.45}
   .wrap{max-width:460px;margin:0 auto;padding:20px 16px 40px}
@@ -25,6 +25,9 @@
   input{width:100%;padding:12px 13px;border:1px solid #D4D4D8;border-radius:10px;font-size:1rem;font-family:inherit;background:#fff;color:var(--ink);outline:none}
   input:focus{border-color:var(--ink)}
   .hint{font-size:.78rem;color:var(--mute);margin-top:4px}
+  .agree{display:flex;gap:10px;align-items:flex-start;font-size:.92rem;font-weight:400;color:var(--ink);margin:16px 0 0;line-height:1.4}
+  .agree input{width:22px;height:22px;flex:none;margin-top:1px;padding:0;accent-color:var(--ink)}
+  .agree a{color:var(--accent)}
   .btn{display:block;width:100%;text-align:center;text-decoration:none;padding:13px 16px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:1rem;font-weight:600;font-family:inherit;cursor:pointer;margin-top:16px}
   .btn.alt{background:#fff;color:var(--ink);border-color:#D4D4D8}
   .btn[disabled]{opacity:.55;cursor:default}
@@ -39,6 +42,21 @@
   .done .big{font-size:2.4rem}
   .small{font-size:.8rem;color:var(--mute);text-align:center;margin-top:18px}
   .small a{color:var(--mute)}
+  /* PC and tablet: pitch on the left, form on the right */
+  @media (min-width: 900px) {
+    .wrap{max-width:1000px;padding:32px 24px 48px}
+    .brand{margin-bottom:44px}
+    #s1.on{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:48px;align-items:start}
+    #s1 .pitch h1{font-size:2.6rem;letter-spacing:-.035em;line-height:1.08;margin-bottom:16px}
+    #s1 .pitch .lead{font-size:1.1rem;max-width:30em;margin-bottom:24px}
+    #s1 .card{margin-bottom:0}
+    #s1 .pitch .card{margin-bottom:14px}
+    #s2.on{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;align-items:start}
+    #s2 h1,#s2 .lead{grid-column:1/-1}
+    #s2 .card{margin-bottom:0}
+    #s3.on,#closed.on{max-width:520px;margin:40px auto 0}
+    .small{margin-top:36px}
+  }
 </style>
 </head>
 <body>
@@ -52,17 +70,20 @@
 
   <!-- Step 1: details -->
   <div id="s1" class="step">
+    <div class="pitch">
     <h1>Open your print shop on PrintQ</h1>
     <p class="lead">Customers scan your QR, send files from their phone, and your printer prints them by itself.</p>
     <ul class="card perks">
       <li>No more files on WhatsApp or pen drives</li>
-      <li>Orders print automatically and get marked ready</li>
+      <li>No more saving customers' numbers in your phone</li>
+      <li>Every order joins your queue and prints by itself, in order</li>
       <li>Customers' phones buzz when the print is ready</li>
       <li>Telugu, Hindi and English for your customers</li>
     </ul>
     <div class="price">
       <div><b id="fee">₹2,000</b><span>one-time setup fee</span></div>
       <div><b id="comm">5%</b><span>on each order</span></div>
+    </div>
     </div>
     <div class="card">
       <label for="shop_name">Shop name</label>
@@ -77,6 +98,7 @@
       <label for="password">Choose a password</label>
       <input id="password" type="password" autocomplete="new-password" placeholder="At least 8 characters" maxlength="72">
       <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px"><input id="show" type="checkbox" style="width:auto"> Show password</label>
+      <label class="agree" for="agree"><input id="agree" type="checkbox"> <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></span></label>
       <div id="e1" class="err"></div>
       <button id="next" class="btn" type="button">Continue to payment</button>
     </div>
@@ -114,7 +136,7 @@
     </div>
   </div>
 
-  <p class="small">Already have a shop? <a href="/dashboard">Sign in</a></p>
+  <p class="small">Already have a shop? <a href="/dashboard">Sign in</a> &middot; <a href="/terms">Terms</a></p>
 </div>
 
 <script>
@@ -164,6 +186,7 @@
     if ($('phone').value.replace(/\D/g, '').length < 10) return fail('e1', 'Enter your 10-digit phone number.');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('email').value.trim())) return fail('e1', 'Enter a valid email address.');
     if ($('password').value.length < 8) return fail('e1', 'Your password needs at least 8 characters.');
+    if (!$('agree').checked) return fail('e1', 'Please tick the box to agree to the Terms and Conditions.');
     keep();
     show('s2');
   };
@@ -181,7 +204,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           shop_name: $('shop_name').value, owner_name: $('owner_name').value, phone: $('phone').value,
-          email: $('email').value, password: $('password').value, utr,
+          email: $('email').value, password: $('password').value, utr, accepted_terms: $('agree').checked,
         }),
       });
       const d = await r.json().catch(() => ({}));

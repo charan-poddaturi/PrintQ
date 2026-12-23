@@ -98,7 +98,7 @@ def test_unique_printer_name_per_shop_and_defaults(tmp_path):
         conn.execute("PRAGMA foreign_keys=ON")
         for sid, slug, key in ((1, "a", "k1"), (2, "b", "k2")):
             conn.execute(
-                "INSERT INTO shops (id, name, slug, api_key, owner_email, commission_pct, is_active, open, created_at) "
+                "INSERT INTO shops (id, name, slug, api_key_hash, owner_email, commission_pct, is_active, open, created_at) "
                 "VALUES (?, ?, ?, ?, 'o@x.in', 5.0, 1, 1, '2026-03-01 09:00:00')", (sid, slug, slug, key))
         conn.execute("INSERT INTO shop_printers (shop_id, os_name) VALUES (1, 'HP LaserJet')")
         row = conn.execute(

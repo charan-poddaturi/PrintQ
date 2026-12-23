@@ -82,7 +82,7 @@ def _beside_config(p: str) -> Path:
 
 
 SERVER_URL      = CFG["server"]["url"].rstrip("/")
-API_KEY         = CFG["server"]["api_key"]
+API_KEY         = CFG["server"].get("api_key", "").strip()   # empty in a fresh download: ensure_paired() fills it in
 if "--server" in sys.argv:
     _si = sys.argv.index("--server")
     if _si + 1 < len(sys.argv):
@@ -403,7 +403,7 @@ def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.3.0"
+AGENT_VERSION = "1.4.0"
 _last_heartbeat = 0.0
 _cached_printer_info: list[dict] = []
 _last_printer_scan = 0.0
@@ -846,7 +846,7 @@ def on_bad_key() -> None:
         return
     _bad_key_warned = True
     show_message("PrintQ cannot sign in",
-                 "This PrintQ app is out of date, or the shop has been switched off.\n\n"
+                 "This PrintQ app was disconnected from the shop (its key was reset), is out of date, or the shop has been switched off.\n\n"
                  "Open your PrintQ page, tap Download for the shop PC again, and use the new app instead of this one.")
 
 
@@ -1989,12 +1989,13 @@ QUICK_PRINT_MAX_COPIES = 500
 
 _QUICK_PRINT_HTML = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="qp-token" content="__QP_TOKEN__">
-<title>PrintQ Quick Print (Offline)</title>
-<style>body{font-family:system-ui,sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#f8fafc;color:#0f172a}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:1.25rem;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-label{display:block;font-weight:600;margin:.75rem 0 .25rem}select,input,button{width:100%;padding:.65rem;border-radius:8px;border:1px solid #cbd5e1;font-size:1rem}
-button{background:#4f46e5;color:#fff;border:none;font-weight:700;margin-top:1rem;cursor:pointer}.msg{margin-top:.75rem;font-weight:600}</style>
-<div class="card"><h2>🖨️ Quick Print (No Internet Needed)</h2>
+<title>PrintQ Quick Print</title>
+<style>body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#FAFAFA;color:#18181B;-webkit-font-smoothing:antialiased}
+.card{background:#fff;border:1px solid #E4E4E7;border-radius:14px;padding:1.5rem;box-shadow:0 1px 2px rgba(24,24,27,.04)}
+h2{margin:0 0 .15rem;font-size:1.3rem;letter-spacing:-.02em}.sub{margin:0 0 .5rem;color:#52525B;font-size:.9rem}
+label{display:block;font-weight:600;margin:.85rem 0 .3rem;font-size:.85rem;color:#52525B}select,input,button{width:100%;padding:.7rem;border-radius:10px;border:1px solid #D4D4D8;font-size:1rem;font-family:inherit;background:#fff;color:#18181B}
+button{background:#18181B;color:#fff;border:none;font-weight:700;margin-top:1.1rem;cursor:pointer}button:hover{background:#27272A}.msg{margin-top:.75rem;font-weight:600}</style>
+<div class="card"><h2>Quick Print</h2><p class="sub">Works without internet. Use it on this shop PC.</p>
 <form id="qp"><label>File (PDF / Photo)</label><input type="file" name="file" accept=".pdf,image/*" required>
 <label>Colour</label><select name="color_mode"><option value="bw">Black &amp; White</option><option value="color">Colour</option></select>
 <label>Sides</label><select name="sides"><option value="single">Single-sided</option><option value="double">Double-sided</option></select>
@@ -2188,17 +2189,117 @@ def start_quick_print_server(port: int = QUICK_PRINT_PORT):
         return None
 
 
+class PairingRefused(RuntimeError):
+    """The server answered, and said no to the pairing code. `status` is its HTTP status."""
+
+    def __init__(self, status: int, text: str):
+        super().__init__(f"Pairing failed ({status}): {text}")
+        self.status = status
+
+
 def pair_with_code(server_url: str, pairing_code: str) -> str:
-    """Exchange a one-time pairing code for the shop's API key."""
+    """Exchange a one-time pairing code for a new API key (the server keeps only a hash of it)."""
     r = requests.post(
         f"{server_url.rstrip('/')}/api/jobs/pair",
         json={"pairing_code": pairing_code.strip()},
         timeout=HTTP_TIMEOUT,
     )
     if not r.ok:
-        raise RuntimeError(f"Pairing failed ({r.status_code}): {r.text}")
+        raise PairingRefused(r.status_code, r.text)
     data = r.json()
     return data["api_key"]
+
+
+PAIR_TRIES = 4          # a PC that has just been switched on may not have its internet yet
+PAIR_WAIT_SECONDS = 3
+
+
+def _stop_with_message(title: str, text: str) -> bool:
+    """The app is about to close, so the box must wait to be read (show_message would be cut off). Returns False."""
+    log.critical("%s - %s", title, text.replace("\n", " "))
+    if getattr(sys, "frozen", False) and IS_WINDOWS:
+        _native_message(title, text)
+    return False
+
+
+def _save_key_to_config(key: str) -> None:
+    """Put the key in config.ini in place of the pairing code. Written to a side file first, so a power cut cannot leave
+    a half-written config.ini."""
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_FILE, encoding="utf-8")
+    if not cfg.has_section("server"):
+        cfg.add_section("server")
+    cfg["server"]["api_key"] = key
+    cfg.remove_option("server", "pairing_code")
+    tmp = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        cfg.write(f)
+    os.replace(tmp, CONFIG_FILE)
+
+
+def ensure_paired() -> bool:
+    """A downloaded app carries a one-time pairing code, not a key. Trade the code for this PC's own key on the first
+    start, keep the key in config.ini and drop the code. Returns True when the app has a key and may start."""
+    global API_KEY
+    if API_KEY:
+        return True
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_FILE, encoding="utf-8")
+    code = cfg.get("server", "pairing_code", fallback="").strip()
+    if not code:
+        return _stop_with_message(
+            "PrintQ is not linked to a shop",
+            "This copy of PrintQ does not know which shop it belongs to.\n\n"
+            "Open your PrintQ page, tap Download for the shop PC, and use that app instead.")
+    probe = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
+    try:                                    # check first: the code works once, so it must not be spent if the key cannot be kept
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("")
+        probe.unlink()
+    except OSError:
+        return _stop_with_message(
+            "PrintQ cannot save its settings",
+            "PrintQ cannot save its settings in this folder.\n\n"
+            "If you opened PrintQ from inside the zip file, right-click the zip, choose Extract All, "
+            "and open PrintQ from the new folder. Or move the PrintQ folder to your Desktop.")
+    server = SERVER_URL
+    for attempt in range(1, PAIR_TRIES + 1):
+        try:
+            key = pair_with_code(server, code)
+            break
+        except PairingRefused as e:
+            if e.status == 401:
+                return _stop_with_message(
+                    "PrintQ needs a fresh download",
+                    "This copy of PrintQ was set up more than a day ago, or it was already used.\n\n"
+                    "Open your PrintQ page, tap Download for the shop PC again, and use the new app.")
+            if e.status == 429:
+                return _stop_with_message(
+                    "PrintQ is waiting",
+                    "There were too many tries. Please wait 15 minutes, then open PrintQ again.")
+            err = e
+        except requests.RequestException as e:
+            err = e
+        log.warning("Pairing try %d of %d failed: %s", attempt, PAIR_TRIES, err)
+        if attempt < PAIR_TRIES:
+            time.sleep(PAIR_WAIT_SECONDS)
+    else:
+        if isinstance(err, PairingRefused):
+            return _stop_with_message(
+                "PrintQ could not finish setting up",
+                "The PrintQ server did not answer properly. Please try again in a few minutes.")
+        return _stop_with_message(
+            "PrintQ could not finish setting up",
+            "PrintQ could not reach the internet to finish setting up.\n\n"
+            "Check this PC's internet connection, then open PrintQ again.")
+    API_KEY = key
+    HEADERS["X-API-Key"] = key
+    try:
+        _save_key_to_config(key)
+    except OSError as e:                    # cannot happen after the check above, but never lose the key quietly
+        log.error("Could not save the key to config.ini: %s", e)
+    log.info("Paired with the server; the key is saved in config.ini")
+    return True
 
 
 def plan_jobs_legacy(jobs: list[dict], health: dict, is_done: Callable[[dict, dict], bool]) -> tuple[list, list]:
@@ -2365,6 +2466,8 @@ def run_cycle(conn: sqlite3.Connection, engine: PrintEngine, st: _LoopState) -> 
 def run():
     log.info("PrintQ Agent starting — server=%s (spooler_monitor=%s, parallel_printers=%s)",
              SERVER_URL, HAS_WIN32PRINT, PARALLEL_PRINTERS)
+    if not ensure_paired():
+        sys.exit(1)
     if API_KEY == "PASTE_YOUR_API_KEY_HERE":
         log.critical("API key not configured in config.ini. Exiting.")
         sys.exit(1)

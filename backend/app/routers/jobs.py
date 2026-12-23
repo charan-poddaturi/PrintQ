@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Shop, Job, JobFile, AgentHeartbeat, AuditLog, BindingOption, PaperOption, ShopPrinter
 from app import printers as printer_logic
+from app import agentkeys
 from app import push
 from app.schemas import HeartbeatIn
 from app.config import settings
@@ -61,18 +62,26 @@ def _get_print_ready_pdf(abs_pdf: str, jf: JobFile) -> tuple[str, str, int]:
 
 @router.post("/pair")
 def pair_agent(body: dict, request: Request, db: Session = Depends(get_db)):
-    """Exchange a random one-time shop pairing code for agent credentials."""
+    """Exchange a random one-time shop pairing code for a new shop PC key.
+
+    The key is made here, handed over once and stored only as a hash. It replaces the shop's earlier key, so the PC that
+    pairs last is the shop's PC; a PC still using the earlier key is refused until it pairs again.
+    """
     code = str(body.get("pairing_code") or "").strip()
     enforce_rate_limit(request, "pair_ip", settings.RATE_LIMIT_PAIR_PER_MIN, window_seconds=60)
     shop = verify_and_consume_pairing_code(code, db, client_ip=get_client_ip(request))
     if not shop:
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
+    key = agentkeys.new_key()
+    agentkeys.set_key(shop, key)
+    db.add(AuditLog(shop_id=shop.id, action="agent_paired", detail=json.dumps({"key_prefix": key[:agentkeys.KEY_PREFIX_LEN]}), ip=get_client_ip(request)))
+    db.commit()
     return {
         "ok": True,
         "shop_id": shop.id,
         "shop_name": shop.name,
         "shop_slug": shop.slug,
-        "api_key": shop.api_key,
+        "api_key": key,
     }
 
 
@@ -85,11 +94,7 @@ def get_shop_by_api_key(
     x_api_key: str = Header(...),
     db: Session = Depends(get_db),
 ) -> Shop:
-    shop = (
-        db.query(Shop)
-        .filter(Shop.api_key == x_api_key, Shop.is_active == True)
-        .first()
-    )
+    shop = agentkeys.find_shop(db, x_api_key, active_only=True)
     if not shop:
         reject_bad_api_key(request)
     return shop

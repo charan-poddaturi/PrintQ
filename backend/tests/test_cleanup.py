@@ -174,3 +174,174 @@ def test_the_worker_and_the_api_scheduler_both_run_the_finished_order_sweep():
     root = pathlib.Path(__file__).resolve().parent.parent
     assert "cleanup_finished_files" in (root / "worker.py").read_text(encoding="utf-8")
     assert "cleanup_finished_files" in (root / "app" / "main.py").read_text(encoding="utf-8")
+
+
+# ===========================================================================
+# T3: the 24-hour backstop and the odd cases. A sweep that deletes too much loses an order; one that deletes too little
+# keeps a customer's document for good. So: only the right rows, no crash on bad data, and a failed delete is not forgotten.
+# ===========================================================================
+
+def _orphan(world, hours_old, shop=None):
+    """An uploaded file nobody turned into an order (the customer left the page), with real files on disk."""
+    world.count += 1
+    shop = shop or world.shop
+    names = [f"o{world.count}.pdf", f"o{world.count}_conv.pdf", f"o{world.count}_conv.pdf_thumb.png"]
+    for n in names:
+        (world.up / n).write_bytes(b"customer document")
+    world.db.add(JobFile(
+        job_id=None, shop_id=shop.id, original_filename="lost.pdf", stored_path=names[0], pdf_path=names[1],
+        thumbnail_path=names[2], upload_status="ready", created_at=datetime.utcnow() - timedelta(hours=hours_old),
+    ))
+    world.db.commit()
+    return [world.up / n for n in names]
+
+
+def _alive(paths):
+    return [p.exists() for p in paths]
+
+
+def test_the_backstop_deletes_the_files_of_every_old_order_and_only_old_ones(world):
+    other = world._shop("Other shop")
+    old = {s: world.order(s, created_hours_ago=30) for s in ("queued", "printing", "printed", "ready", "failed", "collected")}
+    young = {s: world.order(s, created_hours_ago=20) for s in ("queued", "printing", "failed", "uploaded")}
+    other_old, other_young = world.order("queued", created_hours_ago=30, shop=other), world.order("queued", created_hours_ago=2, shop=other)
+
+    cleanup.cleanup_old_files()
+
+    for status, (job, paths) in old.items():
+        assert not any(_alive(paths)), f"an old {status} order should have lost its files"
+        assert world.file_row(job).stored_path == "" and world.job_row(job).status == status      # the order itself stays
+    for status, (job, paths) in young.items():
+        assert all(_alive(paths)), f"a {status} order younger than 24 hours must keep its files"
+        assert world.file_row(job).stored_path
+    assert not any(_alive(other_old[1])) and all(_alive(other_young[1]))                          # the sweep covers every shop, by age only
+
+
+def test_the_backstop_clears_uploads_that_never_became_an_order_but_only_old_ones(world):
+    old, young = _orphan(world, hours_old=26), _orphan(world, hours_old=3)
+    cleanup.cleanup_old_files()
+    assert not any(_alive(old)) and all(_alive(young))
+    world.db.expire_all()
+    assert world.db.query(JobFile).filter(JobFile.job_id.is_(None)).count() == 2      # the rows stay, only the files go
+
+
+def test_the_print_copies_beside_a_pdf_go_with_it_and_a_neighbours_do_not(world):
+    gone, gone_paths = world.order("queued", created_hours_ago=30)
+    keep, keep_paths = world.order("queued", created_hours_ago=1)
+    extras_gone = [world.up / "j1.pdf_nup4.pdf", world.up / "j1.pdf_print_ab12.pdf", world.up / "j1.pdf_print_ab12.pdf.tmp"]
+    extras_keep = [world.up / "j2.pdf_nup4.pdf", world.up / "j2.pdf_print_ab12.pdf"]
+    for p in extras_gone + extras_keep:
+        p.write_bytes(b"x")
+    cleanup.cleanup_old_files()
+    assert not any(_alive(gone_paths + extras_gone))
+    assert all(_alive(keep_paths + extras_keep))
+
+
+def test_old_duplicate_request_records_go_and_recent_ones_stay(world):
+    from app.models import IdempotencyKey
+    now = datetime.utcnow()
+    for key, hours in (("old", 30), ("recent", 2)):
+        world.db.add(IdempotencyKey(scope="create_job:1", key=key, request_hash="h", status_code=200, response_json="{}", created_at=now - timedelta(hours=hours)))
+    world.db.commit()
+    cleanup.cleanup_old_files()
+    world.db.expire_all()
+    assert [k.key for k in world.db.query(IdempotencyKey).all()] == ["recent"]
+
+
+def test_a_file_that_is_already_gone_from_the_disk_does_not_stop_either_sweep(world):
+    finished, f_paths = world.order("collected", updated_minutes_ago=30)
+    ancient, a_paths = world.order("queued", created_hours_ago=30)
+    f_paths[0].unlink()
+    a_paths[1].unlink()
+    assert cleanup.cleanup_finished_files() == 3          # the other three of the four files
+    cleanup.cleanup_old_files()
+    for job, paths in ((finished, f_paths), (ancient, a_paths)):
+        assert not any(_alive(paths))
+        row = world.file_row(job)
+        assert (row.stored_path, row.pdf_path, row.thumbnail_path) == ("", None, None)
+
+
+@pytest.mark.parametrize("sweep", ["finished", "backstop"])
+def test_a_file_that_could_not_be_deleted_is_not_forgotten(world, monkeypatch, sweep):
+    """If the disk refuses (locked, read-only), the order must still point at the file so the NEXT sweep tries again.
+    Forgetting it would leave the customer's document on the server for ever while everything claims it is gone."""
+    if sweep == "finished":
+        job, paths = world.order("collected", updated_minutes_ago=30)
+        run = cleanup.cleanup_finished_files
+    else:
+        job, paths = world.order("queued", created_hours_ago=30)
+        run = cleanup.cleanup_old_files
+    stuck = paths[0]
+    real_remove, disk = os.remove, {"locked": True}
+
+    def refuse(path, *a, **k):
+        if disk["locked"] and str(path) == str(stuck):
+            raise PermissionError("locked by another program")
+        return real_remove(path, *a, **k)
+
+    monkeypatch.setattr(cleanup.os, "remove", refuse)
+    run()
+    assert stuck.exists() and not any(_alive(paths[1:]))                   # everything else went
+    row = world.file_row(job)
+    assert row.stored_path == stuck.name, "the sweep forgot a file it could not delete"
+    assert not cleanup.files_deleted(world.db, job.id), "an order with a file still on disk is not 'files deleted'"
+    disk["locked"] = False                                                 # the disk lets go again
+    run()
+    assert not stuck.exists()
+    assert world.file_row(job).stored_path == "" and cleanup.files_deleted(world.db, job.id)
+
+
+def test_a_big_backlog_of_finished_orders_is_cleared_over_successive_sweeps(world):
+    """500 orders per sweep (so one sweep never runs long); the rest follow on the next one. Nothing is skipped for good."""
+    now = datetime.utcnow()
+    jobs = [Job(shop_id=world.shop.id, token=f"B-{i:04d}", customer_name="Ravi", customer_phone="9876543210", status="collected",
+                created_at=now - timedelta(hours=1), updated_at=now - timedelta(minutes=30)) for i in range(520)]
+    world.db.add_all(jobs)
+    world.db.flush()
+    world.db.add_all(JobFile(job_id=j.id, shop_id=world.shop.id, original_filename="d.pdf", stored_path=f"gone-{j.id}.pdf", upload_status="ready") for j in jobs)
+    world.db.commit()
+
+    def pending():
+        world.db.expire_all()
+        return world.db.query(JobFile).filter(JobFile.stored_path != "").count()
+
+    cleanup.cleanup_finished_files()
+    assert pending() == 20
+    cleanup.cleanup_finished_files()
+    assert pending() == 0
+
+
+def test_a_failing_sweep_logs_and_leaves_the_orders_alone(world, monkeypatch, caplog):
+    finished, _ = world.order("collected", updated_minutes_ago=30)
+    ancient, _ = world.order("queued", created_hours_ago=30)
+
+    def boom(jf):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(cleanup, "_delete_job_file_artifacts", boom)
+    assert cleanup.cleanup_finished_files() == 0                          # never raises into the worker loop
+    cleanup.cleanup_old_files()
+    assert "Finished-order cleanup error" in caplog.text and "Cleanup error" in caplog.text
+    assert world.job_row(finished).status == "collected" and world.job_row(ancient).status == "queued"
+
+
+def test_an_upload_folder_that_cannot_be_read_does_not_stop_the_abandoned_upload_sweep(world, monkeypatch):
+    root = world.up / "_chunks"
+    for name in ("old-a", "bad", "old-b", "live"):
+        (root / name).mkdir(parents=True)
+        (root / name / "part_000000").write_bytes(b"x")
+    long_ago = datetime.utcnow().timestamp() - (settings.ABANDONED_UPLOAD_HOURS + 5) * 3600
+    for name in ("old-a", "bad", "old-b"):
+        for p in (root / name / "part_000000", root / name):
+            os.utime(p, (long_ago, long_ago))
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if str(path).endswith("bad"):
+            raise PermissionError("cannot read this folder")
+        return real_scandir(path)
+
+    monkeypatch.setattr(cleanup.os, "scandir", scandir)
+    assert cleanup.cleanup_abandoned_uploads() == 2
+    assert not (root / "old-a").exists() and not (root / "old-b").exists()
+    assert (root / "bad").exists() and (root / "live").exists()          # unreadable: left for next time; still being written: left alone

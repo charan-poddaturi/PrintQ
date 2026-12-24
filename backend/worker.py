@@ -163,6 +163,15 @@ def next_idle_sleep(
     return min(max_seconds, max(min_seconds, round(current_sleep * 1.5, 2)))
 
 
+def _housekeeping(name: str, step) -> None:
+    """A clean-up that fails is logged and tried again on its normal schedule (the caller stamps the time first).
+    It must never stop the conversions: otherwise one broken sweep would leave every customer's upload on 'processing'."""
+    try:
+        step()
+    except Exception as exc:
+        logger.error("%s failed: %s", name, exc, exc_info=True)
+
+
 def run_worker(poll_seconds: float = 1.0, max_poll_seconds: float = 5.0):
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
@@ -178,14 +187,14 @@ def run_worker(poll_seconds: float = 1.0, max_poll_seconds: float = 5.0):
         try:
             now = time.time()
             if now - last_finished_cleanup >= 300:
-                cleanup_finished_files()
                 last_finished_cleanup = now
+                _housekeeping("Finished-order cleanup", cleanup_finished_files)
             if now - last_cleanup >= 3600:
-                cleanup_old_files()
                 last_cleanup = now
+                _housekeeping("24-hour cleanup", cleanup_old_files)
             if now - last_reap >= 30:
-                reclaim_stale_processing_files()
                 last_reap = now
+                _housekeeping("Stuck-conversion check", reclaim_stale_processing_files)
 
             jf_id = claim_next_pending_job_file_id()
             if jf_id is not None:

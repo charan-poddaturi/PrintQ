@@ -495,11 +495,11 @@ async def chunk_upload_part(
     chunk_sha = (request.headers.get("x-chunk-sha256") or "").strip().lower()
     # Disk floor and daily quota first, on their own short connection: the request's own connection is only
     # taken afterwards, so a chunk request never holds two connections at once.
-    await run_in_threadpool(_guard_chunk, upload_id, chunk_index, data, chunk_sha, get_client_ip(request))
+    await run_in_threadpool(_guard_chunk, shop_slug, upload_id, chunk_index, data, chunk_sha, get_client_ip(request))
     return await run_in_threadpool(_save_chunk, shop_slug, upload_id, chunk_index, data, chunk_sha, db)
 
 
-def _guard_chunk(upload_id: str, chunk_index: int, data: bytes, expected_chunk_sha: str, ip: str) -> None:
+def _guard_chunk(shop_slug: str, upload_id: str, chunk_index: int, data: bytes, expected_chunk_sha: str, ip: str) -> None:
     """Refuse a chunk (503 disk nearly full, 429 daily quota) before anything is written. Counts only new bytes."""
     chunk_dir = os.path.join(os.path.abspath(settings.UPLOAD_DIR), "_chunks", upload_id)
     meta_path = os.path.join(chunk_dir, "meta.json")
@@ -507,6 +507,13 @@ def _guard_chunk(upload_id: str, chunk_index: int, data: bytes, expected_chunk_s
         raise HTTPException(status_code=404, detail="Upload session not found")
     with open(meta_path, "r", encoding="utf-8") as mf:
         meta = json.load(mf)
+    # The shop in the address must own this upload BEFORE anybody is charged for it: otherwise a chunk sent
+    # through another shop's address (or a made-up one) would use up the owner's daily quota. A short look-up
+    # on its own connection, closed before charge() opens its own, so a chunk request still never holds two.
+    with SessionLocal() as lookup:
+        shop_id = get_shop_or_404(shop_slug, lookup).id
+    if meta.get("shop_id") != shop_id:
+        raise HTTPException(status_code=403, detail="Forbidden")
     if expected_chunk_sha and not safe_equal(hashlib.sha256(data).hexdigest(), expected_chunk_sha):
         raise HTTPException(status_code=400, detail="Chunk checksum mismatch")     # a damaged chunk is not counted
     part_path = os.path.join(chunk_dir, f"part_{chunk_index:06d}")

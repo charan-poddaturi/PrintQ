@@ -5660,3 +5660,411 @@ def test_h2_the_first_app_that_can_pair_is_the_one_the_server_asks_for():
     version = re.search(r'^AGENT_VERSION = "([0-9.]+)"', src, re.M).group(1)
     assert not agent_release.is_older(version, agent_bundle.MIN_PAIRING_APP_VERSION), "agent.py must be at least the version the server requires"
     assert "def ensure_paired" in src
+
+
+# ===========================================================================
+# T2: tenant isolation. Shop A can never read, change or even confirm the existence of what belongs to shop B.
+#
+# One shop PC key, one owner login or one shop address belongs to ONE shop. These tests give shop A every kind of
+# credential and then reach for shop B's orders, files, printers, prices and passwords through EVERY route that takes
+# an id (or that lists things). Each attempt must be refused, and shop B's rows must come out exactly as they went in.
+# A guard test also fails when somebody adds a route and forgets to put it in this net.
+# ===========================================================================
+
+_T2_B_PHONE = "9876500011"
+
+# Routes that take an id (or another shop's address) are listed in _T2_ATTACKS further down.
+
+# Routes with no id that only show or change the logged-in shop's own things: checked for "nothing of B in the answer"
+# (lists) and "B unchanged after A uses them" (own actions), plus "must be logged in" for all of them.
+_T2_LISTS = {
+    ("GET", "/api/dashboard/queue"), ("GET", "/api/dashboard/printers"), ("GET", "/api/dashboard/pricing/rules"),
+    ("GET", "/api/dashboard/pricing/binding"), ("GET", "/api/dashboard/pricing/paper"), ("GET", "/api/dashboard/shop/settings"),
+    ("GET", "/api/dashboard/reports/today"), ("GET", "/api/dashboard/reports/daily"), ("GET", "/api/dashboard/commission"),
+    ("GET", "/api/dashboard/billing"), ("GET", "/api/dashboard/billing/qr.svg"), ("GET", "/api/dashboard/agent/status"),
+    ("GET", "/api/dashboard/shop/qr-data"), ("GET", "/api/jobs"), ("POST", "/api/jobs/heartbeat"),
+    ("POST", "/s/{shop_slug}/my-orders"), ("GET", "/s/{shop_slug}/config"),
+}
+_T2_OWN_ACTIONS = {
+    ("POST", "/api/account/change-password"), ("PATCH", "/api/dashboard/shop/settings"),
+    ("POST", "/api/dashboard/pricing/rules"), ("POST", "/api/dashboard/pricing/binding"), ("POST", "/api/dashboard/pricing/paper"),
+    ("POST", "/api/dashboard/shop/agent-download"), ("POST", "/api/dashboard/shop/agent-key/reset"),
+    ("POST", "/api/dashboard/shop/pairing-code"), ("POST", "/api/dashboard/shop/webhook-secret"), ("POST", "/api/dashboard/terms/accept"),
+}
+# Public by design: they carry no shop's private data, or they are how somebody logs in / signs up / pairs with a one-time code.
+_T2_PUBLIC = {
+    ("GET", "/health"), ("GET", "/api/network-info"), ("GET", "/api/agent/release"), ("GET", "/api/join/info"),
+    ("GET", "/api/join/qr.svg"), ("POST", "/api/join/signup"), ("GET", "/api/shop/{shop_slug}/qr.png"),
+    ("GET", "/s/{shop_slug}/push-key"), ("POST", "/s/{shop_slug}/upload-file"), ("POST", "/s/{shop_slug}/upload-chunk/init"),
+    ("POST", "/api/dashboard/auth/login"), ("POST", "/api/admin/login"), ("POST", "/api/admin/logout"),
+    ("POST", "/api/jobs/pair"),
+}
+_T2_ADMIN_PREFIX = "/api/admin/"      # platform admin only: every route here is swept with shop credentials
+
+
+def _t2_spec_routes() -> set:
+    from app.main import app
+    return {(m.upper(), p) for p, ops in app.openapi()["paths"].items() for m in ops}
+
+
+def _t2_dash(w, path, body=None):
+    return f"{BASE}/api/dashboard{path}", w["a_auth"], body
+
+
+def _t2_agent(w, path, body=None):
+    return f"{BASE}/api/jobs{path}", {"X-API-Key": w["A"]["key"]}, body
+
+
+def _t2_front(w, path, body=None, headers=None):
+    return f"{BASE}/s/{w['A']['slug']}{path}", dict(headers or {}), body
+
+
+def _t2_thumb_sig(file_id):
+    from app.auth import sign_file_token
+    sig, exp = sign_file_token(file_id)
+    return f"sig={sig}&exp={exp}"
+
+
+def _t2_download_sig(shop_id):
+    from app.auth import sign_agent_download
+    sig, exp = sign_agent_download(shop_id)
+    return f"exp={exp}&sig={sig}"
+
+
+# (method, path as in the OpenAPI spec, builder(world) -> (url, headers, json body), statuses that count as "refused")
+# "b" is shop B's stuff; the credentials are always shop A's. 404 = "no such thing" (it must not even confirm it exists).
+_T2_ATTACKS = [
+    # --- owner dashboard: A's login, B's ids ---
+    ("PATCH", "/api/dashboard/jobs/{job_id}/status", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/status", {"status": "cancelled"}), (404,)),
+    ("PATCH", "/api/dashboard/jobs/{job_id}/priority", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/priority", {"priority": 2}), (404,)),
+    ("PATCH", "/api/dashboard/jobs/{job_id}/payment", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/payment", {"payment_status": "paid"}), (404,)),
+    ("POST", "/api/dashboard/jobs/{job_id}/print", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/print"), (404,)),
+    ("POST", "/api/dashboard/jobs/{job_id}/reprint", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/reprint"), (404,)),
+    ("GET", "/api/dashboard/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/files/{w['b']['public_id']}/pdf"), (404,)),
+    ("GET", "/api/dashboard/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/files/{w['b']['file_id']}/pdf"), (404,)),
+    ("GET", "/api/dashboard/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_dash(w, f"/jobs/{w['a']['job_id']}/files/{w['b']['public_id']}/pdf"), (404,)),   # A's own order, B's file
+    ("PATCH", "/api/dashboard/jobs/{job_id}/files/{file_id}/printer", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/files/{w['b']['file_id']}/printer", {"printer_id": None}), (404,)),
+    ("PATCH", "/api/dashboard/jobs/{job_id}/files/{file_id}/printer", lambda w: _t2_dash(w, f"/jobs/{w['a']['job_id']}/files/{w['b']['file_id']}/printer", {"printer_id": None}), (404,)),   # A's order, B's file
+    ("PATCH", "/api/dashboard/jobs/{job_id}/files/{file_id}/printer", lambda w: _t2_dash(w, f"/jobs/{w['a']['job_id']}/files/{w['a']['file_id']}/printer", {"printer_id": w["b"]["printer_id"]}), (404,)),   # A's file, B's printer
+    ("PATCH", "/api/dashboard/queue/{job_id}/status", lambda w: _t2_dash(w, f"/queue/{w['b']['job_id']}/status", {"status": "cancelled"}), (404,)),
+    ("GET", "/api/dashboard/queue/{job_id}", lambda w: _t2_dash(w, f"/queue/{w['b']['job_id']}"), (404,)),
+    ("PATCH", "/api/dashboard/printers/{printer_id}", lambda w: _t2_dash(w, f"/printers/{w['b']['printer_id']}", {"display_name": "Hacked", "is_enabled": False}), (404,)),
+    ("PUT", "/api/dashboard/pricing/rules/{rule_id}", lambda w: _t2_dash(w, f"/pricing/rules/{w['b']['rule_id']}", {"price_per_page": 0.01, "is_active": False}), (404,)),
+    ("DELETE", "/api/dashboard/pricing/rules/{rule_id}", lambda w: _t2_dash(w, f"/pricing/rules/{w['b']['rule_id']}"), (404,)),
+    ("PUT", "/api/dashboard/pricing/binding/{opt_id}", lambda w: _t2_dash(w, f"/pricing/binding/{w['b']['binding_id']}", {"name": "Hacked", "price": 0, "is_active": False}), (404,)),
+    ("DELETE", "/api/dashboard/pricing/binding/{opt_id}", lambda w: _t2_dash(w, f"/pricing/binding/{w['b']['binding_id']}"), (404,)),
+    ("PUT", "/api/dashboard/pricing/paper/{opt_id}", lambda w: _t2_dash(w, f"/pricing/paper/{w['b']['paper_id']}", {"name": "Hacked", "is_active": False}), (404,)),
+    ("DELETE", "/api/dashboard/pricing/paper/{opt_id}", lambda w: _t2_dash(w, f"/pricing/paper/{w['b']['paper_id']}"), (404,)),
+    # --- the shop PC: A's key, B's ids ---
+    ("GET", "/api/jobs/{job_id}", lambda w: _t2_agent(w, f"/{w['b']['job_id']}"), (404,)),
+    ("PATCH", "/api/jobs/{job_id}/status", lambda w: _t2_agent(w, f"/{w['b']['job_id']}/status", {"status": "printed"}), (404,)),
+    ("GET", "/api/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_agent(w, f"/{w['b']['job_id']}/files/{w['b']['file_id']}/pdf"), (404,)),
+    ("GET", "/api/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_agent(w, f"/{w['a']['job_id']}/files/{w['b']['file_id']}/pdf"), (404,)),     # A's order, B's file
+    # --- a customer on A's page, holding B's order number, file or upload ---
+    ("GET", "/s/{shop_slug}/jobs/{token}/status", lambda w: _t2_front(w, f"/jobs/{w['b']['token']}/status"), (404,)),
+    ("GET", "/s/{shop_slug}/jobs/{token}/upi-qr.svg", lambda w: _t2_front(w, f"/jobs/{w['b']['token']}/upi-qr.svg"), (404,)),
+    ("POST", "/s/{shop_slug}/jobs/{token}/notify-me", lambda w: _t2_front(w, f"/jobs/{w['b']['token']}/notify-me", {"phone": _T2_B_PHONE, "subscription": {"endpoint": "https://push.example/x", "keys": {"p256dh": "a", "auth": "b"}}}), (404,)),
+    ("POST", "/s/{shop_slug}/jobs/{token}/pay-intent", lambda w: _t2_front(w, f"/jobs/{w['b']['token']}/pay-intent", {"phone": _T2_B_PHONE, "method": "cash"}), (404,)),
+    ("POST", "/s/{shop_slug}/jobs/{token}/pay-intent", lambda w: _t2_front(w, f"/jobs/{w['a']['token']}/pay-intent", {"phone": _T2_B_PHONE, "method": "cash"}), (403,)),   # same order number in both shops, B's phone
+    ("GET", "/s/{shop_slug}/files/{job_file_id}", lambda w: _t2_front(w, f"/files/{w['b']['public_id']}?secret={w['b']['secret']}"), (404,)),
+    ("GET", "/s/{shop_slug}/files/{job_file_id}", lambda w: _t2_front(w, f"/files/{w['orphan']['job_file_id']}", headers={"X-Upload-Secret": w["orphan"]["upload_secret"]}), (404,)),
+    ("GET", "/s/{shop_slug}/files/{job_file_id}/thumbnail", lambda w: _t2_front(w, f"/files/{w['b']['public_id']}/thumbnail?{_t2_thumb_sig(w['b']['file_id'])}"), (403, 404)),
+    ("POST", "/s/{shop_slug}/jobs", lambda w: _t2_front(w, "/jobs", {"customer_name": "Thief", "customer_phone": "9000000000", "files": [{**w["orphan"]}]}), (404,)),
+    ("POST", "/s/{shop_slug}/price-preview", lambda w: _t2_front(w, "/price-preview", {"files": [{**w["orphan"]}]}), (404,)),
+    ("GET", "/s/{shop_slug}/upload-chunk/{upload_id}/status", lambda w: _t2_front(w, f"/upload-chunk/{w['b']['upload_id']}/status"), (403, 404)),
+    ("PUT", "/s/{shop_slug}/upload-chunk/{upload_id}/{chunk_index}", lambda w: _t2_front(w, f"/upload-chunk/{w['b']['upload_id']}/0", None), (403, 404)),
+    ("POST", "/s/{shop_slug}/upload-chunk/{upload_id}/complete", lambda w: _t2_front(w, f"/upload-chunk/{w['b']['upload_id']}/complete", {"total_chunks": 1}), (403, 404)),
+    # --- links and webhooks that name a shop ---
+    ("GET", "/api/agent/download/{shop_id}", lambda w: (f"{BASE}/api/agent/download/{w['B']['id']}?{_t2_download_sig(w['A']['id'])}", {}, None), (403,)),
+    ("POST", "/api/upi-webhook/{shop_slug}", lambda w: (f"{BASE}/api/upi-webhook/{w['B']['slug']}", {"X-Webhook-Secret": w["a_webhook_secret"]}, {"raw_text": "Rs 10 credited UTR 111122223333"}), (401,)),
+    ("POST", "/api/upi-webhook/{shop_slug}", lambda w: (f"{BASE}/api/upi-webhook/{w['B']['slug']}", {"X-Webhook-Secret": w["A"]["key"]}, {"raw_text": "Rs 10 credited UTR 111122223334"}), (401,)),
+]
+
+
+def _t2_attack(method, builder, w):
+    url, headers, body = builder(w)
+    if method == "PUT" and "/upload-chunk/" in url:
+        return requests.put(url, data=b"x", headers=headers, timeout=15)
+    return requests.request(method, url, headers=headers, json=body, timeout=15)
+
+
+def _t2_snapshot(w) -> dict:
+    """Every column of every row that belongs to shop B (any table with a shop_id), plus B's files and half-done uploads on disk."""
+    from app.database import Base
+    from app.models import Job, JobFile, UploadUsage
+
+    bid = w["B"]["id"]
+    db = _Session()
+    try:
+        snap = {}
+        for mapper in sorted(Base.registry.mappers, key=lambda m: m.class_.__name__):
+            cls = mapper.class_
+            if cls is UploadUsage:
+                q = db.query(cls).filter(cls.scope == "shop", cls.key == str(bid))
+            elif cls.__name__ == "Shop":
+                q = db.query(cls).filter(cls.id == bid)
+            elif hasattr(cls, "shop_id"):
+                q = db.query(cls).filter(cls.shop_id == bid)
+            else:
+                continue
+            cols = [c.key for c in mapper.column_attrs]
+            snap[cls.__name__] = sorted(
+                [tuple(repr(getattr(r, c)) for c in cols) for r in q.all()]
+            )
+        b_job_ids = [j.id for j in db.query(Job).filter(Job.shop_id == bid).all()]
+        files = db.query(JobFile).filter((JobFile.job_id.in_(b_job_ids)) | (JobFile.shop_id == bid)).all()
+        snap["files_on_disk"] = sorted(
+            (f.id, f.stored_path, os.path.exists(os.path.join(os.path.abspath(os.environ["UPLOAD_DIR"]), f.stored_path or "-")))
+            for f in files
+        )
+        chunk_dir = os.path.join(os.path.abspath(os.environ["UPLOAD_DIR"]), "_chunks", w["b"]["upload_id"])
+        snap["half_done_upload"] = sorted(os.listdir(chunk_dir)) if os.path.isdir(chunk_dir) else None
+        return snap
+    finally:
+        db.close()
+
+
+def _t2_diff(before: dict, after: dict) -> list[str]:
+    return [f"{k}: {before.get(k)!r} -> {after.get(k)!r}" for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+
+
+def _t2_post_job(shop: dict, name: str, phone: str, pages: int = 1) -> dict:
+    f = _up_pdf(pages, slug=shop["slug"])
+    r = requests.post(f"{BASE}/s/{shop['slug']}/jobs", json={"customer_name": name, "customer_phone": phone, "files": [f]})
+    assert r.status_code == 200, r.text
+    job = r.json()
+    file_id = requests.get(f"{BASE}/api/jobs/{job['job_id']}", headers={"X-API-Key": shop["key"]}).json()["files"][0]["id"]
+    return {"job_id": job["job_id"], "token": job["token"], "file_id": file_id, "public_id": f["job_file_id"], "secret": f["upload_secret"]}
+
+
+@pytest.fixture(scope="module")
+def t2():
+    """Two shops that each own one of everything: printers, prices, options, orders with files, a half-done upload, secrets."""
+    A, B = _new_shop("t2a"), _new_shop("t2b")
+    a_auth, b_auth = _login(A), _login(B)
+    laser = {"ok": True, "faults": [], "color": False, "a3": False, "duplex": True}
+    assert _hb(A, [{"name": "Alpha Only Laser", **laser}]).status_code == 200
+    assert _hb(B, [{"name": "Bravo Only Laser", **laser}, {"name": "Bravo Only Colour", **laser, "color": True}]).status_code == 200
+    a_settings = requests.patch(f"{BASE}/api/dashboard/shop/settings", json={"upi_id": "alpha@okaxis"}, headers=a_auth)
+    assert a_settings.status_code == 200, a_settings.text
+
+    def post(auth, path, body):
+        r = requests.post(f"{BASE}/api/dashboard{path}", json=body, headers=auth)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    post(a_auth, "/pricing/binding", {"name": "Alpha Comb", "price": 20})
+    b_rule = post(b_auth, "/pricing/rules", {"color_mode": "color", "sides": "double", "paper_size": "A3", "price_per_page": 33.33})
+    b_bind = post(b_auth, "/pricing/binding", {"name": "Bravo Spiral", "price": 41})
+    b_paper = post(b_auth, "/pricing/paper", {"name": "Bravo Silk", "gsm": 130})
+    a_secret = post(a_auth, "/shop/webhook-secret", {})["secret"]
+    b_secret = post(b_auth, "/shop/webhook-secret", {})["secret"]
+
+    a_job = _t2_post_job(A, "Alpha Customer", "9876500001")
+    b_jobs = [_t2_post_job(B, f"Bravo Customer {i}", _T2_B_PHONE) for i in range(3)]
+    b_job = b_jobs[-1]
+    assert b_job["token"] != a_job["token"], "B's third order number must not exist in shop A, or the cross-shop checks prove nothing"
+    orphan = _up_pdf(1, slug=B["slug"])                    # an uploaded file of B that no order uses yet
+    init = requests.post(f"{BASE}/s/{B['slug']}/upload-chunk/init", json={"filename": "bravo.pdf", "total_size": 1000})
+    assert init.status_code == 200, init.text
+
+    printers = {p["os_name"]: p["id"] for p in _dash_printers(B, b_auth).values()}
+    return {
+        "A": A, "B": B, "a_auth": a_auth, "b_auth": b_auth,
+        "a_webhook_secret": a_secret, "b_webhook_secret": b_secret,
+        "a": a_job,
+        "b": {**b_job, "upload_id": init.json()["upload_id"], "printer_id": printers["Bravo Only Laser"],
+              "rule_id": b_rule["id"], "binding_id": b_bind["id"], "paper_id": b_paper["id"]},
+        "b_all_tokens": [j["token"] for j in b_jobs],
+        "orphan": orphan,
+    }
+
+
+def test_t2_every_route_is_part_of_the_isolation_net():
+    """Add a route and forget this file, and THIS test fails. That is how a missing shop filter gets noticed before a shop owner does."""
+    spec = _t2_spec_routes()
+    attacked = {(m, p) for m, p, _b, _s in _T2_ATTACKS}
+    known = attacked | _T2_LISTS | _T2_OWN_ACTIONS | _T2_PUBLIC
+    unclassified = sorted(r for r in spec if r not in known and not r[1].startswith(_T2_ADMIN_PREFIX))
+    assert not unclassified, (
+        "New route(s) with no tenant-isolation test: " + ", ".join(f"{m} {p}" for m, p in unclassified)
+        + ". If it takes an id or another shop's address, add an attack to _T2_ATTACKS (A's credentials, B's id, must be refused); "
+          "if it only shows or changes the logged-in shop's own things, add it to _T2_LISTS or _T2_OWN_ACTIONS; "
+          "if it is public on purpose, add it to _T2_PUBLIC with a reason."
+    )
+    stale = sorted(r for r in known if r not in spec)
+    assert not stale, f"These routes are listed in the isolation net but no longer exist: {stale}"
+    overlap = (attacked & _T2_LISTS) | (attacked & _T2_OWN_ACTIONS) | (attacked & _T2_PUBLIC) | (_T2_LISTS & _T2_OWN_ACTIONS) | (_T2_LISTS & _T2_PUBLIC) | (_T2_OWN_ACTIONS & _T2_PUBLIC)
+    assert not overlap, f"Each route belongs in one group only: {sorted(overlap)}"
+    assert len(attacked) >= 30, "the attack table lost routes"
+
+
+def test_t2_attacks_with_b_ids_are_refused_and_b_is_untouched(t2):
+    before = _t2_snapshot(t2)
+    assert any(before[k] for k in ("Job", "JobFile", "ShopPrinter", "PricingRule", "BindingOption", "PaperOption", "User")), "the snapshot is empty, so it would prove nothing"
+    problems = []
+    for method, template, builder, refused in _T2_ATTACKS:
+        r = _t2_attack(method, builder, t2)
+        if r.status_code not in refused:
+            problems.append(f"{method} {template}: expected {refused}, got {r.status_code}: {r.text[:160]}")
+    assert not problems, "Shop A got through to shop B:\n" + "\n".join(problems)
+    changed = _t2_diff(before, _t2_snapshot(t2))
+    assert not changed, "Refused, but shop B's data changed anyway:\n" + "\n".join(changed)
+    # B's own owner can still do all of it (so a blanket 404 is not what made the checks above pass)
+    jid, rid = t2["b"]["job_id"], t2["b"]["rule_id"]
+    assert requests.get(f"{BASE}/api/dashboard/queue/{jid}", headers=t2["b_auth"]).status_code == 200
+    assert requests.put(f"{BASE}/api/dashboard/pricing/rules/{rid}", json={"price_per_page": 33.33}, headers=t2["b_auth"]).status_code == 200
+    assert requests.get(f"{BASE}/api/jobs/{jid}", headers={"X-API-Key": t2["B"]["key"]}).status_code == 200
+    assert requests.get(f"{BASE}/s/{t2['B']['slug']}/jobs/{t2['b']['token']}/status").status_code == 200
+    assert requests.get(f"{BASE}/s/{t2['B']['slug']}/files/{t2['b']['public_id']}", params={"secret": t2["b"]["secret"]}).status_code == 200
+
+
+def _t2_list_calls(w):
+    """Everything shop A can ask for that is NOT about one particular id: (method, path in the spec, url, headers, json)."""
+    a, key, front = w["a_auth"], {"X-API-Key": w["A"]["key"]}, f"{BASE}/s/{w['A']['slug']}"
+    calls = [("GET", f"/api/dashboard{p}", f"{BASE}/api/dashboard{p}", a, None) for p in (
+        "/queue", "/printers", "/pricing/rules", "/pricing/binding", "/pricing/paper", "/shop/settings", "/reports/today",
+        "/reports/daily", "/commission", "/billing", "/billing/qr.svg", "/agent/status", "/shop/qr-data")]
+    calls += [
+        ("GET", "/api/jobs", f"{BASE}/api/jobs", key, None),
+        ("POST", "/api/jobs/heartbeat", f"{BASE}/api/jobs/heartbeat", key,
+         {"version": "test", "printer_names": [], "printers": [{"name": "Alpha Only Laser", "ok": True, "faults": []}]}),
+        ("POST", "/s/{shop_slug}/my-orders", f"{front}/my-orders", {}, {"orders": [{"token": t, "phone": _T2_B_PHONE} for t in w["b_all_tokens"]]}),
+        ("GET", "/s/{shop_slug}/config", f"{front}/config", {}, None),
+    ]
+    return calls
+
+
+def test_t2_nothing_of_shop_b_appears_in_anything_shop_a_can_list(t2):
+    calls = _t2_list_calls(t2)
+    assert {(m, p) for m, p, *_ in calls} == _T2_LISTS, "the list calls and _T2_LISTS must name the same routes"
+    before = _t2_snapshot(t2)
+    B = t2["B"]
+    markers = ["bravo", B["slug"], B["email"], _T2_B_PHONE, B["key"], t2["b"]["public_id"], t2["b"]["secret"], t2["b_webhook_secret"]]
+    seen, problems = "", []
+    for method, path, url, headers, body in calls:
+        r = requests.request(method, url, headers=headers, json=body, timeout=15)
+        if r.status_code >= 500:
+            problems.append(f"{method} {path}: server error {r.status_code}")
+        text = r.text.lower()
+        seen += "\n" + text
+        problems += [f"{method} {path} shows shop B's {m!r}" for m in markers if m.lower() in text]
+    assert not problems, "\n".join(problems)
+    # not vacuous: A does see its own things, and the order numbers B's customers hold do not open anything in A's shop
+    assert "alpha customer" in seen and "alpha only laser" in seen
+    mine = requests.post(f"{BASE}/s/{t2['A']['slug']}/my-orders", json={"orders": [{"token": t, "phone": _T2_B_PHONE} for t in t2["b_all_tokens"]]})
+    assert mine.status_code == 200 and mine.json() == {"orders": []}, mine.text
+    changed = _t2_diff(before, _t2_snapshot(t2))
+    assert not changed, "Shop A only listed things, yet shop B changed:\n" + "\n".join(changed)
+
+
+def test_t2_a_shops_own_credentials_open_no_admin_route(t2):
+    """The platform-admin routes take a shop id, so a shop owner or a shop PC that could use one could rewrite ANY shop."""
+    import re
+    spec = _t2_spec_routes()
+    probe = ("GET", "/api/admin/session")       # the admin page's quiet "am I signed in?" check: always 200, and must say no to a shop
+    admin = sorted(r for r in spec if r[1].startswith(_T2_ADMIN_PREFIX) and r not in {("POST", "/api/admin/login"), ("POST", "/api/admin/logout"), probe})
+    assert probe in spec and len(admin) >= 12, admin
+    before = _t2_snapshot(t2)
+    owner_token = t2["a_auth"]["Authorization"].split(" ", 1)[1]
+    who = {
+        "nobody": {},
+        "the owner of shop A": t2["a_auth"],
+        "the shop PC of shop A": {"X-API-Key": t2["A"]["key"]},
+        # the admin page keeps its login in a cookie: an owner's token put there must not be taken for an admin's
+        "the owner of shop A, as the admin cookie": {"Cookie": f"printq_admin_session={owner_token}", "X-Requested-With": "PrintQ"},
+    }
+    problems = []
+    for method, path in admin:
+        url = BASE + re.sub(r"\{[^}]+\}", str(t2["B"]["id"]), path)
+        for name, headers in who.items():
+            r = requests.request(method, url, headers=headers, json=None if method == "GET" else {}, timeout=15)
+            if r.status_code not in (401, 403):
+                problems.append(f"{method} {path} as {name}: {r.status_code} {r.text[:120]}")
+    for name, headers in who.items():
+        r = requests.get(f"{BASE}/api/admin/session", headers=headers, timeout=15)
+        if r.status_code != 200 or r.json() != {"logged_in": False}:
+            problems.append(f"GET /api/admin/session as {name}: {r.status_code} {r.text[:120]}")
+    assert not problems, "Admin routes opened for a shop:\n" + "\n".join(problems)
+    changed = _t2_diff(before, _t2_snapshot(t2))
+    assert not changed, "Shop B changed:\n" + "\n".join(changed)
+
+
+def test_t2_a_visitor_who_is_not_logged_in_cannot_even_tell_which_orders_exist(t2):
+    """Login is checked BEFORE anything is looked up: with B's real ids but no credentials the answer is always 'log in', never 404 or data."""
+    import re
+    b = t2["b"]
+    ids = {"job_id": b["job_id"], "file_id": b["file_id"], "printer_id": b["printer_id"], "rule_id": b["rule_id"],
+           "opt_id": b["binding_id"], "shop_id": t2["B"]["id"]}
+    spec = _t2_spec_routes()
+    needs_login = sorted(
+        r for r in spec
+        if (r[1].startswith("/api/dashboard/") and r[1] != "/api/dashboard/auth/login") or r[1] == "/api/account/change-password"
+        or (r[1].startswith("/api/jobs") and r[1] != "/api/jobs/pair")
+    )
+    assert len(needs_login) >= 40, len(needs_login)
+    problems = []
+    for method, path in needs_login:
+        url = BASE + re.sub(r"\{([^}]+)\}", lambda m: str(ids[m.group(1)]), path)
+        r = requests.request(method, url, json=None if method == "GET" else {}, timeout=15)
+        # the shop PC routes ask for the key header first, so a request with no key at all is a 422 there
+        if r.status_code not in (401, 403, 422) or (r.status_code == 422 and not path.startswith("/api/jobs")):
+            problems.append(f"{method} {path}: {r.status_code} {r.text[:100]}")
+    assert not problems, "\n".join(problems)
+
+
+def test_t2_what_one_shop_does_with_its_own_settings_never_changes_another_shop(t2, app_zip):
+    """Every 'my own shop' action (settings, prices, keys, secrets, password) run by shop C leaves shop B and shop A exactly as they were."""
+    C = _new_shop("t2c")
+    c_auth = _login(C)
+    before = _t2_snapshot(t2)
+    D = f"{BASE}/api/dashboard"
+    actions = [
+        ("PATCH", "/api/dashboard/shop/settings", f"{D}/shop/settings", {"upi_id": "charlie@okaxis"}),
+        ("POST", "/api/dashboard/pricing/rules", f"{D}/pricing/rules", {"color_mode": "color", "sides": "single", "paper_size": "A3", "price_per_page": 9}),
+        ("POST", "/api/dashboard/pricing/binding", f"{D}/pricing/binding", {"name": "Charlie Comb", "price": 12}),
+        ("POST", "/api/dashboard/pricing/paper", f"{D}/pricing/paper", {"name": "Charlie Card", "gsm": 200}),
+        ("POST", "/api/dashboard/terms/accept", f"{D}/terms/accept", {}),
+        ("POST", "/api/dashboard/shop/pairing-code", f"{D}/shop/pairing-code", {}),
+        ("POST", "/api/dashboard/shop/agent-download", f"{D}/shop/agent-download", {}),
+        ("POST", "/api/dashboard/shop/webhook-secret", f"{D}/shop/webhook-secret", {}),
+        ("POST", "/api/dashboard/shop/agent-key/reset", f"{D}/shop/agent-key/reset", {}),
+        ("POST", "/api/account/change-password", f"{BASE}/api/account/change-password", {"current_password": C["password"], "new_password": "Charlie-new-pass-77"}),
+    ]
+    assert {(m, p) for m, p, *_ in actions} == _T2_OWN_ACTIONS, "the actions run here and _T2_OWN_ACTIONS must name the same routes"
+    for method, path, url, body in actions:
+        r = requests.request(method, url, json=body, headers=c_auth, timeout=15)
+        assert r.status_code == 200, (method, path, r.status_code, r.text)
+    changed = _t2_diff(before, _t2_snapshot(t2))
+    assert not changed, "Shop C changed shop B:\n" + "\n".join(changed)
+    # and shop B and shop A still work with the keys and secrets they already had
+    assert _hb(t2["B"]).status_code == 200 and _hb(t2["A"]).status_code == 200
+    ok = requests.post(f"{BASE}/api/upi-webhook/{t2['B']['slug']}", headers={"X-Webhook-Secret": t2["b_webhook_secret"]}, json={"raw_text": "Rs 5 credited UTR 777788889999"})
+    assert ok.status_code == 200, ok.text
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers=t2["b_auth"]).status_code == 200
+    assert requests.get(f"{BASE}/api/dashboard/queue", headers=t2["a_auth"]).status_code == 200
+
+
+def test_t2_a_chunk_sent_to_another_shops_upload_is_refused_and_not_charged_to_that_shop(t2):
+    """Found by the isolation net: the daily upload quota used to be charged to the upload's OWNER before the shop in the address was checked."""
+    from app.models import UploadUsage
+
+    def used(shop_id: int) -> int:
+        db = _Session()
+        try:
+            row = db.query(UploadUsage).filter(UploadUsage.scope == "shop", UploadUsage.key == str(shop_id)).first()
+            return int(row.bytes_used) if row else 0
+        finally:
+            db.close()
+
+    B, A, upload_id = t2["B"], t2["A"], t2["b"]["upload_id"]
+    start = used(B["id"])
+    stranger = requests.put(f"{BASE}/s/{A['slug']}/upload-chunk/{upload_id}/0", data=b"x" * 5000, timeout=15)
+    nobody = requests.put(f"{BASE}/s/no-such-shop-t2/upload-chunk/{upload_id}/0", data=b"x" * 5000, timeout=15)
+    assert stranger.status_code == 403, stranger.text
+    assert nobody.status_code == 404, nobody.text
+    assert used(B["id"]) == start, "shop B was charged for bytes it never sent"
+    # B's own phone still uploads to B's own session, and that is charged to B as before
+    mine = requests.put(f"{BASE}/s/{B['slug']}/upload-chunk/{upload_id}/0", data=b"y" * 700, timeout=15)
+    assert mine.status_code == 200, mine.text
+    assert used(B["id"]) == start + 700

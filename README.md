@@ -1,4 +1,4 @@
-# PrintQ — Fast QR Print Queue & Shop Automation SaaS
+# Varna — Fast QR Print Queue & Shop Automation SaaS
 
 A lightweight, slow-network-optimized multi-tenant SaaS for print, xerox, and binding shops. Customers scan a shop QR code, upload documents from their phone (no WhatsApp Web login or USB drives), choose print options, see live pricing, and pay via Cash or Counter UPI — while the shop's Windows PC agent automatically prints by priority with reusable blank sheet dividers and notifies customers via the owner's own WhatsApp.
 
@@ -76,7 +76,7 @@ pip install -r requirements.txt
 
 Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved. There is no payment gateway: you confirm each payment yourself. New signups also send a Telegram alert if Telegram is configured.
 
-**Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download PrintQ for this shop**, extract the zip and double-click **PrintQ**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
+**Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download Varna for this shop**, extract the zip and double-click **PrintQ**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
 
 ---
 
@@ -100,7 +100,7 @@ Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/
 
 ## Production Deploy (VPS + Docker + Caddy HTTPS)
 
-PrintQ ships ready for VPS deployment (`docker-compose.yml` + `Caddyfile` + PostgreSQL 16):
+Varna ships ready for VPS deployment (`docker-compose.yml` + `Caddyfile` + PostgreSQL 16):
 
 ```bash
 # On VPS: copy example env and set SITE_ADDRESS, POSTGRES_PASSWORD, SECRET_KEY

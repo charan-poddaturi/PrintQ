@@ -29,10 +29,10 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
     except AppTooOld:
         raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
-        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
+        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell Varna support.")
     name = re.sub(r"[^A-Za-z0-9-]", "", shop.slug) or "shop"
     return FileResponse(
-        path, media_type="application/zip", filename=f"PrintQ-{name}.zip",
+        path, media_type="application/zip", filename=f"Varna-{name}.zip",
         headers={"Cache-Control": "no-store"},
         background=BackgroundTask(os.unlink, path),
     )

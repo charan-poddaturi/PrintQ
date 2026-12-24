@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PrintQ — Fast Print Orders</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+  <title>Varna — Fast Print Orders</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>V</text></svg>" />
   <link rel="stylesheet" href="/static/theme.css">
 <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -446,10 +446,10 @@
 <div class="header">
   <div class="header-inner">
     <div class="logo" id="shop-logo-wrap">
-      <span id="shop-logo-initials">P</span>
+      <span id="shop-logo-initials">V</span>
     </div>
     <div style="flex:1;min-width:105px;">
-      <div class="header-title" id="shop-name-header">PrintQ</div>
+      <div class="header-title" id="shop-name-header">Varna</div>
       <div class="header-sub">Quick Print Order</div>
     </div>
     <div style="display:flex;gap:6px;">
@@ -805,7 +805,7 @@ if (!window.SHOP_CONFIG) {
   ════════════════════════════════════════ */
   function boot() {
     // Shop name & logo
-    const sName = C.shop_name || C.name || 'PrintQ';
+    const sName = C.shop_name || C.name || 'Varna';
     document.getElementById('shop-name-header').textContent = sName;
     const initials = sName.split(' ').map(w => w[0]).join('').slice(0,2).toUpperCase();
     document.getElementById('shop-logo-initials').textContent = initials;
@@ -1673,7 +1673,7 @@ if (!window.SHOP_CONFIG) {
   function trackReady(status) {
     if (status === 'ready' && _lastStatus && _lastStatus !== 'ready') buzzNow();
     _lastStatus = status;
-    const shopName = C.shop_name || C.name || 'PrintQ';
+    const shopName = C.shop_name || C.name || 'Varna';
     document.title = status === 'ready' ? '✅ Ready — ' + shopName : shopName + ' — Upload & Order';
   }
 
@@ -1833,7 +1833,7 @@ if (!window.SHOP_CONFIG) {
       return;
     }
     const upiUri = C.upi_id
-      ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'PrintQ')}&am=${amt}&cu=INR&tn=${encodeURIComponent('PrintQ-' + token)}`
+      ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'Varna')}&am=${amt}&cu=INR&tn=${encodeURIComponent('Varna-' + token)}`
       : '';
     box.innerHTML = `
       <div class="card" style="padding:14px;border:1.5px solid var(--indigo-mid);margin:0;">
@@ -2163,7 +2163,7 @@ if (!window.SHOP_CONFIG) {
         const amt = Number(o.is_delivery ? o.amount_due : o.total_price || 0).toFixed(2);
         const canDeclarePay = o.payment_status === 'unpaid' && o.status !== 'cancelled' && o.status !== 'failed';
         const upiLink = C.upi_id
-          ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'PrintQ')}&am=${amt}&cu=INR&tn=${encodeURIComponent('PrintQ-' + o.token)}`
+          ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'Varna')}&am=${amt}&cu=INR&tn=${encodeURIComponent('Varna-' + o.token)}`
           : '';
         return `
         <div class="options-card" style="margin-bottom:10px;">

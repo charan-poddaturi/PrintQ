@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PrintQ — Shop Dashboard</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+  <title>Varna — Shop Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>V</text></svg>" />
   <link rel="stylesheet" href="/static/theme.css">
 <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -107,7 +107,7 @@
     }
     .card-title { font-weight: 600; font-size: 15.5px; letter-spacing: -0.01em; margin-bottom: 14px; }
 
-    /* Terms agreed with PrintQ (owner only) */
+    /* Terms agreed with Varna (owner only) */
     #billing-wrap { max-width: 1180px; margin: 0 auto; padding: 16px 20px 0; }
     #billing-wrap:empty, #billing-wrap[hidden] { display: none; }
     .billing-due { background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
@@ -302,8 +302,8 @@
 <div id="login-screen">
   <div class="login-card">
     <div class="login-logo">
-      <div class="logo-mark">P</div>
-      <h1>PrintQ Dashboard</h1>
+      <div class="logo-mark">V</div>
+      <h1>Varna Dashboard</h1>
       <p>Sign in to manage your print queue</p>
     </div>
     <div id="login-error"></div>
@@ -330,7 +330,7 @@
   <!-- Header -->
   <div class="app-header">
     <div>
-      <div class="brand">PrintQ <span style="font-size:11px;font-weight:500;background:#F4F4F5;color:#52525B;border:1px solid #E4E4E7;padding:2px 8px;border-radius:999px;" id="header-role-badge">Shop Owner</span></div>
+      <div class="brand">Varna <span style="font-size:11px;font-weight:500;background:#F4F4F5;color:#52525B;border:1px solid #E4E4E7;padding:2px 8px;border-radius:999px;" id="header-role-badge">Shop Owner</span></div>
       <div class="shop-name" id="header-shop-name">Dashboard</div>
     </div>
     <div class="header-spacer"></div>
@@ -345,7 +345,7 @@
     </button>
   </div>
 
-  <!-- What this shop agreed with PrintQ: fixed commission, and the setup fee until it is marked paid (owner only) -->
+  <!-- What this shop agreed with Varna: fixed commission, and the setup fee until it is marked paid (owner only) -->
   <!-- Big prompt for the owner while the shop PC is not connected (the hand points at the button) -->
   <div id="connect-banner" hidden>
     <div class="cb-inner">
@@ -482,12 +482,12 @@
       <div class="card-title">Connect your shop PC</div>
       <div id="cp-status" style="font-size:14px;font-weight:600;margin-bottom:12px;">Checking…</div>
       <div style="font-size:14px;color:var(--grey-600);margin-bottom:10px;">Open this page <b>on the shop PC</b>, then:</div>
-      <button type="button" class="btn btn-primary" id="cp-get" style="font-size:16px;padding:14px 20px;">⬇ Download PrintQ for this shop</button>
+      <button type="button" class="btn btn-primary" id="cp-get" style="font-size:16px;padding:14px 20px;">⬇ Download Varna for this shop</button>
       <div id="cp-err" style="display:none;color:var(--red);font-size:13px;margin-top:8px;"></div>
       <ol style="font-size:14px;color:var(--grey-600);line-height:1.7;padding-left:20px;margin-top:14px;">
         <li>Open the file you just downloaded and choose <b>Extract all</b>.</li>
         <li>Open the new folder and double-click <b>PrintQ</b>.</li>
-        <li>A box says <b>“PrintQ is connected”</b>. Click OK. Done.</li>
+        <li>A box says <b>“Varna is connected”</b>. Click OK. Done.</li>
       </ol>
       <div id="cp-update" style="display:none;font-size:13px;margin-top:12px;padding:10px 12px;border:1px solid var(--grey-300);border-radius:10px;"></div>
       <div style="font-size:12px;color:var(--grey-500);margin-top:8px;">If Windows says “Windows protected your PC”, click <b>More info</b>, then <b>Run anyway</b>. <a href="/run-anyway" target="_blank" rel="noopener">One-page guide, and how to check the file</a>. This page turns green when the PC is connected, and your printers appear below.</div>
@@ -500,11 +500,11 @@
         </div>
         <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--grey-200);">
           <b>Payment SMS forwarder (optional)</b>
-          <div style="margin-top:4px;">Only if an Android app on your phone forwards bank SMS to PrintQ. Make a secret and give it to that app as the header <code>X-Webhook-Secret</code>. It is shown once. A new secret replaces the old one.</div>
+          <div style="margin-top:4px;">Only if an Android app on your phone forwards bank SMS to Varna. Make a secret and give it to that app as the header <code>X-Webhook-Secret</code>. It is shown once. A new secret replaces the old one.</div>
           <button type="button" class="btn btn-secondary" id="cp-secret" style="margin-top:8px;">Make a secret</button>
           <div id="cp-secret-out" style="display:none;margin-top:8px;">
             <input class="input" type="text" id="cp-secret-val" readonly onclick="this.select()" />
-            <div style="margin-top:4px;color:var(--red);">Copy it now. PrintQ cannot show it again.</div>
+            <div style="margin-top:4px;color:var(--red);">Copy it now. Varna cannot show it again.</div>
           </div>
         </div>
       </details>
@@ -514,7 +514,7 @@
       <div class="card-title">Printers</div>
       <div id="printers-alert"></div>
       <div style="font-size:12px;color:var(--grey-600);margin-bottom:6px;">
-        PrintQ finds the printers on your shop PC by itself. Switch off the ones you do not use, tell it what each can print, and choose your main printer.
+        Varna finds the printers on your shop PC by itself. Switch off the ones you do not use, tell it what each can print, and choose your main printer.
       </div>
       <div id="printers-list"><div class="empty"><span class="spinner"></span></div></div>
     </div>
@@ -559,7 +559,7 @@
         <input class="input" type="password" id="pw-new2" autocomplete="new-password" />
       </div>
       <button class="btn btn-primary" id="btn-change-password" type="button">Change password</button>
-      <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">Forgot it? Ask PrintQ support to reset it for you.</div>
+      <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">Forgot it? Ask Varna support to reset it for you.</div>
     </div>
   </div>
 
@@ -730,8 +730,8 @@
         <h3 id="qp-title" style="font-size:18px;font-weight:700;">Quick Print</h3>
       </div>
       <p style="color:var(--grey-700);font-size:14px;line-height:1.55;margin-bottom:10px;">Print a walk-in customer's file from a pen drive or phone, even when the internet is down.</p>
-      <p style="font-size:14px;line-height:1.55;margin-bottom:10px;"><b>Quick Print only works on the shop PC</b>, the PC where PrintQ is running. On any other device it will not open.</p>
-      <p id="qp-warn" hidden style="font-size:13px;color:var(--red);margin-bottom:10px;">PrintQ is not connected right now. Turn on the shop PC and open PrintQ there first.</p>
+      <p style="font-size:14px;line-height:1.55;margin-bottom:10px;"><b>Quick Print only works on the shop PC</b>, the PC where Varna is running. On any other device it will not open.</p>
+      <p id="qp-warn" hidden style="font-size:13px;color:var(--red);margin-bottom:10px;">Varna is not connected right now. Turn on the shop PC and open Varna there first.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
         <a class="btn btn-primary" id="qp-open" href="http://127.0.0.1:8766/" target="_blank" rel="noopener" style="text-decoration:none;">Open Quick Print</a>
         <button type="button" class="btn btn-secondary" id="qp-close">Close</button>
@@ -1576,7 +1576,7 @@
   }
 
   function printerNote(p) {
-    if (p.status === 'not_connected') return p.is_enabled ? 'Not connected — check the printer is on and the PrintQ agent is running.' : '';
+    if (p.status === 'not_connected') return p.is_enabled ? 'Not connected — check the printer is on and the Varna agent is running.' : '';
     if (p.status === 'problem' && p.faults && p.faults.length) return '⚠️ ' + p.faults.join(', ');
     return '';
   }
@@ -1586,7 +1586,7 @@
     const box = document.getElementById('printers-list');
     if (!box) return;
     if (!printersData.length) {
-      box.innerHTML = '<div class="empty" style="padding:24px 10px;">No printers found yet.<br><span style="font-size:12px;">Start the PrintQ agent on the shop PC — your printers appear here by themselves.</span></div>';
+      box.innerHTML = '<div class="empty" style="padding:24px 10px;">No printers found yet.<br><span style="font-size:12px;">Start the Varna agent on the shop PC — your printers appear here by themselves.</span></div>';
       return;
     }
     box.innerHTML = printersData.map(p => {
@@ -1764,7 +1764,7 @@
   };
 
   /* ══════════════════════════════════
-     TERMS AGREED WITH PRINTQ (owner only)
+     TERMS AGREED WITH VARNA (owner only)
   ═══════════════════════════════════ */
   function rupeeText(n) {
     const x = Number(n || 0);
@@ -1783,7 +1783,7 @@
     if (!el) return;
     if (pcState.owner && pcState.online !== false && pcState.update) {     // connected, but the app on the PC is older than the newest one
       el.classList.remove('cb-lost');
-      document.getElementById('cb-title').textContent = 'A new PrintQ app is ready (version ' + pcState.update.latest + ')';
+      document.getElementById('cb-title').textContent = 'A new Varna app is ready (version ' + pcState.update.latest + ')';
       document.getElementById('cb-sub').textContent = 'Your shop PC runs version ' + pcState.update.current + '. Updating takes about 2 minutes and orders keep waiting safely.';
       document.getElementById('cb-btn').textContent = 'Update the PC app';
       el.hidden = false;
@@ -1794,7 +1794,7 @@
     el.classList.toggle('cb-lost', lost);
     document.getElementById('cb-title').textContent = lost ? 'Your shop PC is offline' : 'Connect your shop PC to start printing';
     document.getElementById('cb-sub').textContent = lost
-      ? 'Turn on the shop PC and open PrintQ there. If it still does not connect, tap the button.'
+      ? 'Turn on the shop PC and open Varna there. If it still does not connect, tap the button.'
       : "Do this once, on the shop's Windows PC. It takes about 2 minutes.";
     document.getElementById('cb-btn').textContent = lost ? 'Fix the connection' : 'Connect your PC';
     el.hidden = false;
@@ -1851,8 +1851,8 @@
       const copyBtn = upi ? `<button type="button" class="btn btn-secondary btn-sm" id="billing-copy">Copy UPI ID</button>` : '';
       if (due > 0) {
         const link = upi
-          ? 'upi://pay?pa=' + encodeURIComponent(upi) + '&pn=' + encodeURIComponent(b.payee_name || 'PrintQ')
-            + '&am=' + due.toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PrintQ-setup')
+          ? 'upi://pay?pa=' + encodeURIComponent(upi) + '&pn=' + encodeURIComponent(b.payee_name || 'Varna')
+            + '&am=' + due.toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('Varna-setup')
           : '';
         card.innerHTML = `
           <div class="billing-due">
@@ -1868,8 +1868,8 @@
                 ${copyBtn}
                 <a class="btn btn-primary btn-sm" style="text-decoration:none;" href="${esc(link)}">Pay ${esc(rupeeText(due))} in my UPI app</a>
               </div>
-              <div class="lbl" style="margin-top:8px;">After you pay, PrintQ marks it as paid and this box goes away.</div>`
-              : `<div class="lbl">Please contact PrintQ to pay this fee.</div>`}
+              <div class="lbl" style="margin-top:8px;">After you pay, Varna marks it as paid and this box goes away.</div>`
+              : `<div class="lbl">Please contact Varna to pay this fee.</div>`}
             </div>
             ${upi ? '<img id="billing-qr" alt="UPI QR code to pay the setup fee" hidden>' : ''}
           </div>`;
@@ -1888,7 +1888,7 @@
       } else {
         card.innerHTML = `
           <div class="billing-line">
-            <span>PrintQ commission: <b>${esc(Number(b.commission_pct))}%</b> of each order (fixed)</span>
+            <span>Varna commission: <b>${esc(Number(b.commission_pct))}%</b> of each order (fixed)</span>
             ${upi ? `<span>Pay it to UPI ID <b>${pay}</b></span>${copyBtn}` : ''}
           </div>`;
         const copy = document.getElementById('billing-copy');
@@ -2522,7 +2522,7 @@
       const upd = document.getElementById('cp-update');
       if (upd) {
         if (data.agent_update) {
-          upd.textContent = 'A new PrintQ app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old PrintQ (Ctrl+Shift+Esc, PrintQ, End task) and open the new one. Steps: /run-anyway';
+          upd.textContent = 'A new Varna app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old Varna (Ctrl+Shift+Esc, PrintQ, End task) and open the new one. Steps: /run-anyway';
           upd.style.display = 'block';
         } else {
           upd.style.display = 'none';
@@ -2571,7 +2571,7 @@
 
   document.getElementById('cp-get').addEventListener('click', cpDownload);
 
-  /* The shop PC's key is kept by PrintQ only as a scrambled copy: owners see its first characters and can cut the PC off. */
+  /* The shop PC's key is kept by Varna only as a scrambled copy: owners see its first characters and can cut the PC off. */
   function cpShowKey(data) {
     const box = document.getElementById('cp-advanced');
     if (!box) return;
@@ -2579,15 +2579,15 @@
     box.style.display = 'block';
     const k = data.agent_key;
     document.getElementById('cp-key-info').textContent = k.set
-      ? 'Your shop PC is linked. Its key starts with ' + k.prefix + ' and was made on ' + String(k.set_at || '').slice(0, 10) + '. PrintQ keeps only a scrambled copy of it.'
-      : 'No shop PC is linked right now. Download PrintQ above and open it on the shop PC.';
+      ? 'Your shop PC is linked. Its key starts with ' + k.prefix + ' and was made on ' + String(k.set_at || '').slice(0, 10) + '. Varna keeps only a scrambled copy of it.'
+      : 'No shop PC is linked right now. Download Varna above and open it on the shop PC.';
     document.getElementById('cp-reset').disabled = !k.set;
     document.getElementById('cp-secret').textContent = data.webhook_secret_set ? 'Make a new secret (replaces the old one)' : 'Make a secret';
   }
 
   async function cpReset() {
     const msg = document.getElementById('cp-reset-msg');
-    if (!confirm('Disconnect the shop PC?\n\nPrinting stops until you download PrintQ again and open it on the shop PC.')) return;
+    if (!confirm('Disconnect the shop PC?\n\nPrinting stops until you download Varna again and open it on the shop PC.')) return;
     msg.style.display = 'none';
     try {
       const res = await fetch('/api/dashboard/shop/agent-key/reset', { method: 'POST', headers: authHeaders() });

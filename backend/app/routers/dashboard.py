@@ -61,7 +61,7 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         if signup and signup.signup_status == "pending":
             raise HTTPException(status_code=403, detail="Your shop is waiting for approval. We check your payment first, usually within a few hours.")
         if signup and signup.signup_status == "rejected":
-            raise HTTPException(status_code=403, detail=f"Your signup was not approved. {signup.signup_note or 'Please contact PrintQ support.'}")
+            raise HTTPException(status_code=403, detail=f"Your signup was not approved. {signup.signup_note or 'Please contact Varna support.'}")
 
     shop_name = None
     shop_slug = None
@@ -1427,7 +1427,7 @@ def commission_summary(
 
 
 # ---------------------------------------------------------------------------
-# GET "/billing" — what this shop agreed with PrintQ: fixed commission, setup fee (while unpaid), where to pay
+# GET "/billing" — what this shop agreed with Varna: fixed commission, setup fee (while unpaid), where to pay
 # ---------------------------------------------------------------------------
 
 @router.get("/billing")
@@ -1470,7 +1470,7 @@ def billing_pay_qr(
     import qrcode
     import qrcode.image.svg
     uri = (f"upi://pay?pa={urllib.parse.quote(pay['upi_id'])}&pn={urllib.parse.quote(pay['payee_name'])}"
-           f"&am={float(due):.2f}&cu=INR&tn=PrintQ-setup")
+           f"&am={float(due):.2f}&cu=INR&tn=Varna-setup")
     buf = io.BytesIO()
     qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
     return Response(content=buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})

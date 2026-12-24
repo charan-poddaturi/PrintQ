@@ -36,7 +36,7 @@ load_dotenv() {
 
 printq_alert() {
   local title="$1" detail="${2:-}"
-  local msg="[PrintQ ALERT] ${title}: ${detail}"
+  local msg="[Varna ALERT] ${title}: ${detail}"
   echo "$msg" >&2
   if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     curl -fsS -m 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
@@ -51,7 +51,7 @@ printq_alert() {
 
 printq_notice() {
   local title="$1" detail="${2:-}"
-  local msg="[PrintQ] ${title}: ${detail}"
+  local msg="[Varna] ${title}: ${detail}"
   echo "$msg"
   if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
     curl -fsS -m 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \

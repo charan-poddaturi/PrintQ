@@ -137,7 +137,7 @@ async function createShop() {
     const feeLine = !d.onboarding_fee ? 'No setup fee.'
       : d.onboarding_paid ? `Setup fee ${rupees(d.onboarding_fee)}: received.`
       : `Setup fee: ${rupees(d.onboarding_fee)}${upi ? ' (pay to UPI ' + upi + ')' : ''}.`;
-    const waText = 'Hi! Your PrintQ shop "' + d.name + '" is ready.\n'
+    const waText = 'Hi! Your Varna shop "' + d.name + '" is ready.\n'
       + 'Sign in: ' + location.origin + '/dashboard\nEmail: ' + email + '\nTemporary password: ' + d.temp_password + '\n'
       + '(Change it under Settings after you sign in.)\n'
       + 'Please read and agree to the Terms: ' + location.origin + '/terms (you will see an I agree button on your dashboard).\n'
@@ -528,7 +528,7 @@ async function approveSignup(shopId, shopName) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not approve');
     const url = location.origin;
-    const msg = `Hi ${d.owner_name || ''}! Your PrintQ shop "${d.name}" is approved.\n`
+    const msg = `Hi ${d.owner_name || ''}! Your Varna shop "${d.name}" is approved.\n`
       + `Sign in with your email and the password you chose: ${url}/dashboard\n`
       + `Your customers scan your QR or open: ${url}/s/${d.slug}\n`
       + `To connect your shop PC, open Settings after you sign in.`;
@@ -576,7 +576,7 @@ async function loadPlatform() {
     if (!r.ok) return;
     const d = await r.json();
     document.getElementById('platUpi').value = d.upi_id || '';
-    document.getElementById('platPayee').value = d.payee_name || 'PrintQ';
+    document.getElementById('platPayee').value = d.payee_name || 'Varna';
     document.getElementById('platFee').value = d.fee;
     // new shops start with the usual fee, unless you are in the middle of typing a different one
     const feeBox = document.getElementById('shopFee');
@@ -585,7 +585,7 @@ async function loadPlatform() {
     syncSliderFromFee();
     const link = `${location.origin}/join`;
     document.getElementById('joinLink').textContent = link;
-    document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on PrintQ: ${link}`);
+    document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on Varna: ${link}`);
   } catch (e) {
     console.error(e);
   }

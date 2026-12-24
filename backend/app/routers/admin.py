@@ -625,7 +625,7 @@ def put_platform(body: dict, _: User = Depends(require_admin), db: Session = Dep
         set_setting(db, "upi_id", upi)
     if "payee_name" in body:
         name = str(body["payee_name"] or "").strip()[:40]
-        set_setting(db, "payee_name", name or "PrintQ")
+        set_setting(db, "payee_name", name or "Varna")
     if "onboarding_fee" in body:
         try:
             fee = float(body["onboarding_fee"])

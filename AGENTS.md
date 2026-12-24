@@ -3,6 +3,10 @@
 This file is read automatically by coding agents (OpenCode and similar). Follow it for every task in this repo.
 The work is going to **real print shops in production**. The owner wants **no errors and nothing complicated for users**.
 
+## Name
+
+The product is called **Varna** (decided 2026-12-25). Everything people can see says Varna: pages, alerts, messages of the shop PC app, the downloaded zip, the shop-facing guides. The repository, code identifiers, database, server folder and these names keep the old name **on purpose**, because renaming them would log people out or leave installed shop PCs unpaired: `PrintQ.exe`, `PrintQ-debug.exe`, `PrintQ-ShopPC.zip` and its folder, the `PrintQAgent` start-up entry, saved-login and offline-queue keys (`printq_jwt`, `printq_dash_outbox`, ...), the `X-Requested-With: PrintQ` header value. `backend/tests/test_brand.py` checks both sides; run it after touching any text. Renaming the shop PC app's files needs its own staged plan (build the release first, then the server, and make the new app remove the old start-up entry).
+
 ## Project
 
 PrintQ = QR-based print-shop SaaS. Customers scan a QR → open `/s/<shop-slug>` on their **own mobile data**, upload files, choose options, order, pay the shop directly (counter or UPI) — **no Razorpay, no payment gateway**. The shop PC runs a **PrintQ Agent** (`agent/agent.py`, Windows mainly, Linux/CUPS too) on shop Wi-Fi that polls the cloud server and prints. The admin collects commission from shops manually and records it in the app. Backend: FastAPI + SQLAlchemy 2.1 (pinned) + Alembic (Postgres in prod, SQLite in dev/tests), vanilla-HTML frontends in `frontend/`, deployed with Docker + Caddy on one VPS (`vps_setup.sh`, `docs/RUNBOOK.md`).

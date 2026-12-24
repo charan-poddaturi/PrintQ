@@ -908,7 +908,7 @@ def test_test_page_is_a_valid_one_page_pdf_naming_the_printer():
     r = pypdf.PdfReader(io.BytesIO(pdf))
     assert len(r.pages) == 1
     text = r.pages[0].extract_text()
-    assert "PrintQ test page" in text and "HP LaserJet (M1136)" in text
+    assert "Varna test page" in text and "HP LaserJet (M1136)" in text
 
 
 def _fake_pc(monkeypatch, tmp_path, printers, result=True):

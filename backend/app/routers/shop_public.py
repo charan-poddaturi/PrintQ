@@ -1204,9 +1204,9 @@ def job_upi_uri(shop, job) -> str:
     """The UPI payment link for one order: the shop's UPI id, the FULL amount (print price + delivery fee) and the order number."""
     return (
         f"upi://pay?pa={urllib.parse.quote(shop.upi_id)}"
-        f"&pn={urllib.parse.quote(shop.name or 'PrintQ Shop')}"
+        f"&pn={urllib.parse.quote(shop.name or 'Varna Shop')}"
         f"&am={delivery_rules.amount_due(job):.2f}&cu=INR"
-        f"&tn={urllib.parse.quote(f'PrintQ-{job.token}')}"
+        f"&tn={urllib.parse.quote(f'Varna-{job.token}')}"
     )
 
 

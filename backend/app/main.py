@@ -88,7 +88,7 @@ def validate_runtime_security():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Starting PrintQ API...")
+    logger.info("Starting Varna API...")
     # Every request that is allowed in (uvicorn --limit-concurrency, 300) must be able to get a worker
     # thread. If threads ran out while requests holding database connections waited for one, the
     # server would freeze until the pool timeout. Keep tokens > the concurrency limit.
@@ -100,14 +100,14 @@ async def lifespan(app: FastAPI):
     if settings.CONVERSION_MODE != "worker":
         _start_cleanup_scheduler()
     yield
-    logger.info("Shutting down PrintQ API.")
+    logger.info("Shutting down Varna API.")
 
 
 _PRODUCTION = (settings.APP_ENV or "").strip().lower() == "production"
 
 # The interactive API docs list every endpoint (admin ones too): keep them for local development only.
 app = FastAPI(
-    title="PrintQ API",
+    title="Varna API",
     description="QR-based print shop management system",
     version="1.0.0",
     lifespan=lifespan,

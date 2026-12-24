@@ -111,7 +111,7 @@ def server_address(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-APP_BEING_UPDATED = "The shop PC app is being updated. Please try again in a few hours, or tell PrintQ support."
+APP_BEING_UPDATED = "The shop PC app is being updated. Please try again in a few hours, or tell Varna support."
 
 # A downloaded app is usually opened within minutes, but may sit in Downloads until the next day.
 ZIP_PAIRING_TTL_MINUTES = 24 * 60
@@ -157,6 +157,6 @@ def download_link(shop_id: int) -> dict:
     except AppTooOld:
         raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
-        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
+        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell Varna support.")
     sig, exp = sign_agent_download(shop_id)
     return {"url": f"/api/agent/download/{shop_id}?exp={exp}&sig={sig}", "expires_minutes": 10}

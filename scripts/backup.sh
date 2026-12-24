@@ -137,7 +137,7 @@ if [ "${OFFSITE_TELEGRAM:-}" = "1" ]; then
   HASH="$(cut -d' ' -f1 "${OUT_FILE}.sha256")"
   if ! curl -fsS -m 180 -o /dev/null \
       --form-string "chat_id=${TELEGRAM_CHAT_ID}" \
-      --form-string "caption=PrintQ encrypted backup ${OUT_NAME} sha256=${HASH}" \
+      --form-string "caption=Varna encrypted backup ${OUT_NAME} sha256=${HASH}" \
       -F "document=@${OUT_FILE}" \
       "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument"; then
     alert_failure "off-server Telegram copy failed"

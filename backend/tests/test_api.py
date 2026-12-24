@@ -4062,7 +4062,7 @@ def test_signup_stays_closed_until_the_admin_sets_a_upi_id():
     assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "a@b", "onboarding_fee": 0}).status_code == 422
     _open_signups(admin)
     info = requests.get(f"{BASE}/api/join/info").json()
-    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "printq@okbank", "payee_name": "PrintQ"}
+    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "printq@okbank", "payee_name": "Varna"}
     qr = requests.get(f"{BASE}/api/join/qr.svg")
     assert qr.status_code == 200 and qr.headers["content-type"].startswith("image/svg+xml")
     # only a platform admin may change these
@@ -4835,7 +4835,7 @@ def test_owner_sees_fixed_commission_and_the_unpaid_fee_with_the_admins_upi():
     b = _billing(shop)
     assert b["commission_pct"] == 3.5
     assert b["onboarding_fee"] == 1500 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
-    assert b["upi_id"] == "printq@okbank" and b["payee_name"] == "PrintQ"
+    assert b["upi_id"] == "printq@okbank" and b["payee_name"] == "Varna"
 
 
 def test_marking_the_fee_paid_hides_it_and_marking_unpaid_brings_it_back():

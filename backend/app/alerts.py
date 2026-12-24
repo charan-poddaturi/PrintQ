@@ -42,7 +42,7 @@ def send_admin_alert(
             return False
         _LAST_SENT[alert_key] = now
 
-    text = f"[PrintQ ALERT] {title}\n{detail}"
+    text = f"[Varna ALERT] {title}\n{detail}"
     logger.error("ADMIN_ALERT key=%s title=%s detail=%s", alert_key, title, detail)
 
     if sender is not None:

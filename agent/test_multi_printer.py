@@ -1,5 +1,5 @@
 """
-Multi-printer tests for the PrintQ agent. No real printer and no server needed: printers, health and the
+Multi-printer tests for the Varna agent. No real printer and no server needed: printers, health and the
 network are faked, so these run on any OS.
 """
 import json

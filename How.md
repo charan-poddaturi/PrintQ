@@ -1,6 +1,6 @@
-# PrintQ — Complete User & Technical Guide
+# Varna — Complete User & Technical Guide
 
-**PrintQ** is a multi-tenant, slow-network-optimized QR Print Queue & Shop Automation platform built for print/xerox shops. Customers scan a QR code on their own phone, upload files cleanly without WhatsApp Web or USB drives, and track live print & payment status — while the shop's PC agent prints automatically with smart priority ordering and blank sheet dividers.
+**Varna** is a multi-tenant, slow-network-optimized QR Print Queue & Shop Automation platform built for print/xerox shops. Customers scan a QR code on their own phone, upload files cleanly without WhatsApp Web or USB drives, and track live print & payment status — while the shop's PC agent prints automatically with smart priority ordering and blank sheet dividers.
 
 ---
 
@@ -18,7 +18,7 @@
 ## 2. End-to-End Workflow (How Everything Works)
 
 ```
-Customer Phone                   PrintQ Server (FastAPI)              Shop Windows PC (agent.py)
+Customer Phone                   Varna Server (FastAPI)               Shop Windows PC (agent.py)
 ──────────────                   ───────────────────────              ──────────────────────────
 1. Scan Shop QR ─────────────► Serves lightweight /s/{slug} HTML
    (/s/{slug})                   (no external JS CDNs, gzip enabled)
@@ -71,7 +71,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    - **`🔴 Unpaid (N)`** toolbar chip filters only unpaid orders during peak rush.
    - **Anti-Escape Guard:** Clicking `Collected` on any unpaid order triggers a confirmation warning (`Token X (₹Y) is still UNPAID!`).
 2. **Customer Payment Box (`/s/{shop_slug}` Confirmation & `My Orders`):**
-   - If the shop owner entered a **UPI ID** (e.g. `myshop@okicici`) in **Settings**, the customer gets a **"Pay ₹XX via UPI App"** button + inline **"Show UPI QR"** (`/s/{slug}/jobs/{token}/upi-qr.svg`, pre-filled exact ₹ amount and `PrintQ-{token}` remark).
+   - If the shop owner entered a **UPI ID** (e.g. `myshop@okicici`) in **Settings**, the customer gets a **"Pay ₹XX via UPI App"** button + inline **"Show UPI QR"** (`/s/{slug}/jobs/{token}/upi-qr.svg`, pre-filled exact ₹ amount and `Varna-{token}` remark).
    - Customer can tap **"✓ I Paid via UPI"** (switches order to `🟡 Verifying UPI` — never self-marks `paid`) or **"💵 Paying Cash"** (`POST /s/{slug}/jobs/{token}/pay-intent`, phone-verified).
 3. **Optional Auto-UPI Webhook (`POST /api/upi-webhook/{shop_slug}`):**
    - Not shown on the owner's screen any more (to keep it simple and to keep the shop key out of sight). The endpoint still works for anyone who already uses it, with its own secret (not the shop PC key): the owner makes it in Settings, Connect your shop PC, More, **Make a secret**.
@@ -92,7 +92,7 @@ Customer Phone                   PrintQ Server (FastAPI)              Shop Windo
    - **Settings Tab:** Enter the shop's **UPI ID** (e.g. `shopname@okicici`) and ensure **Shop Open** is toggled ON.
    - **QR Code Tab:** Download/print the counter QR poster (`GET /api/shop/{slug}/qr.png`) and stick it on the counter/desk.
    - **Queue Toolbar:** Toggle **Auto-Print** ON (prints automatically) and optionally **Auto-WhatsApp** ON.
-3. **Connect the shop PC.** On the shop PC, open `/dashboard` → **Settings → Connect your shop PC** → **Download PrintQ for this shop**. Extract the zip, double-click **PrintQ**, and click OK on the “PrintQ is connected” box. The page turns green and printers appear in **Settings → Printers**; tick the ones you use. Nothing is typed: the zip has the shop's address and key inside. You can do the same from `/admin` with the **💻 PC app** button. (Developers can run `python agent.py --setup --server URL --code CODE` instead.) Build the app once with GitHub → Actions → **Build shop PC app** → Run workflow.
+3. **Connect the shop PC.** On the shop PC, open `/dashboard` → **Settings → Connect your shop PC** → **Download Varna for this shop**. Extract the zip, double-click **Varna**, and click OK on the “Varna is connected” box. The page turns green and printers appear in **Settings → Printers**; tick the ones you use. Nothing is typed: the zip has the shop's address and key inside. You can do the same from `/admin` with the **💻 PC app** button. (Developers can run `python agent.py --setup --server URL --code CODE` instead.) Build the app once with GitHub → Actions → **Build shop PC app** → Run workflow.
 4. *(Optional, advanced)* **Auto-UPI Android Bridge:** Install an Android SMS/Notification forwarder on the shop owner's phone pointing `POST` requests to `https://your-domain.com/api/upi-webhook/{shop_slug}` with header `X-Webhook-Secret: <secret from Settings, Connect your shop PC, More>` and JSON body `{"raw_text": "<notification text>"}`.
 
 ### B. Running Locally (Development / Shop Demo)
@@ -134,7 +134,7 @@ Files included in repository root: `docker-compose.yml`, `Caddyfile`, `backend/.
 
 **One look for every page:** all colours, the font, corner radius and shadows live in one file, `frontend/theme.css`, and every page links it (change a value there and the whole product changes). Black and white do the work, blue is only for links, and green/amber/red are only for status. `/` is a short start page (open a shop, shop sign in, how customers use it) with no demo logins.
 
-**Quick Print:** the button asks first. It explains that Quick Print only works on the shop PC (the one running PrintQ), then opens `http://127.0.0.1:8766/`. It is hidden on phones.
+**Quick Print:** the button asks first. It explains that Quick Print only works on the shop PC (the one running Varna), then opens `http://127.0.0.1:8766/`. It is hidden on phones.
 
 **Screen sizes:** every page fits a phone first. On a PC (900px and wider) the start page shows two columns with a phone preview, the sign-up page puts the pitch beside the form, and the dashboard header and tabs line up with the page. The customer order page stays one centred column because customers use it on a phone.
 

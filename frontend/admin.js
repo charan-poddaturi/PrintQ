@@ -439,7 +439,7 @@ async function newPairingCode(shopId, shopName) {
   }
 }
 
-// Download the shop PC app with this shop's settings inside (open /admin on the shop PC, tap this, unzip, double-click PrintQ).
+// Download the shop PC app with this shop's settings inside (open /admin on the shop PC, tap this, unzip, double-click Varna).
 async function downloadPcApp(shopId, shopName) {
   try {
     const r = await apiFetch(`${API}/api/admin/shops/${shopId}/agent-download`, { method: 'POST' });

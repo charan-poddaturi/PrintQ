@@ -1,8 +1,8 @@
 @echo off
-REM PrintQ shop PC - one-time setup. Double-click this file.
+REM Varna shop PC - one-time setup. Double-click this file.
 cd /d "%~dp0"
-if exist PrintQAgent.exe (
-  PrintQAgent.exe --setup %*
+if exist VarnaAgent.exe (
+  VarnaAgent.exe --setup %*
 ) else (
   python agent.py --setup %*
 )

@@ -48,7 +48,9 @@ class Settings(BaseSettings):
     DELIVERY_DETAILS_KEEP_HOURS: int = 24
     BASE_URL: str = "http://localhost:8000"
     # The Windows app a shop PC runs (built by the "Build shop PC app" GitHub workflow). Each shop gets this zip with its own settings added.
-    AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"
+    AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/Varna-ShopPC.zip"
+    # The same release as it was named before the rename: used while the new one has not been built yet.
+    AGENT_APP_ZIP_URL_LEGACY: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"
     PLATFORM_COMMISSION_PCT: float = 5.0
     APP_ENV: str = "development"
     TRUST_PROXY_HEADERS: bool = True

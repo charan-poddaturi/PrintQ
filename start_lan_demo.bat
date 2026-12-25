@@ -1,5 +1,5 @@
 @echo off
-title PrintQ - Demo server (this laptop)
+title Varna - Demo server (this laptop)
 cd /d "%~dp0backend"
 
 REM Find the Python of the virtual environment: C:\dev\PrintQ\.venv  or  backend\.venv
@@ -32,7 +32,7 @@ for /f "delims=" %%I in ('%PY% -m app.network') do set "LAN_IP=%%I"
 
 echo.
 echo ============================================================
-echo   PrintQ demo is starting. Keep this window open.
+echo   Varna demo is starting. Keep this window open.
 echo ============================================================
 echo   On this laptop, open:   http://localhost:8000/dashboard
 echo        Login:             staff@test-shop.local   /   staff123

@@ -1,4 +1,4 @@
-name: PrintQ CI
+name: Varna CI
 
 # Two checks, because they find different mistakes:
 #   test    runs the migrations and the whole backend suite twice: once on SQLite (fast) and once on PostgreSQL 16,

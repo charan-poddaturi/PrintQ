@@ -40,7 +40,7 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
 
 @router.get("/release")
 def latest_app_release():
-    """The newest shop PC app: its version and the SHA-256 of PrintQ.exe, for the /run-anyway guide. Public and harmless."""
+    """The newest shop PC app: its version and the SHA-256 of Varna.exe, for the /run-anyway guide. Public and harmless."""
     info = agent_release.latest_release() or {}
     return JSONResponse(
         {"version": info.get("version"), "sha256": info.get("sha256"), "built": info.get("built")},

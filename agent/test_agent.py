@@ -76,7 +76,7 @@ def check(label: str, condition: bool, detail: str = ""):
     return condition
 
 def run_tests():
-    print("\n=== PrintQ Agent Smoke Test ===\n")
+    print("\n=== Varna Agent Smoke Test ===\n")
     all_pass = True
 
     # 1. Heartbeat

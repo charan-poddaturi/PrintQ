@@ -63,7 +63,7 @@ Also add to `JobFile`: `printer_id` (nullable FK → `shop_printers.id`, **owner
 
 ### A3. Dashboard UI (`frontend/dashboard.html`; existing hook near line 937 reads `printer_names`)
 
-- Settings → **"Printers"** card. One row per printer: status dot (green "Ready" / red + fault text / grey "Not connected"), editable name, **Use** switch, chips **B&W / Colour / A3 / Double-sided**, radio **Main printer**. Empty state: "No printers found. Make sure the PrintQ Agent is running on the shop PC."
+- Settings → **"Printers"** card. One row per printer: status dot (green "Ready" / red + fault text / grey "Not connected"), editable name, **Use** switch, chips **B&W / Colour / A3 / Double-sided**, radio **Main printer**. Empty state: "No printers found. Make sure the Varna Agent is running on the shop PC."
 - One-printer shops: show a single calm line ("1 printer connected: HP LaserJet ✓"), chips tucked under "Advanced". No new decisions.
 - Order cards: when ≥ 2 printers are enabled show a small **"Print on: Auto ▾"** dropdown (Auto + enabled printers); after printing show "Printed on: X".
 - Top status: "2 printers ready" or "Printer 2: out of paper — Printer 1 still printing".

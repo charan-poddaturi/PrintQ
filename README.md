@@ -76,7 +76,7 @@ pip install -r requirements.txt
 
 Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/admin`. Signups stay closed until a UPI ID is saved. There is no payment gateway: you confirm each payment yourself. New signups also send a Telegram alert if Telegram is configured.
 
-**Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download Varna for this shop**, extract the zip and double-click **PrintQ**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
+**Connecting the shop printers:** on the shop PC, open the dashboard → **Settings → Connect your shop PC → Download Varna for this shop**, extract the zip and double-click **Varna**. A box says it is connected, the page turns green, and the printers appear on their own. There is nothing to type: the zip already has that shop's address and key. You can do the same for any shop from `/admin` with the **💻 PC app** button. The server fetches the latest release of the app from GitHub (build it once under Actions → **Build shop PC app** → Run workflow) and adds each shop's `config.ini`.
 
 ---
 
@@ -94,7 +94,7 @@ Set your UPI ID, name and fee once under **Let owners sign up themselves** on `/
    ```powershell
    python agent.py
    ```
-   Or build a standalone Windows executable using `agent\build.bat` (`dist\PrintQAgent.exe`).
+   Or build a standalone Windows executable using `agent\build.bat` (`dist\VarnaAgent.exe`).
 
 ---
 

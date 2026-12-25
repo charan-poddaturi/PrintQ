@@ -4209,11 +4209,11 @@ def _fake_app_zip(path, version="9.9.9"):
     import zipfile
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         if version:
-            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version={version}\nsha256={'a' * 64}\nbuilt=2026-12-22T10:00:00Z\n")
-        z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ-windowless-app")
-        z.writestr("PrintQ-ShopPC/PrintQ-debug.exe", b"MZ-app-with-window")
-        z.writestr("PrintQ-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
-        z.writestr("PrintQ-ShopPC/README.txt", "double-click PrintQ")
+            z.writestr("Varna-ShopPC/VERSION.txt", f"version={version}\nsha256={'a' * 64}\nbuilt=2026-12-22T10:00:00Z\n")
+        z.writestr("Varna-ShopPC/Varna.exe", b"MZ-windowless-app")
+        z.writestr("Varna-ShopPC/Varna-debug.exe", b"MZ-app-with-window")
+        z.writestr("Varna-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
+        z.writestr("Varna-ShopPC/README.txt", "double-click Varna")
 
 
 @pytest.fixture
@@ -4252,11 +4252,11 @@ def test_shop_pc_app_zip_has_the_shops_address_and_a_pairing_code_inside(app_zip
     assert got.status_code == 200 and got.headers["content-type"] == "application/zip"
     assert "attachment" in got.headers["content-disposition"] and shop["slug"] in got.headers["content-disposition"]
     files = _read_zip(got.content)
-    assert files["PrintQ-ShopPC/PrintQ.exe"] == b"MZ-windowless-app"
-    assert files["PrintQ-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
+    assert files["Varna-ShopPC/Varna.exe"] == b"MZ-windowless-app"
+    assert files["Varna-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
     cfg = configparser.ConfigParser()
-    cfg.read_string(files["PrintQ-ShopPC/config.ini"].decode())
-    assert "api_key" not in cfg["server"] and shop["key"] not in files["PrintQ-ShopPC/config.ini"].decode()
+    cfg.read_string(files["Varna-ShopPC/config.ini"].decode())
+    assert "api_key" not in cfg["server"] and shop["key"] not in files["Varna-ShopPC/config.ini"].decode()
     assert cfg["server"]["pairing_code"].startswith(f"PQ-{shop['id']}-")
     assert cfg["server"]["url"] == BASE                       # no BASE_URL set in tests: the address the owner used
     assert cfg["agent"]["auto_collect_seconds"] == "1800" and cfg["agent"]["separator_page"] == "true"
@@ -4287,7 +4287,7 @@ def test_admin_can_make_the_pc_app_for_any_shop_but_owners_cannot(app_zip):
     r = admin.post(f"{BASE}/api/admin/shops/{sid}/agent-download")
     assert r.status_code == 200, r.text
     files = _read_zip(requests.get(BASE + r.json()["url"]).content)
-    ini = files["PrintQ-ShopPC/config.ini"].decode()
+    ini = files["Varna-ShopPC/config.ini"].decode()
     assert shop["key"] not in ini and f"pairing_code = PQ-{sid}-" in ini
     r = requests.post(f"{BASE}/api/admin/shops/{sid}/agent-download", headers=_login(shop))
     assert r.status_code in (401, 403)
@@ -5405,8 +5405,8 @@ def test_h6_owner_dashboard_reports_an_update_for_an_older_shop_pc():
     sha = "cd" * 32
     try:
         with zipfile.ZipFile(kept, "w") as z:
-            z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ")
-            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version=9.9.0\r\nsha256={sha}\r\nbuilt=2026-12-22T10:00:00Z\r\n")
+            z.writestr("Varna-ShopPC/Varna.exe", b"MZ")
+            z.writestr("Varna-ShopPC/VERSION.txt", f"version=9.9.0\r\nsha256={sha}\r\nbuilt=2026-12-22T10:00:00Z\r\n")
         beat = lambda v: requests.post(f"{BASE}/api/jobs/heartbeat", headers=agent_h, json={"version": v, "printer_names": ["HP LaserJet"]})
         assert beat("1.3.0").status_code == 200
         q = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h)
@@ -5556,7 +5556,7 @@ def test_h2_the_zip_carries_a_one_time_code_for_a_day_and_a_new_pc_pairs_with_it
 
     def download_code():
         link = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).json()["url"]
-        ini = _read_zip(requests.get(BASE + link).content)["PrintQ-ShopPC/config.ini"].decode()
+        ini = _read_zip(requests.get(BASE + link).content)["Varna-ShopPC/config.ini"].decode()
         cfg = configparser.ConfigParser()
         cfg.read_string(ini)
         assert shop["key"] not in ini and "api_key" not in cfg["server"]
@@ -5649,7 +5649,7 @@ def test_h2_an_old_kept_copy_is_replaced_at_once_when_a_newer_release_exists(mon
     r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
     assert r.status_code == 200 and len(fetched) == 1, "the release was rebuilt: no need to wait for the six-hour copy to expire"
     zipped = _read_zip(requests.get(BASE + r.json()["url"]).content)
-    assert b"pairing_code" in zipped["PrintQ-ShopPC/config.ini"] and len(fetched) == 1
+    assert b"pairing_code" in zipped["Varna-ShopPC/config.ini"] and len(fetched) == 1
 
 
 def test_h2_the_first_app_that_can_pair_is_the_one_the_server_asks_for():

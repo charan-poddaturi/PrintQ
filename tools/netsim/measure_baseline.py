@@ -1,4 +1,4 @@
-"""Measure PrintQ baseline performance over simulated slow/flaky mobile & shop links.
+"""Measure Varna baseline performance over simulated slow/flaky mobile & shop links.
 
 Usage:
   python tools/netsim/measure_baseline.py [--base-url http://127.0.0.1:80] [--out baseline.json]

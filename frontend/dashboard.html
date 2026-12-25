@@ -486,7 +486,7 @@
       <div id="cp-err" style="display:none;color:var(--red);font-size:13px;margin-top:8px;"></div>
       <ol style="font-size:14px;color:var(--grey-600);line-height:1.7;padding-left:20px;margin-top:14px;">
         <li>Open the file you just downloaded and choose <b>Extract all</b>.</li>
-        <li>Open the new folder and double-click <b>PrintQ</b>.</li>
+        <li>Open the new folder and double-click <b>Varna</b>.</li>
         <li>A box says <b>“Varna is connected”</b>. Click OK. Done.</li>
       </ol>
       <div id="cp-update" style="display:none;font-size:13px;margin-top:12px;padding:10px 12px;border:1px solid var(--grey-300);border-radius:10px;"></div>
@@ -2522,7 +2522,7 @@
       const upd = document.getElementById('cp-update');
       if (upd) {
         if (data.agent_update) {
-          upd.textContent = 'A new Varna app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old Varna (Ctrl+Shift+Esc, PrintQ, End task) and open the new one. Steps: /run-anyway';
+          upd.textContent = 'A new Varna app is ready: version ' + data.agent_update.latest + ' (your shop PC runs ' + data.agent_update.current + '). Download it with the button above, then close the old Varna (Ctrl+Shift+Esc, Varna or PrintQ, End task) and open the new one. Steps: /run-anyway';
           upd.style.display = 'block';
         } else {
           upd.style.display = 'none';

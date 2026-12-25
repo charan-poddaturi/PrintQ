@@ -1,4 +1,4 @@
-"""A shop owner double-clicks PrintQ.exe once: it must start with Windows, say it is connected, and never nag."""
+"""A shop owner double-clicks Varna.exe once: it must start with Windows, say it is connected, and never nag."""
 import configparser
 
 import pytest
@@ -91,7 +91,7 @@ def test_app_opened_without_shop_settings_tells_the_owner_what_to_do(monkeypatch
     monkeypatch.setattr(ag, "CONFIG_FILE", tmp_path / "missing.ini")
     monkeypatch.setattr(ag.platform, "system", lambda: "Windows")
     monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ag.sys, "argv", ["PrintQ.exe"])
+    monkeypatch.setattr(ag.sys, "argv", ["Varna.exe"])
     monkeypatch.setattr(ag, "_native_message", lambda title, text: boxes.append(text))
     with pytest.raises(SystemExit):
         ag.load_config()

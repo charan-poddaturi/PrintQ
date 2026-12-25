@@ -4,10 +4,10 @@
 
 1. **[ ] On the shop PC,** open Varna in the browser and sign in. Go to **Settings → Connect your shop PC** and tap **Download Varna for this shop**. *(Platform admin: `/admin` → the shop's **💻 PC app** button does the same.)*
 2. **[ ] Open the downloaded file** and choose **Extract all**.
-3. **[ ] Open the new folder and double-click `PrintQ`.** If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
+3. **[ ] Open the new folder and double-click `Varna`.** If Windows says "Windows protected your PC", click **More info**, then **Run anyway**.
 4. **[ ] A box says "Varna is connected."** Click OK. The dashboard turns green (**Shop PC connected / Printer Online**). Varna now starts by itself whenever Windows starts. Tape your printed **QR Sheet** at the counter!
 
-The zip already has the shop's web address and a one-time pairing code inside (good for 24 hours, used once), so there is nothing to type and no `config.ini` to edit: Varna pairs itself the first time it opens and keeps its own key. If a box says **Varna needs a fresh download**, the code was already used or is more than a day old: tap **Download** again and use the newest zip only. Something wrong? Open `PrintQ-debug` instead: it shows a window with what is happening.
+The zip already has the shop's web address and a one-time pairing code inside (good for 24 hours, used once), so there is nothing to type and no `config.ini` to edit: Varna pairs itself the first time it opens and keeps its own key. If a box says **Varna needs a fresh download**, the code was already used or is more than a day old: tap **Download** again and use the newest zip only. Something wrong? Open `Varna-debug` instead: it shows a window with what is happening.
 
 **Two or more printers?** Open the Shop Dashboard → **Settings → Printers**. Every printer on the PC is listed. Switch on the ones you want, tick what each can do (B&W / Colour / Double-sided / A4 / A3) and pick the **Main** one. Orders then go to the right printer by themselves. Virtual printers (Print to PDF, OneNote…) are switched off automatically. To send one order's file to a particular printer: open the order → **Print on**.
 

@@ -2262,7 +2262,7 @@ def ensure_paired() -> bool:
             "Varna cannot save its settings",
             "Varna cannot save its settings in this folder.\n\n"
             "If you opened Varna from inside the zip file, right-click the zip, choose Extract All, "
-            "and open Varna from the new folder. Or move the PrintQ-ShopPC folder to your Desktop.")
+            "and open Varna from the new folder. Or move the Varna-ShopPC folder to your Desktop.")
     server = SERVER_URL
     for attempt in range(1, PAIR_TRIES + 1):
         try:
@@ -2507,14 +2507,42 @@ def run():
 
 # ── Windows auto-start ────────────────────────────────────────────────────────
 
+AUTOSTART_NAME = "VarnaAgent"
+# The names the app was registered under before the rename to Varna. A PC that had it must not start two copies at log-on.
+LEGACY_AUTOSTART_NAMES = ("PrintQAgent",)
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _forget_autostart(name: str):
+    """Remove one start-up entry (Task Scheduler and the registry Run list). Best effort: a PC that never had it is fine."""
+    try:
+        subprocess.run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True, timeout=10)
+    except Exception:
+        pass
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            winreg.DeleteValue(key, name)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        pass
+
+
+def _forget_old_autostart():
+    for old in LEGACY_AUTOSTART_NAMES:
+        _forget_autostart(old)
+
+
 def install_autostart():
-    """Register PrintQAgent in Windows Task Scheduler (with HKCU Run fallback)."""
+    """Register VarnaAgent in Windows Task Scheduler (with HKCU Run fallback)."""
     if not IS_WINDOWS:
         print("Auto-start only implemented for Windows.")
         return
     exe_path = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
-        windowless = exe_path.with_name("PrintQ.exe")     # the one without a black window to close by mistake
+        windowless = exe_path.with_name("Varna.exe")     # the one without a black window to close by mistake
         cmd = f'"{windowless if windowless.exists() else exe_path}"'
     else:
         script_path = Path(__file__).resolve()
@@ -2525,47 +2553,32 @@ def install_autostart():
 
     try:
         res = subprocess.run(
-            ["schtasks", "/Create", "/F", "/TN", "PrintQAgent", "/SC", "ONLOGON", "/TR", cmd],
+            ["schtasks", "/Create", "/F", "/TN", AUTOSTART_NAME, "/SC", "ONLOGON", "/TR", cmd],
             capture_output=True, text=True, timeout=10,
         )
         if res.returncode == 0:
-            print(f"Task Scheduler auto-start registered: PrintQAgent -> {cmd}")
+            print(f"Task Scheduler auto-start registered: {AUTOSTART_NAME} -> {cmd}")
+            _forget_old_autostart()
             return
     except Exception:
         pass
 
     try:
         import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            0, winreg.KEY_SET_VALUE
-        )
-        winreg.SetValueEx(key, "PrintQAgent", 0, winreg.REG_SZ, cmd)
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, cmd)
         winreg.CloseKey(key)
         print(f"Registry auto-start registered: {cmd}")
+        _forget_old_autostart()
     except Exception as e:
         print(f"Could not register auto-start: {e}")
 
 def uninstall_autostart():
     if not IS_WINDOWS:
         return
-    try:
-        subprocess.run(["schtasks", "/Delete", "/F", "/TN", "PrintQAgent"], capture_output=True, timeout=10)
-    except Exception:
-        pass
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            0, winreg.KEY_SET_VALUE
-        )
-        winreg.DeleteValue(key, "PrintQAgent")
-        winreg.CloseKey(key)
-        print("Auto-start removed.")
-    except Exception as e:
-        print(f"Could not remove auto-start: {e}")
+    for name in (AUTOSTART_NAME, *LEGACY_AUTOSTART_NAMES):
+        _forget_autostart(name)
+    print("Auto-start removed.")
 
 # ── Interactive Shop PC Setup Wizard ──────────────────────────────────────────
 

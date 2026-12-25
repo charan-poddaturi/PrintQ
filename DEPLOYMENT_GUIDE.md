@@ -1,4 +1,4 @@
-# PrintQ — Free Cloud Deployment & System Design Guide
+# Varna — Free Cloud Deployment & System Design Guide
 
 ## 1. Best $0/Month (Free) Deployment Options
 

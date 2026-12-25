@@ -1,6 +1,6 @@
 name: Build shop PC app
 
-# Builds the Windows app and publishes PrintQ-ShopPC.zip as the latest release. The PrintQ server downloads this zip,
+# Builds the Windows app and publishes Varna-ShopPC.zip as the latest release. The Varna server downloads this zip,
 # adds each shop's own config.ini, and hands it to the owner (Dashboard > Settings > Connect your shop PC).
 # Run it by hand: GitHub > Actions > "Build shop PC app" > Run workflow.
 on:
@@ -19,14 +19,14 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build PrintQ.exe (no window) and PrintQ-debug.exe (with window, for support)
+      - name: Build Varna.exe (no window) and Varna-debug.exe (with window, for support)
         shell: pwsh
         working-directory: agent
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements_agent.txt pyinstaller==6.11.1
-          pyinstaller --onefile --noconsole --name PrintQ --hidden-import win32api --hidden-import win32print agent.py
-          pyinstaller --onefile --name PrintQ-debug --hidden-import win32api --hidden-import win32print agent.py
+          pyinstaller --onefile --noconsole --name Varna --hidden-import win32api --hidden-import win32print agent.py
+          pyinstaller --onefile --name Varna-debug --hidden-import win32api --hidden-import win32print agent.py
 
       - name: Get SumatraPDF (the free PDF printer the app uses)
         shell: pwsh
@@ -38,21 +38,21 @@ jobs:
       - name: Make the zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path PrintQ-ShopPC | Out-Null
-          Copy-Item agent/dist/PrintQ.exe, agent/dist/PrintQ-debug.exe PrintQ-ShopPC/
-          Copy-Item agent/README_SHOP_PC.txt PrintQ-ShopPC/README.txt
+          New-Item -ItemType Directory -Path Varna-ShopPC | Out-Null
+          Copy-Item agent/dist/Varna.exe, agent/dist/Varna-debug.exe Varna-ShopPC/
+          Copy-Item agent/README_SHOP_PC.txt Varna-ShopPC/README.txt
           $sumatra = Get-ChildItem sumatra -Filter "SumatraPDF*.exe" | Select-Object -First 1
           if (-not $sumatra) { throw "SumatraPDF.exe not found in the download" }
-          Copy-Item $sumatra.FullName PrintQ-ShopPC/SumatraPDF.exe
-          # VERSION.txt rides inside the zip: the PrintQ server reads the newest version and the SHA-256 of PrintQ.exe from it,
+          Copy-Item $sumatra.FullName Varna-ShopPC/SumatraPDF.exe
+          # VERSION.txt rides inside the zip: the Varna server reads the newest version and the SHA-256 of Varna.exe from it,
           # tells owners whose shop PC runs an older app, and shows the SHA-256 on its /run-anyway page.
           $ver = (Select-String -Path agent/agent.py -Pattern '^AGENT_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
           if (-not $ver) { throw "AGENT_VERSION not found in agent/agent.py" }
-          $exeSha = (Get-FileHash PrintQ-ShopPC/PrintQ.exe -Algorithm SHA256).Hash.ToLower()
+          $exeSha = (Get-FileHash Varna-ShopPC/Varna.exe -Algorithm SHA256).Hash.ToLower()
           $built = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          Set-Content -Path PrintQ-ShopPC/VERSION.txt -Value @("version=$ver", "sha256=$exeSha", "built=$built") -Encoding ascii
-          Compress-Archive -Path PrintQ-ShopPC -DestinationPath PrintQ-ShopPC.zip
-          $zipSha = (Get-FileHash PrintQ-ShopPC.zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path Varna-ShopPC/VERSION.txt -Value @("version=$ver", "sha256=$exeSha", "built=$built") -Encoding ascii
+          Compress-Archive -Path Varna-ShopPC -DestinationPath Varna-ShopPC.zip
+          $zipSha = (Get-FileHash Varna-ShopPC.zip -Algorithm SHA256).Hash.ToLower()
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "EXE_SHA256=$exeSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "ZIP_SHA256=$zipSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -64,4 +64,4 @@ jobs:
         run: |
           gh release view shop-pc-app *> $null
           if ($LASTEXITCODE -eq 0) { gh release delete shop-pc-app --yes --cleanup-tag }
-          gh release create shop-pc-app PrintQ-ShopPC.zip --title "PrintQ shop PC app" --notes "Windows app for shop PCs, version $env:APP_VERSION. Shop owners do not download this directly: the PrintQ dashboard gives each shop its own copy with the settings inside. Not code-signed: Windows may show Run anyway. SHA-256 of PrintQ.exe: $env:EXE_SHA256. SHA-256 of this zip: $env:ZIP_SHA256. Check with: certutil -hashfile PrintQ.exe SHA256" --target $env:GITHUB_SHA --latest
+          gh release create shop-pc-app Varna-ShopPC.zip --title "Varna shop PC app" --notes "Windows app for shop PCs, version $env:APP_VERSION. Shop owners do not download this directly: the Varna dashboard gives each shop its own copy with the settings inside. Not code-signed: Windows may show Run anyway. SHA-256 of Varna.exe: $env:EXE_SHA256. SHA-256 of this zip: $env:ZIP_SHA256. Check with: certutil -hashfile Varna.exe SHA256" --target $env:GITHUB_SHA --latest

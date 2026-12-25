@@ -47,9 +47,9 @@
     <h2>Check the file yourself (optional, 1 minute)</h2>
     <p>Every Varna app has a fingerprint (a SHA-256 number). You can check that your file has the same one as the one Varna published.</p>
     <ol>
-      <li>Extract the zip and open the folder <b>PrintQ-ShopPC</b>.</li>
+      <li>Extract the zip and open the folder <b>Varna-ShopPC</b>.</li>
       <li>Click the address bar at the top of that folder, type <code>cmd</code> and press Enter. A black window opens.</li>
-      <li>Type this and press Enter: <code>certutil -hashfile PrintQ.exe SHA256</code></li>
+      <li>Type this and press Enter: <code>certutil -hashfile Varna.exe SHA256</code></li>
       <li>Compare the long line of letters and numbers with this one. They must be the same:</li>
     </ol>
     <span class="sum" id="sum">Loading the published number...</span>
@@ -61,8 +61,8 @@
     <p>Your dashboard shows a notice when the app on your shop PC is older than the newest one. To update, on the shop PC:</p>
     <ol>
       <li>Open your Varna dashboard, go to <b>Settings</b>, and click <b>Download Varna for this shop</b> again.</li>
-      <li>Close the old Varna: press <b>Ctrl+Shift+Esc</b>, click <b>PrintQ</b> in the list, then click <b>End task</b>.</li>
-      <li>Extract the new zip and double-click <b>PrintQ</b> in the new folder. A box says <b>Varna is connected</b>. Click OK.</li>
+      <li>Close the old Varna: press <b>Ctrl+Shift+Esc</b>, click <b>Varna</b> in the list (an app from before the rename shows as <b>PrintQ</b>), then click <b>End task</b>.</li>
+      <li>Extract the new zip and double-click <b>Varna</b> in the new folder. A box says <b>Varna is connected</b>. Click OK.</li>
       <li>You can delete the old folder. Orders that were waiting are printed as usual.</li>
     </ol>
   </section>
@@ -75,7 +75,7 @@
   fetch('/api/agent/release', { cache: 'no-cache' }).then(function (r) { return r.json(); }).then(function (d) {
     if (d && d.sha256) {
       sum.textContent = d.sha256;
-      ver.textContent = 'PrintQ.exe, app version ' + (d.version || '') + (d.built ? ' (built ' + d.built + ')' : '') + '.';
+      ver.textContent = 'Varna.exe, app version ' + (d.version || '') + (d.built ? ' (built ' + d.built + ')' : '') + '.';
     } else {
       sum.textContent = 'The number for the newest app is not published yet. Ask Varna support.';
     }

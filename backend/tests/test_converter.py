@@ -37,9 +37,22 @@ with open({pidfile!r}, "w") as f:
 mode = {mode!r}
 outdir = args[args.index("--outdir") + 1]
 source = args[-1]
+for a in args:
+    if a.startswith("-env:UserInstallation=file://"):
+        profile = a[len("-env:UserInstallation=file://"):]
+        from urllib.parse import unquote
+        os.makedirs(unquote(profile), exist_ok=True)
+        with open(os.path.join(unquote(profile), "registrymodifications.xcu"), "w") as f:
+            f.write("profile data")
 if mode == "ok":
     shutil.copy({good_pdf!r}, os.path.join(outdir, os.path.splitext(os.path.basename(source))[0] + ".pdf"))
 elif mode == "hang":
+    time.sleep(120)
+elif mode == "hang_with_child":
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open({pidfile!r} + ".child", "w") as f:
+        f.write(str(child.pid))
     time.sleep(120)
 elif mode == "slow":
     started = time.time()
@@ -93,8 +106,8 @@ def env(tmp_path, monkeypatch):
 
     def hurry(seconds):
         """The real limit is 90 s; the same code path with a shorter one."""
-        real_run = subprocess.run
-        monkeypatch.setattr(file_handler.subprocess, "run", lambda *a, **k: real_run(*a, **{**k, "timeout": seconds}))
+        real_run = file_handler._run_converter
+        monkeypatch.setattr(file_handler, "_run_converter", lambda cmd, timeout, env: real_run(cmd, seconds, env))
 
     def add_file(name, content=b"document", pages=None):
         path = up / name
@@ -167,13 +180,13 @@ def test_every_conversion_runs_with_a_time_limit_of_a_couple_of_minutes_at_most(
     (or an absurd one) a single hanging document would hold the only conversion slot, and every other customer would wait."""
     env.use_converter("ok")
     limits = []
-    real_run = subprocess.run
+    real_run = file_handler._run_converter
 
-    def spy(*a, **k):
-        limits.append(k.get("timeout"))
-        return real_run(*a, **k)
+    def spy(cmd, timeout, env):
+        limits.append(timeout)
+        return real_run(cmd, timeout, env)
 
-    monkeypatch.setattr(file_handler.subprocess, "run", spy)
+    monkeypatch.setattr(file_handler, "_run_converter", spy)
     tasks.process_job_file(env.add_file("essay.docx"))
     assert limits and all(t is not None and 0 < t <= 120 for t in limits), f"time limit given to the converter: {limits}"
 
@@ -200,10 +213,10 @@ def test_only_one_document_is_converted_at_a_time_so_a_small_server_is_not_overw
 def test_a_converter_that_fails_or_makes_nothing_gives_an_error_not_a_ready_file(env, mode, words):
     env.use_converter(mode)
     fid = env.add_file("notes.docx")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match=words):          # the technical reason is raised, so it reaches the server log
         tasks.process_job_file(fid)
     r = env.row(fid)
-    assert r.upload_status == "error" and words in r.error_message and r.pdf_path is None
+    assert r.upload_status == "error" and r.error_message and r.pdf_path is None
 
 
 def test_one_bad_document_does_not_block_the_next_customers_file(env):
@@ -240,3 +253,129 @@ def test_an_error_leaves_the_customers_original_file_in_place_for_a_retry(env):
     with pytest.raises(Exception):
         tasks.process_job_file(fid)
     assert (env.up / "notes.docx").read_bytes() == b"precious"
+
+
+# --- what the customer reads when the conversion fails -------------------------------------------------------------------------
+
+LEAKS = ("/", "\\", "libreoffice", "soffice", "Command", "Traceback", "--headless", "UserInstallation", "returncode", "Fatal error", "stderr")
+
+
+@pytest.mark.parametrize("mode", ["hang", "crash", "silent"])
+def test_the_customer_never_reads_server_paths_or_technical_text_when_a_conversion_fails(env, mode):
+    """The message is shown on the customer's phone. It used to be the raw exception: the whole LibreOffice command line with the
+    server's folders in it, or the converter's own error text."""
+    env.use_converter(mode)
+    if mode == "hang":
+        env.hurry(1)
+    fid = env.add_file("notes.docx")
+    with pytest.raises(Exception):
+        tasks.process_job_file(fid)
+    message = env.row(fid).error_message
+    assert message, "the customer must be told something"
+    for leak in LEAKS + (str(env.up), str(env.tmp)):
+        assert leak not in message, f"the customer message shows {leak!r}: {message!r}"
+    assert "PDF" in message and "again" in message.lower(), f"it must say what to do: {message!r}"
+
+
+def test_a_timeout_says_the_file_took_too_long(env):
+    env.use_converter("hang")
+    env.hurry(1)
+    fid = env.add_file("huge.xlsx")
+    with pytest.raises(subprocess.TimeoutExpired):
+        tasks.process_job_file(fid)
+    assert "too long" in env.row(fid).error_message
+
+
+def test_a_customer_message_for_a_problem_with_the_document_itself_still_says_what_is_wrong(env):
+    """Password-protected, damaged or too many pages: those messages are written for the customer and stay, minus any file path."""
+    fid = env.add_file("scan.pdf", content=b"this is not a pdf at all")
+    with pytest.raises(ValueError):
+        tasks.process_job_file(fid)
+    message = env.row(fid).error_message
+    assert "Corrupt or unreadable PDF" in message
+    assert str(env.up) not in message and "/" not in message
+
+
+@pytest.mark.parametrize("raw,clean", [
+    ("Cannot open /srv/uploads/shop_1/job_2/a.pdf: bad header", "Cannot open"),
+    ("Failed at C:\\Users\\shop\\x.pdf here", "Failed at"),
+    ("Password-protected PDFs are not supported. Remove the password and re-upload.", "Password-protected PDFs are not supported. Remove the password and re-upload."),
+])
+def test_file_paths_are_removed_from_a_message_meant_for_the_customer(raw, clean):
+    out = tasks.customer_message(ValueError(raw))
+    assert clean in out and "/srv" not in out and "Users" not in out and "shop_1" not in out
+
+
+def test_an_unexpected_error_gives_a_plain_sentence_not_the_error_text():
+    out = tasks.customer_message(PermissionError(13, "Permission denied", "/srv/uploads/x/y.docx"))
+    assert "/srv" not in out and "Permission" not in out and "PDF" in out
+
+
+# --- what a failed or hung LibreOffice leaves behind on the server -------------------------------------------------------------
+
+
+def _profiles(tmp):
+    return sorted(p.name for p in tmp.glob("lo_profile_*"))
+
+
+@pytest.fixture()
+def tmpdir_of_its_own(tmp_path, monkeypatch):
+    import tempfile
+    d = tmp_path / "systmp"
+    d.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
+    return d
+
+
+def test_the_orphans_of_a_converter_that_hangs_are_stopped_too(env):
+    """LibreOffice starts a second program (soffice.bin) that does the work. Killing only the first one left the real worker
+    running at 100% CPU with hundreds of MB, and the next conversions got slower and slower."""
+    env.use_converter("hang_with_child")
+    env.hurry(1)
+    fid = env.add_file("huge.docx")
+    with pytest.raises(subprocess.TimeoutExpired):
+        tasks.process_job_file(fid)
+    child = int((env.tmp / "libreoffice.pid.child").read_text())
+    assert _wait_until_gone(child), "the program LibreOffice started was left running after the time limit"
+
+
+def test_a_failed_conversion_leaves_no_profile_folder_behind(env, tmpdir_of_its_own):
+    """A profile folder that a killed or crashed LibreOffice used (it holds a lock file) is thrown away, not reused."""
+    for mode in ("crash", "silent"):
+        env.use_converter(mode)
+        with pytest.raises(Exception):
+            tasks.process_job_file(env.add_file(f"{mode}.docx"))
+        assert _profiles(tmpdir_of_its_own) == [], f"after {mode}: {_profiles(tmpdir_of_its_own)}"
+    env.use_converter("hang")
+    env.hurry(1)
+    with pytest.raises(subprocess.TimeoutExpired):
+        tasks.process_job_file(env.add_file("hang.docx"))
+    assert _profiles(tmpdir_of_its_own) == []
+
+
+def test_many_good_conversions_share_one_profile_folder_for_speed_and_never_pile_up(env, tmpdir_of_its_own):
+    env.use_converter("ok")
+    for i in range(4):
+        tasks.process_job_file(env.add_file(f"doc{i}.docx"))
+    assert _profiles(tmpdir_of_its_own) == [f"lo_profile_{os.getpid()}"]
+
+
+def test_profile_folders_of_programs_that_no_longer_exist_are_swept_away(env, tmpdir_of_its_own):
+    """Every restart of the server used to leave its own lo_profile_<number> behind, for ever."""
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    for name in (f"lo_profile_{dead.pid}", "lo_profile_424242424"):
+        (tmpdir_of_its_own / name).mkdir()
+        (tmpdir_of_its_own / name / "registrymodifications.xcu").write_text("old")
+    alive_other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        for name in (f"lo_profile_{alive_other.pid}", "lo_profile_notanumber", "something_else"):
+            (tmpdir_of_its_own / name).mkdir()
+        env.use_converter("ok")
+        tasks.process_job_file(env.add_file("doc.docx"))
+        left = sorted(p.name for p in tmpdir_of_its_own.iterdir())
+        assert f"lo_profile_{dead.pid}" not in left and "lo_profile_424242424" not in left
+        assert {f"lo_profile_{alive_other.pid}", "lo_profile_notanumber", "something_else", f"lo_profile_{os.getpid()}"} <= set(left)
+    finally:
+        alive_other.kill()
+        alive_other.wait()

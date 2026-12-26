@@ -518,6 +518,30 @@
       <div id="printers-list"><div class="empty"><span class="spinner"></span></div></div>
     </div>
 
+    <div class="card" style="max-width:720px;margin-top:16px;" id="deliveryCard">
+      <div class="card-title">Delivery</div>
+      <div id="delivery-alert"></div>
+      <div id="delivery-locked" style="display:none;font-size:13px;color:var(--grey-700);background:var(--grey-100);border:1px solid var(--grey-200);border-radius:10px;padding:10px 12px;margin-bottom:12px;">
+        Delivery is not switched on for your shop yet. Ask Varna to switch delivery on.
+      </div>
+      <div class="toggle-wrap">
+        <label class="toggle">
+          <input type="checkbox" id="deliveryToggle" disabled aria-label="We deliver prints to customers" />
+          <span class="toggle-slider"></span>
+        </label>
+        <span class="toggle-label" id="deliveryToggleLabel">We deliver prints to customers</span>
+      </div>
+      <div id="delivery-hint" style="display:none;font-size:12px;color:var(--grey-600);margin-top:6px;">Add at least one place below, then you can switch delivery on.</div>
+      <div style="font-size:12px;color:var(--grey-600);margin:14px 0 4px;">Places you deliver to, and what the customer pays for each (0 = free).</div>
+      <div id="placeList"><div class="empty"><span class="spinner"></span></div></div>
+      <div id="place-add" class="pr-row" style="margin-top:6px;">
+        <input class="input pr-name" type="text" id="placeName" maxlength="60" placeholder="e.g. Boys hostel gate" aria-label="Place name" />
+        <span style="font-size:13px;color:var(--grey-600);">₹</span>
+        <input class="input" type="number" id="placeFee" min="0" max="500" step="1" value="0" style="width:84px;" aria-label="Delivery fee in rupees" />
+        <button type="button" class="btn btn-primary btn-sm" id="btn-add-place">Add place</button>
+      </div>
+    </div>
+
     <div class="card" style="max-width:480px;margin-top:16px;" id="password-card">
       <div class="card-title">Change password</div>
       <div id="password-alert"></div>
@@ -992,7 +1016,7 @@
 
         if (tab === 'reports')    fetchReports();
         if (tab === 'commission') fetchCommission();
-        if (tab === 'settings')   { fetchSettings(); fetchPrinters(); cpCheck(); }
+        if (tab === 'settings')   { fetchSettings(); fetchPrinters(); fetchDelivery(); cpCheck(); }
         if (tab === 'qr')         fetchQR();
         if (tab === 'pricing')    fetchPricing();
       });
@@ -1535,6 +1559,106 @@
       fetchPrinters();       // show what is really saved
     }
   };
+
+  /* ══════════════════════════════════
+     DELIVERY (Settings)  —  Varna approves a shop for delivery; the owner switches it on/off and lists the places
+  ═══════════════════════════════════ */
+  let deliveryData = { allowed: false, on: false, places: [] };
+
+  function deliveryError(res, d) {
+    return typeof d.detail === 'string' ? d.detail : 'Could not save — please try again.';
+  }
+
+  function renderDelivery() {
+    const d = deliveryData, owner = !!pcState.owner;
+    const toggle = document.getElementById('deliveryToggle');
+    if (!toggle) return;
+    const hasActive = d.places.some(p => p.is_active);
+    toggle.checked = !!d.on;
+    toggle.disabled = !owner || !d.allowed || (!hasActive && !d.on);
+    document.getElementById('delivery-locked').style.display = d.allowed ? 'none' : 'block';
+    document.getElementById('delivery-hint').style.display = (d.allowed && !hasActive) ? 'block' : 'none';
+    document.getElementById('place-add').style.display = owner ? '' : 'none';
+    const box = document.getElementById('placeList');
+    if (!d.places.length) {
+      box.innerHTML = '<div class="empty" style="padding:16px 10px;">No places yet.</div>';
+      return;
+    }
+    box.innerHTML = d.places.map(p => {
+      const id = Number(p.id), dis = owner ? '' : 'disabled';
+      return `<div class="pr-row${p.is_active ? '' : ' pr-off'}" data-place="${id}">
+        <input class="input pr-name" type="text" maxlength="60" value="${esc(p.name)}" aria-label="Place name" ${dis}
+               onchange="savePlace(${id}, {name: this.value})">
+        <span style="font-size:13px;color:var(--grey-600);">₹</span>
+        <input class="input" type="number" min="0" max="500" step="1" value="${esc(Number(p.fee))}" style="width:84px;" aria-label="Delivery fee in rupees" ${dis}
+               onchange="savePlace(${id}, {fee: this.value})">
+        <label class="toggle" title="Deliver here">
+          <input type="checkbox" ${p.is_active ? 'checked' : ''} ${dis} onchange="savePlace(${id}, {is_active: this.checked})" aria-label="Deliver to this place">
+          <span class="toggle-slider"></span>
+        </label>
+        <span style="font-size:12px;color:var(--grey-600);min-width:46px;">${p.is_active ? 'In use' : 'Off'}</span>
+        ${owner ? `<button type="button" class="btn btn-secondary btn-sm" onclick="removePlace(${id})">Remove</button>` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  async function fetchDelivery() {
+    try {
+      const res = await fetch('/api/dashboard/delivery', { headers: authHeaders() });
+      if (res.status === 401) { handleUnauth(); return; }
+      if (!res.ok) throw new Error('Could not load delivery settings');
+      deliveryData = await res.json();
+      renderDelivery();
+    } catch (e) {
+      const box = document.getElementById('placeList');
+      if (box) box.innerHTML = `<div class="alert alert-error">${esc(e.message || 'Could not load delivery settings')}</div>`;
+    }
+  }
+
+  let deliveryAlertTimer = null;
+
+  async function deliveryCall(method, path, body, okText) {
+    clearTimeout(deliveryAlertTimer);        // an older "Saved" must not wipe a newer message
+    showAlert('delivery-alert', '', '');
+    try {
+      const res = await fetch('/api/dashboard/delivery' + path, {
+        method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) { handleUnauth(); return false; }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(deliveryError(res, d));
+      await fetchDelivery();
+      if (okText) {
+        showAlert('delivery-alert', okText, 'success');
+        deliveryAlertTimer = setTimeout(() => showAlert('delivery-alert', '', ''), 1800);
+      }
+      return true;
+    } catch (e) {
+      showAlert('delivery-alert', navigator.onLine === false ? 'You are offline. Try again when the internet is back.' : (e.message || 'Could not save — check your connection.'), 'error');
+      await fetchDelivery();       // show what is really saved
+      return false;
+    }
+  }
+
+  window.savePlace = function (id, body) { return deliveryCall('PUT', `/places/${Number(id)}`, body, '✅ Saved'); };
+
+  window.removePlace = function (id) {
+    if (!confirm('Remove this place?')) return;
+    return deliveryCall('DELETE', `/places/${Number(id)}`, null, '✅ Removed');
+  };
+
+  async function addPlace() {
+    const nameEl = document.getElementById('placeName'), feeEl = document.getElementById('placeFee');
+    const name = nameEl.value.trim();
+    if (!name) { showAlert('delivery-alert', 'Type the name of the place first.', 'error'); return; }
+    const ok = await deliveryCall('POST', '/places', { name, fee: feeEl.value === '' ? 0 : feeEl.value }, '✅ Added');
+    if (ok) { nameEl.value = ''; feeEl.value = '0'; }
+  }
+
+  document.getElementById('deliveryToggle').addEventListener('change', e => {
+    deliveryCall('PATCH', '', { on: e.target.checked }, e.target.checked ? '✅ Delivery is on' : '✅ Delivery is off');
+  });
+  document.getElementById('btn-add-place').addEventListener('click', addPlace);
 
   window.closeJobModal = function () {
     document.getElementById('job-modal').classList.remove('open');

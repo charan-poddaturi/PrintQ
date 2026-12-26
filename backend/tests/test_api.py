@@ -5682,7 +5682,7 @@ _T2_LISTS = {
     ("GET", "/api/dashboard/pricing/binding"), ("GET", "/api/dashboard/pricing/paper"), ("GET", "/api/dashboard/shop/settings"),
     ("GET", "/api/dashboard/reports/today"), ("GET", "/api/dashboard/reports/daily"), ("GET", "/api/dashboard/commission"),
     ("GET", "/api/dashboard/billing"), ("GET", "/api/dashboard/billing/qr.svg"), ("GET", "/api/dashboard/agent/status"),
-    ("GET", "/api/dashboard/shop/qr-data"), ("GET", "/api/jobs"), ("POST", "/api/jobs/heartbeat"),
+    ("GET", "/api/dashboard/shop/qr-data"), ("GET", "/api/dashboard/delivery"), ("GET", "/api/jobs"), ("POST", "/api/jobs/heartbeat"),
     ("POST", "/s/{shop_slug}/my-orders"), ("GET", "/s/{shop_slug}/config"),
 }
 _T2_OWN_ACTIONS = {
@@ -5690,6 +5690,7 @@ _T2_OWN_ACTIONS = {
     ("POST", "/api/dashboard/pricing/rules"), ("POST", "/api/dashboard/pricing/binding"), ("POST", "/api/dashboard/pricing/paper"),
     ("POST", "/api/dashboard/shop/agent-download"), ("POST", "/api/dashboard/shop/agent-key/reset"),
     ("POST", "/api/dashboard/shop/pairing-code"), ("POST", "/api/dashboard/shop/webhook-secret"), ("POST", "/api/dashboard/terms/accept"),
+    ("PATCH", "/api/dashboard/delivery"), ("POST", "/api/dashboard/delivery/places"),
 }
 # Public by design: they carry no shop's private data, or they are how somebody logs in / signs up / pairs with a one-time code.
 _T2_PUBLIC = {
@@ -5755,6 +5756,8 @@ _T2_ATTACKS = [
     ("DELETE", "/api/dashboard/pricing/binding/{opt_id}", lambda w: _t2_dash(w, f"/pricing/binding/{w['b']['binding_id']}"), (404,)),
     ("PUT", "/api/dashboard/pricing/paper/{opt_id}", lambda w: _t2_dash(w, f"/pricing/paper/{w['b']['paper_id']}", {"name": "Hacked", "is_active": False}), (404,)),
     ("DELETE", "/api/dashboard/pricing/paper/{opt_id}", lambda w: _t2_dash(w, f"/pricing/paper/{w['b']['paper_id']}"), (404,)),
+    ("PUT", "/api/dashboard/delivery/places/{place_id}", lambda w: _t2_dash(w, f"/delivery/places/{w['b']['place_id']}", {"name": "Hacked", "fee": 0, "is_active": False}), (404,)),
+    ("DELETE", "/api/dashboard/delivery/places/{place_id}", lambda w: _t2_dash(w, f"/delivery/places/{w['b']['place_id']}"), (404,)),
     # --- the shop PC: A's key, B's ids ---
     ("GET", "/api/jobs/{job_id}", lambda w: _t2_agent(w, f"/{w['b']['job_id']}"), (404,)),
     ("PATCH", "/api/jobs/{job_id}/status", lambda w: _t2_agent(w, f"/{w['b']['job_id']}/status", {"status": "printed"}), (404,)),
@@ -5857,6 +5860,7 @@ def t2():
     b_rule = post(b_auth, "/pricing/rules", {"color_mode": "color", "sides": "double", "paper_size": "A3", "price_per_page": 33.33})
     b_bind = post(b_auth, "/pricing/binding", {"name": "Bravo Spiral", "price": 41})
     b_paper = post(b_auth, "/pricing/paper", {"name": "Bravo Silk", "gsm": 130})
+    b_place = post(b_auth, "/delivery/places", {"name": "Bravo Hostel", "fee": 15})
     a_secret = post(a_auth, "/shop/webhook-secret", {})["secret"]
     b_secret = post(b_auth, "/shop/webhook-secret", {})["secret"]
 
@@ -5874,7 +5878,7 @@ def t2():
         "a_webhook_secret": a_secret, "b_webhook_secret": b_secret,
         "a": a_job,
         "b": {**b_job, "upload_id": init.json()["upload_id"], "printer_id": printers["Bravo Only Laser"],
-              "rule_id": b_rule["id"], "binding_id": b_bind["id"], "paper_id": b_paper["id"]},
+              "rule_id": b_rule["id"], "binding_id": b_bind["id"], "paper_id": b_paper["id"], "place_id": b_place["id"]},
         "b_all_tokens": [j["token"] for j in b_jobs],
         "orphan": orphan,
     }
@@ -5924,7 +5928,7 @@ def _t2_list_calls(w):
     a, key, front = w["a_auth"], {"X-API-Key": w["A"]["key"]}, f"{BASE}/s/{w['A']['slug']}"
     calls = [("GET", f"/api/dashboard{p}", f"{BASE}/api/dashboard{p}", a, None) for p in (
         "/queue", "/printers", "/pricing/rules", "/pricing/binding", "/pricing/paper", "/shop/settings", "/reports/today",
-        "/reports/daily", "/commission", "/billing", "/billing/qr.svg", "/agent/status", "/shop/qr-data")]
+        "/reports/daily", "/commission", "/billing", "/billing/qr.svg", "/agent/status", "/shop/qr-data", "/delivery")]
     calls += [
         ("GET", "/api/jobs", f"{BASE}/api/jobs", key, None),
         ("POST", "/api/jobs/heartbeat", f"{BASE}/api/jobs/heartbeat", key,
@@ -5995,7 +5999,7 @@ def test_t2_a_visitor_who_is_not_logged_in_cannot_even_tell_which_orders_exist(t
     import re
     b = t2["b"]
     ids = {"job_id": b["job_id"], "file_id": b["file_id"], "printer_id": b["printer_id"], "rule_id": b["rule_id"],
-           "opt_id": b["binding_id"], "shop_id": t2["B"]["id"]}
+           "opt_id": b["binding_id"], "place_id": b["place_id"], "shop_id": t2["B"]["id"]}
     spec = _t2_spec_routes()
     needs_login = sorted(
         r for r in spec
@@ -6024,6 +6028,8 @@ def test_t2_what_one_shop_does_with_its_own_settings_never_changes_another_shop(
         ("POST", "/api/dashboard/pricing/rules", f"{D}/pricing/rules", {"color_mode": "color", "sides": "single", "paper_size": "A3", "price_per_page": 9}),
         ("POST", "/api/dashboard/pricing/binding", f"{D}/pricing/binding", {"name": "Charlie Comb", "price": 12}),
         ("POST", "/api/dashboard/pricing/paper", f"{D}/pricing/paper", {"name": "Charlie Card", "gsm": 200}),
+        ("POST", "/api/dashboard/delivery/places", f"{D}/delivery/places", {"name": "Charlie Gate", "fee": 5}),
+        ("PATCH", "/api/dashboard/delivery", f"{D}/delivery", {"on": False}),
         ("POST", "/api/dashboard/terms/accept", f"{D}/terms/accept", {}),
         ("POST", "/api/dashboard/shop/pairing-code", f"{D}/shop/pairing-code", {}),
         ("POST", "/api/dashboard/shop/agent-download", f"{D}/shop/agent-download", {}),
@@ -6068,3 +6074,191 @@ def test_t2_a_chunk_sent_to_another_shops_upload_is_refused_and_not_charged_to_t
     mine = requests.put(f"{BASE}/s/{B['slug']}/upload-chunk/{upload_id}/0", data=b"y" * 700, timeout=15)
     assert mine.status_code == 200, mine.text
     assert used(B["id"]) == start + 700
+
+
+
+# ---------------------------------------------------------------------------
+# Delivery, stage 1a: the owner's delivery switch, delivery places with fees, and the admin's approval per shop
+# ---------------------------------------------------------------------------
+
+def _new_staff(shop: dict) -> dict:
+    """A counter-staff login (not the owner) for the same shop."""
+    import secrets
+    from app.models import User
+    from app.auth import hash_password
+    email = f"staff-{secrets.token_hex(3)}@printq.local"
+    db = _Session()
+    try:
+        db.add(User(email=email, hashed_password=hash_password("pw12345678"), role="staff", shop_id=shop["id"], is_active=True))
+        db.commit()
+    finally:
+        db.close()
+    return {"email": email, "password": "pw12345678"}
+
+
+def _dlv(auth, method="GET", path="", **kw):
+    return requests.request(method, f"{BASE}/api/dashboard/delivery{path}", headers=auth, timeout=15, **kw)
+
+
+def _approve_delivery(shop: dict, allowed=True):
+    """The platform admin approves (or takes away) delivery for one shop."""
+    admin = _new_admin("dlv")
+    s = _admin_session(admin)
+    r = s.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"delivery_allowed": allowed}, timeout=15)
+    assert r.status_code == 200, r.text
+    return s, r.json()
+
+
+def test_delivery_starts_off_and_only_the_admin_can_approve_it_for_a_shop():
+    shop = _new_shop("dlv-approve")
+    auth = _login(shop)
+    r = _dlv(auth)
+    assert r.status_code == 200 and r.json() == {"allowed": False, "on": False, "places": []}, r.text
+    # the owner cannot approve himself, whatever he sends
+    for body in ({"delivery_allowed": True}, {"allowed": True}):
+        _dlv(auth, "PATCH", json=body)
+        requests.patch(f"{BASE}/api/dashboard/shop/settings", headers=auth, json=body, timeout=15)
+    assert _dlv(auth).json()["allowed"] is False
+    # switching on before the approval is refused in plain words
+    r = _dlv(auth, "PATCH", json={"on": True})
+    assert r.status_code == 403 and "Varna" in r.json()["detail"] and "not" in r.json()["detail"].lower(), r.text
+    assert _dlv(auth).json()["on"] is False
+    # the admin approves
+    _approve_delivery(shop)
+    assert _dlv(auth).json()["allowed"] is True and _dlv(auth).json()["on"] is False, "approval alone does not start delivery"
+
+
+def test_the_delivery_switch_needs_at_least_one_active_place_and_turning_it_off_always_works():
+    shop = _new_shop("dlv-switch")
+    auth = _login(shop)
+    _approve_delivery(shop)
+    r = _dlv(auth, "PATCH", json={"on": True})
+    assert r.status_code == 422 and "place" in r.json()["detail"].lower(), r.text
+    place = _dlv(auth, "POST", "/places", json={"name": "Boys Hostel", "fee": 20}).json()
+    assert _dlv(auth, "PATCH", json={"on": True}).json()["on"] is True
+    assert _dlv(auth).json()["places"] == [{"id": place["id"], "name": "Boys Hostel", "fee": 20.0, "is_active": True}]
+    assert _dlv(auth, "PATCH", json={"on": False}).json()["on"] is False
+    assert _dlv(auth, "PATCH", json={"on": False}).status_code == 200, "off twice is fine"
+    for bad in ("yes", 1, None, [True], {"x": 1}):
+        r = _dlv(auth, "PATCH", json={"on": bad})
+        assert r.status_code == 422, (bad, r.text)
+    assert _dlv(auth, "PATCH", json={}).status_code == 422
+
+
+def test_places_are_owner_only_and_private_to_their_shop():
+    a, b = _new_shop("dlv-iso-a"), _new_shop("dlv-iso-b")
+    auth_a, auth_b = _login(a), _login(b)
+    staff_a = {"Authorization": f"Bearer {requests.post(f'{BASE}/api/dashboard/auth/login', json=_new_staff(a), timeout=15).json()['access_token']}"}
+    mine = _dlv(auth_a, "POST", "/places", json={"name": "Main Gate", "fee": 10}).json()
+    # shop B sees nothing of A, and cannot change or delete it
+    assert _dlv(auth_b).json()["places"] == []
+    assert _dlv(auth_b, "PUT", f"/places/{mine['id']}", json={"fee": 0}).status_code == 404
+    assert _dlv(auth_b, "DELETE", f"/places/{mine['id']}").status_code == 404
+    assert _dlv(auth_a).json()["places"][0]["fee"] == 10.0, "A's place is untouched"
+    # counter staff may look, never change
+    assert _dlv(staff_a).status_code == 200 and len(_dlv(staff_a).json()["places"]) == 1
+    assert _dlv(staff_a, "POST", "/places", json={"name": "x", "fee": 1}).status_code == 403
+    assert _dlv(staff_a, "PUT", f"/places/{mine['id']}", json={"fee": 0}).status_code == 403
+    assert _dlv(staff_a, "DELETE", f"/places/{mine['id']}").status_code == 403
+    assert _dlv(staff_a, "PATCH", json={"on": False}).status_code == 403
+    # nobody signed out
+    for method, path, body in (("GET", "", None), ("PATCH", "", {"on": False}), ("POST", "/places", {"name": "x", "fee": 1}),
+                               ("PUT", f"/places/{mine['id']}", {"fee": 1}), ("DELETE", f"/places/{mine['id']}", None)):
+        r = requests.request(method, f"{BASE}/api/dashboard/delivery{path}", json=body, timeout=15)
+        assert r.status_code == 401, (method, path, r.status_code)
+
+
+def test_delivery_place_names_and_fees_are_checked_before_anything_is_saved():
+    shop = _new_shop("dlv-valid")
+    auth = _login(shop)
+    post = lambda **b: _dlv(auth, "POST", "/places", json=b)  # noqa: E731
+    for bad in ({"name": "", "fee": 10}, {"name": "   ", "fee": 10}, {"name": "x" * 61, "fee": 10}, {"name": 5, "fee": 10}, {"name": None, "fee": 10}, {"fee": 10},
+                {"name": "Gate", "fee": -1}, {"name": "Gate", "fee": 501}, {"name": "Gate", "fee": "abc"}, {"name": "Gate", "fee": True},
+                {"name": "Gate", "fee": "Infinity"}, {"name": "Gate", "fee": "nan"}, {"name": "Gate"}, {"name": "Gate", "fee": None}):
+        assert post(**bad).status_code == 422, bad
+    assert _dlv(auth).json()["places"] == [], "a refused place leaves nothing behind"
+    ok = post(name="  Girls\x00 Hostel  ", fee="12.345")
+    assert ok.status_code == 200 and ok.json()["name"] == "Girls Hostel" and ok.json()["fee"] == 12.35, ok.text
+    assert post(name="girls hostel", fee=5).status_code == 409, "the same place twice, even in other letters"
+    assert post(name="Free Gate", fee=0).json()["fee"] == 0.0, "free delivery to a place is allowed"
+    other = _new_shop("dlv-valid-2")
+    assert _dlv(_login(other), "POST", "/places", json={"name": "Girls Hostel", "fee": 5}).status_code == 200, "another shop may use the same name"
+    place = ok.json()
+    r = _dlv(auth, "PUT", f"/places/{place['id']}", json={"name": "Free Gate", "fee": 9})
+    assert r.status_code == 409, "renaming onto an existing place"
+    r = _dlv(auth, "PUT", f"/places/{place['id']}", json={"fee": 600})
+    assert r.status_code == 422 and _dlv(auth).json()["places"][0]["fee"] == 12.35
+    r = _dlv(auth, "PUT", f"/places/{place['id']}", json={"fee": 15, "is_active": False})
+    assert r.status_code == 200 and r.json()["fee"] == 15.0 and r.json()["is_active"] is False
+    assert _dlv(auth, "PUT", "/places/999999", json={"fee": 1}).status_code == 404
+    assert _dlv(auth, "DELETE", "/places/999999").status_code == 404
+
+
+def test_a_shop_cannot_have_more_than_30_delivery_places():
+    shop = _new_shop("dlv-cap")
+    auth = _login(shop)
+    for i in range(30):
+        assert _dlv(auth, "POST", "/places", json={"name": f"Hostel {i}", "fee": 10}).status_code == 200
+    r = _dlv(auth, "POST", "/places", json={"name": "One too many", "fee": 10})
+    assert r.status_code == 422 and "30" in r.json()["detail"], r.text
+
+
+def test_delivery_switches_itself_off_when_the_last_active_place_goes():
+    """A shop must never be left offering delivery to nowhere."""
+    shop = _new_shop("dlv-last")
+    auth = _login(shop)
+    _approve_delivery(shop)
+    p1 = _dlv(auth, "POST", "/places", json={"name": "Gate", "fee": 10}).json()
+    p2 = _dlv(auth, "POST", "/places", json={"name": "Hostel", "fee": 20}).json()
+    assert _dlv(auth, "PATCH", json={"on": True}).json()["on"] is True
+    assert _dlv(auth, "PUT", f"/places/{p1['id']}", json={"is_active": False}).status_code == 200
+    assert _dlv(auth).json()["on"] is True, "one active place is left"
+    r = _dlv(auth, "DELETE", f"/places/{p2['id']}")
+    assert r.status_code == 200 and r.json()["delivery_on"] is False, r.text
+    assert _dlv(auth).json()["on"] is False
+    # and the same when the last place is only hidden
+    assert _dlv(auth, "PUT", f"/places/{p1['id']}", json={"is_active": True}).status_code == 200
+    assert _dlv(auth, "PATCH", json={"on": True}).json()["on"] is True
+    r = _dlv(auth, "PUT", f"/places/{p1['id']}", json={"is_active": False})
+    assert r.status_code == 200 and r.json()["delivery_on"] is False, r.text
+
+
+def test_when_the_admin_takes_delivery_away_it_is_switched_off_at_once():
+    shop = _new_shop("dlv-revoke")
+    auth = _login(shop)
+    s, _ = _approve_delivery(shop)
+    _dlv(auth, "POST", "/places", json={"name": "Gate", "fee": 10})
+    assert _dlv(auth, "PATCH", json={"on": True}).json()["on"] is True
+    r = s.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"delivery_allowed": False}, timeout=15)
+    assert r.status_code == 200 and r.json()["delivery_allowed"] is False and r.json()["delivery_on"] is False, r.text
+    got = _dlv(auth).json()
+    assert got["allowed"] is False and got["on"] is False and len(got["places"]) == 1, "the places are kept for when it is approved again"
+    assert s.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"delivery_allowed": "yes"}, timeout=15).status_code == 422
+    assert s.patch(f"{BASE}/api/admin/shops/{shop['id']}", json={"delivery_allowed": None}, timeout=15).status_code == 422
+
+
+def test_the_admin_shop_list_shows_who_may_deliver_and_who_does():
+    shop, other = _new_shop("dlv-list"), _new_shop("dlv-list-2")
+    auth = _login(shop)
+    s, _ = _approve_delivery(shop)
+    _dlv(auth, "POST", "/places", json={"name": "Gate", "fee": 10})
+    _dlv(auth, "PATCH", json={"on": True})
+    rows = {r["id"]: r for r in s.get(f"{BASE}/api/admin/shops", timeout=15).json()}
+    assert rows[shop["id"]]["delivery_allowed"] is True and rows[shop["id"]]["delivery_on"] is True
+    assert rows[other["id"]]["delivery_allowed"] is False and rows[other["id"]]["delivery_on"] is False
+    # a shop owner has no way to reach the admin routes
+    assert requests.patch(f"{BASE}/api/admin/shops/{other['id']}", headers=_login(other), json={"delivery_allowed": True}, timeout=15).status_code in (401, 403)
+    assert _dlv(_login(other)).json()["allowed"] is False
+
+
+def test_the_dashboard_and_admin_pages_have_the_delivery_controls_in_plain_words():
+    import pathlib
+    front = pathlib.Path(__file__).resolve().parent.parent.parent / "frontend"
+    dash = (front / "dashboard.html").read_text(encoding="utf-8")
+    for needle in ('id="deliveryCard"', 'id="deliveryToggle"', 'id="placeName"', 'id="placeFee"', 'id="placeList"', "/api/dashboard/delivery"):
+        assert needle in dash, f"dashboard.html needs {needle}"
+    assert "Ask Varna to switch delivery on" in dash, "what an owner sees until the admin has approved delivery"
+    assert "Add at least one place" in dash
+    admin_js = (front / "admin.js").read_text(encoding="utf-8")
+    assert "delivery_allowed" in admin_js and "delivery_on" in admin_js
+    assert "Delivery" in (front / "admin.html").read_text(encoding="utf-8") + admin_js

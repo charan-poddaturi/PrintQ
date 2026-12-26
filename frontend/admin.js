@@ -245,6 +245,7 @@ async function loadShops() {
           <div class="hint" style="margin-top:.1rem">${esc(s.owner_email || '')}</div>
           <div class="hint" style="margin-top:.1rem">${esc(s.phone || 'no phone')}${s.address ? ' • ' + esc(s.address) : ''}</div>
           <div class="hint" style="margin-top:.1rem">${s.terms_accepted_at ? '✅ Agreed to Terms ' + esc(fmtDate(s.terms_accepted_at)) : '⚠️ Has not agreed to Terms yet'}</div>
+          <div class="hint" style="margin-top:.1rem">${s.delivery_on ? '🛵 Delivery: on' : s.delivery_allowed ? '🛵 Delivery: allowed, switched off' : 'Delivery: not allowed'}</div>
         </td>
         <td data-label="Link"><a href="/s/${esc(encodeURIComponent(s.slug))}" target="_blank" rel="noopener" style="color:var(--ink);text-decoration:none;"><code style="font-size:.8rem">/s/${esc(s.slug)}</code></a></td>
         <td data-label="Commission %">
@@ -267,6 +268,9 @@ async function loadShops() {
           <button type="button" class="btn btn-sm btn-secondary" data-action="pair-code" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔑 Code</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="pc-reset" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">⛔ Disconnect PC</button>
           <button type="button" class="btn btn-sm btn-secondary" data-action="reset-pw" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🔒 Reset password</button>
+          ${s.delivery_allowed
+            ? `<button type="button" class="btn btn-sm btn-secondary" data-action="delivery-off" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🛵 Stop delivery</button>`
+            : `<button type="button" class="btn btn-sm btn-success" data-action="delivery-on" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🛵 Allow delivery</button>`}
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
             : `<button type="button" class="btn btn-sm btn-success" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="1">Enable</button>`}
@@ -335,6 +339,15 @@ async function markFeePaid(shopId, shopName, paid) {
     if (!confirm(`Mark the setup fee of ${shopName} as NOT paid?\n\nThe owner will see it on their dashboard again.`)) return;
     await patchShop(shopId, { onboarding_paid: false }, `${shopName}: setup fee marked as not paid`);
   }
+}
+
+async function setDeliveryAllowed(shopId, shopName, allowed) {
+  const ask = allowed
+    ? `Allow ${shopName} to deliver prints?\n\nThe owner will then see a Delivery switch on their dashboard.`
+    : `Stop delivery for ${shopName}?\n\nDelivery is switched off at once. Their list of places is kept.`;
+  if (!confirm(ask)) return;
+  await patchShop(shopId, { delivery_allowed: allowed },
+    allowed ? `✅ ${shopName} may now deliver` : `${shopName}: delivery switched off`);
 }
 
 function toggleDetails(shopId, open) {
@@ -666,6 +679,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn.dataset.action === 'cancel-details') toggleDetails(id, false);
     if (btn.dataset.action === 'save-details') saveShopDetails(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'toggle-shop') toggleShop(id, btn.dataset.active === '1');
+    if (btn.dataset.action === 'delivery-on') setDeliveryAllowed(id, btn.dataset.shopName || '', true);
+    if (btn.dataset.action === 'delivery-off') setDeliveryAllowed(id, btn.dataset.shopName || '', false);
   });
   document.getElementById('shopsBody').addEventListener('keydown', e => {
     const act = e.target.dataset && e.target.dataset.action;

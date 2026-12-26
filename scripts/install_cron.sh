@@ -2,6 +2,7 @@
 # Installs (idempotently) into the current user's crontab: the daily database backup (03:15), a daily backup
 # check (04:00: recent? intact? encrypted? off-server copy matches?) and the monthly restore drill (1st, 03:45).
 # Safe to run again; it replaces only its own lines.
+# (Do not keep the lines in a variable called LINES: bash overwrites that with the terminal height when run from a terminal.)
 #
 #   ./scripts/install_cron.sh            install / refresh
 #   ./scripts/install_cron.sh --print    show the lines without touching the crontab
@@ -13,12 +14,12 @@ MARK="# printq-managed"
 LOG="${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}"
 MODE="${1:-install}"
 
-LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
+CRON_LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
 0 4 * * * cd \"${ROOT}\" && bash ./scripts/restore_test.sh --check >> \"${LOG}\" 2>&1 ${MARK}
 45 3 1 * * cd \"${ROOT}\" && bash ./scripts/restore_test.sh >> \"${LOG}\" 2>&1 ${MARK}"
 
 case "${MODE}" in
-  --print) echo "${LINES}"; exit 0 ;;
+  --print) echo "${CRON_LINES}"; exit 0 ;;
   --remove|install|--install) ;;
   *) echo "usage: $0 [--print|--remove]" >&2; exit 2 ;;
 esac
@@ -33,7 +34,7 @@ TMP="$(mktemp)"
 trap 'rm -f "${TMP}"' EXIT
 (crontab -l 2>/dev/null || true) | grep -vF "${MARK}" > "${TMP}" || true
 if [ "${MODE}" != "--remove" ]; then
-  echo "${LINES}" >> "${TMP}"
+  echo "${CRON_LINES}" >> "${TMP}"
 fi
 crontab "${TMP}"
 if [ "${MODE}" = "--remove" ]; then

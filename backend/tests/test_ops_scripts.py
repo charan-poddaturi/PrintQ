@@ -242,6 +242,97 @@ def test_install_cron_is_idempotent_and_removable(sandbox):
     assert r.returncode == 0 and "printq-managed" not in cron.read_text()
 
 
+def _run_in_terminal(cmd, cwd, env, rows=42, cols=120):
+    """Run a command the way an owner does over SSH: with a real terminal attached (tests normally have none).
+    bash looks at the terminal and overwrites its special variables LINES and COLUMNS with its size."""
+    import fcntl
+    import pty
+    import struct
+    import termios
+
+    pid, fd = pty.fork()
+    if pid == 0:                                              # child: this is the terminal's other end
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.chdir(cwd)
+            os.execvpe(cmd[0], cmd, env)
+        finally:
+            os._exit(127)
+    out = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace").replace("\r", "")
+
+
+_CRON_FIELD = re.compile(r"^(\*|\d+)(/\d+)?(,\d+)*$")
+
+
+def _assert_cron_accepts(text):
+    """What cron's own parser insists on: every line is a comment, a NAME=value line, or five valid time fields and a command.
+    (The stub crontab used by the tests copies the file without looking at it; the real one refused it: 'bad hour'.)"""
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", line):
+            continue
+        parts = line.split(None, 5)
+        assert len(parts) == 6, f"line {n} is not 'minute hour day month weekday command': {line!r}"
+        assert all(_CRON_FIELD.match(f) for f in parts[:5]), f"line {n} has a bad time field: {line!r}"
+
+
+def test_install_cron_works_from_a_real_terminal_not_only_in_tests(sandbox):
+    """The owner runs this over SSH, with a terminal. The three cron lines used to be kept in a variable called LINES: bash replaced
+    it with the terminal's height, the crontab began with a line saying just '42', cron refused it ('bad hour') and the backups were
+    never scheduled on the real server (and the upgrade only printed a warning)."""
+    root, env, _, cron = sandbox
+    code, out = _run_in_terminal(["bash", str(root / "scripts" / "install_cron.sh")], str(root), env)
+    assert code == 0, out
+    text = cron.read_text()
+    _assert_cron_accepts(text)
+    lines = [l for l in text.splitlines() if "printq-managed" in l]
+    assert len(lines) == 3 and lines[0].startswith("15 3 * * *") and lines[1].startswith("0 4 * * *") and lines[2].startswith("45 3 1 * *"), text
+
+
+def test_install_cron_prints_the_same_lines_with_or_without_a_terminal(sandbox):
+    root, env, _, _ = sandbox
+    plain = _run(["bash", str(root / "scripts" / "install_cron.sh"), "--print"], root, env).stdout
+    code, out = _run_in_terminal(["bash", str(root / "scripts" / "install_cron.sh"), "--print"], str(root), env)
+    assert code == 0 and out == plain, out
+
+
+def test_upgrade_refreshes_the_backup_schedule_from_a_real_terminal(sandbox):
+    root, env, log, cron = sandbox
+    (root / ".env").write_text("POSTGRES_PASSWORD=x\n")
+    _stub(Path(env["PATH"].split(":")[0]), "git", f"""
+        echo "git $*" >> "{log}"
+        if [ "$1" = "rev-parse" ]; then echo main; fi
+        exit 0
+    """)
+    code, out = _run_in_terminal(["bash", str(root / "scripts" / "upgrade.sh"), "--first-install"], str(root), env)
+    assert code == 0, out
+    assert "could not refresh the backup schedule" not in out, out
+    _assert_cron_accepts(cron.read_text())
+    assert "printq-managed" in cron.read_text()
+
+
+def test_no_script_uses_a_variable_name_that_bash_itself_changes():
+    """LINES, COLUMNS, RANDOM, SECONDS, PWD ... are set by bash on its own; a script that keeps its own data in one gets surprises
+    that only show up on the real server."""
+    special = ("LINES", "COLUMNS", "RANDOM", "SECONDS", "LINENO", "PWD", "OLDPWD", "SHLVL", "UID", "EUID", "PPID", "HISTSIZE", "IFS")
+    bad = []
+    for path in list((REPO / "scripts").glob("*.sh")) + [REPO / "vps_setup.sh"]:
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            m = re.match(r"^\s*(?:export\s+|local\s+|readonly\s+)?([A-Z_][A-Z0-9_]*)\+?=", line)
+            if m and m.group(1) in special and not (m.group(1) == "IFS"):
+                bad.append(f"{path.name}:{n}: {line.strip()[:80]}")
+    assert not bad, "bash changes these names by itself:\n" + "\n".join(bad)
+
+
 def test_vps_setup_first_run_creates_working_env_and_prints_login_once(sandbox):
     root, env, log, cron = sandbox
     e = {**env, "DOMAIN": "print.test.in", "ADMIN_EMAIL": "owner@test.in", "TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_CHAT_ID": "42"}

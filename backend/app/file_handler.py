@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import subprocess
 import pathlib
 import tempfile
@@ -25,6 +26,65 @@ SUPPORTED_IMAGE = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".webp"}
 SUPPORTED_PDF   = {".pdf"}
 SUPPORTED_ZIP   = {".zip"}
 SUPPORTED_ALL   = SUPPORTED_PDF | SUPPORTED_LIBRE | SUPPORTED_IMAGE | SUPPORTED_ZIP
+
+
+LO_PROFILE_PREFIX = "lo_profile_"
+CONVERT_TIMEOUT_SECONDS = 90
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Stop the converter AND everything it started. LibreOffice's launcher starts soffice.bin, which does the work: killing only the
+    launcher left the worker running (100% CPU, hundreds of MB) and every later conversion got slower."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)       # the converter runs in a process group of its own (start_new_session)
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=5)                    # reap it and close its pipes
+    except Exception:
+        pass
+
+
+def _run_converter(cmd: list[str], timeout: float, env: dict) -> subprocess.CompletedProcess:
+    """subprocess.run for LibreOffice, with a time limit that really stops it (see _kill_tree)."""
+    extra = {"start_new_session": True} if os.name == "posix" else {}
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, **extra)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:
+        return True            # exists, but belongs to somebody else
+    return True
+
+
+def _sweep_stale_lo_profiles(tmp: pathlib.Path) -> None:
+    """Every restart of the server used to leave its own lo_profile_<pid> folder (tens of MB) behind for ever. A profile whose
+    process is gone is nobody's any more. (Windows: os.kill(pid, 0) would END that process, so nothing is swept there.)"""
+    if os.name != "posix":
+        return
+    try:
+        folders = list(tmp.glob(LO_PROFILE_PREFIX + "*"))
+    except OSError:
+        return
+    for d in folders:
+        tail = d.name[len(LO_PROFILE_PREFIX):]
+        if tail.isdigit() and int(tail) != os.getpid() and not _pid_exists(int(tail)):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _find_libreoffice() -> str | None:
@@ -161,29 +221,35 @@ def convert_to_pdf(input_path: str, upload_dir: str) -> str:
         pdf_path = p.parent / (p.stem + ".pdf")
         lo_bin = _find_libreoffice()
         if lo_bin:
-            lo_profile = pathlib.Path(tempfile.gettempdir()) / f"lo_profile_{os.getpid()}"
+            tmp = pathlib.Path(tempfile.gettempdir())
+            _sweep_stale_lo_profiles(tmp)
+            lo_profile = tmp / f"{LO_PROFILE_PREFIX}{os.getpid()}"     # one per process, reused: a fresh profile makes every start slower
             env = dict(os.environ)
             env.setdefault("HOME", tempfile.gettempdir())
-            result = subprocess.run(
-                [
-                    lo_bin,
-                    "--headless",
-                    "--norestore",
-                    "--nofirststartwizard",
-                    f"-env:UserInstallation={lo_profile.as_uri()}",
-                    "--convert-to", "pdf",
-                    "--outdir", out_dir,
-                    str(p.resolve()),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                env=env,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
-            if not pdf_path.exists():
-                raise FileNotFoundError(f"Expected converted PDF not found: {pdf_path}")
+            try:
+                result = _run_converter(
+                    [
+                        lo_bin,
+                        "--headless",
+                        "--norestore",
+                        "--nofirststartwizard",
+                        f"-env:UserInstallation={lo_profile.as_uri()}",
+                        "--convert-to", "pdf",
+                        "--outdir", out_dir,
+                        str(p.resolve()),
+                    ],
+                    timeout=CONVERT_TIMEOUT_SECONDS,
+                    env=env,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(f"LibreOffice conversion failed: {result.stderr}")
+                if not pdf_path.exists():
+                    raise FileNotFoundError(f"Expected converted PDF not found: {pdf_path}")
+            except BaseException:
+                # A converter that hung, crashed or made nothing may have left a half-written profile and a lock file in it:
+                # throw it away so the next customer's conversion starts clean.
+                shutil.rmtree(lo_profile, ignore_errors=True)
+                raise
             return str(pdf_path.resolve())
 
         return _extract_office_xml_fallback(p, pdf_path)

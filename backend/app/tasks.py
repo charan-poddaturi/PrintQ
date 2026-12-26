@@ -1,6 +1,8 @@
 import logging
 import os
+import re
 import json
+import subprocess
 import threading
 import gc
 
@@ -15,6 +17,27 @@ logger = logging.getLogger(__name__)
 # Serialize heavy document conversions (LibreOffice / ZIP / thumbnails)
 # to avoid OOM crashes on 512 MB free-tier containers.
 _CONVERSION_SEMAPHORE = threading.Semaphore(1)
+
+
+TOO_LONG_MESSAGE = "This file took too long to prepare. Save it as a PDF, then upload it again."
+COULD_NOT_PREPARE_MESSAGE = "We could not prepare this file. Save it as a PDF, then upload it again."
+# A file path in a message: /srv/uploads/x/y.pdf, C:\\Users\\x\\y.pdf
+_PATH = re.compile(r"(?:[A-Za-z]:)?[\\/](?:[^\s'\"<>|:*?]+[\\/])+[^\s'\"<>|:*?]*|[A-Za-z]:[\\/][^\s'\"<>|:*?]*")
+
+
+def customer_message(exc: BaseException) -> str:
+    """What the customer reads on his phone when his file could not be prepared.
+
+    The raw exception used to be shown: the whole LibreOffice command line with the server's folders in it, or the converter's own
+    error text. The technical reason is logged (see the caller); the customer gets a sentence he can act on. Messages that were
+    written for the customer (password-protected, damaged, too many pages) stay, minus any file path."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return TOO_LONG_MESSAGE
+    if isinstance(exc, ValueError):
+        text = " ".join(_PATH.sub("", str(exc)).split())
+        if text:
+            return text[:200]
+    return COULD_NOT_PREPARE_MESSAGE
 
 
 def process_job_file(job_file_id: int):
@@ -166,7 +189,7 @@ def process_job_file(job_file_id: int):
             jf = db.query(JobFile).filter(JobFile.id == job_file_id).first()
             if jf:
                 jf.upload_status = "error"
-                jf.error_message = str(e)
+                jf.error_message = customer_message(e)
                 db.commit()
         except Exception as inner_e:
             logger.error(f"Failed to update error state: {inner_e}")

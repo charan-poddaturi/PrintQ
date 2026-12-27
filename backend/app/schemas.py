@@ -44,6 +44,7 @@ class ShopConfigOut(ShopPublicOut):
     binding_options: List[BindingOptionOut]
     enable_chunked_upload: bool = True
     enable_offline_queue: bool = True
+    delivery: dict = Field(default_factory=lambda: {"available": False, "places": []})
 
 
 _PAGE_RANGE_PART_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
@@ -114,6 +115,15 @@ class FileOptionsIn(BaseModel):
         return cleaned
 
 
+class DeliveryIn(BaseModel):
+    """Where to bring the print. Both values are checked by the order route (not here), so a mistake
+    gets one plain sentence the customer's page can show, not a technical validation list."""
+    model_config = ConfigDict(from_attributes=True)
+
+    place_id: Any = None
+    room: Any = None
+
+
 class JobCreate(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -122,6 +132,7 @@ class JobCreate(BaseModel):
     payment_method: str = "counter"
     notes: Optional[str] = None
     files: List[FileOptionsIn]
+    delivery: Optional[DeliveryIn] = None
 
 
 class PriceLineItem(BaseModel):
@@ -181,6 +192,10 @@ class JobStatusOut(BaseModel):
     total_pages: int = 0
     files_count: int = 0
     created_at: datetime
+    is_delivery: bool = False
+    delivery_place: Optional[str] = None
+    delivery_fee: float = 0.0
+    amount_due: float = 0.0
 
 
 class HeartbeatIn(BaseModel):

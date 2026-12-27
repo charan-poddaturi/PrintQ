@@ -181,6 +181,11 @@ class Job(Base):
     manual_print_approved = Column(Boolean, default=False)
     push_subscription = Column(Text, nullable=True)   # where to buzz the customer when ready
     paid_at = Column(DateTime, nullable=True)         # when the money was received (set automatically)
+    # Delivery (stage 1b): the customer asked for the print to be brought to them and pays by UPI before it prints.
+    is_delivery = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    delivery_place = Column(String, nullable=True)    # the place's name as the customer saw it when ordering
+    delivery_room = Column(String, nullable=True)     # room, block or landmark the customer typed
+    delivery_fee = Column(Float, nullable=False, default=0.0, server_default="0")   # the fee the customer agreed to, in rupees
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 

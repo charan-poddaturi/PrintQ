@@ -6262,3 +6262,325 @@ def test_the_dashboard_and_admin_pages_have_the_delivery_controls_in_plain_words
     admin_js = (front / "admin.js").read_text(encoding="utf-8")
     assert "delivery_allowed" in admin_js and "delivery_on" in admin_js
     assert "Delivery" in (front / "admin.html").read_text(encoding="utf-8") + admin_js
+
+
+# ===========================================================================
+# Delivery stage 1b: the customer orders for delivery, pays by UPI FIRST, and only then does the order print
+# ===========================================================================
+
+def _delivery_shop(tag: str, places=(("Boys Hostel", 15), ("Main Gate", 0))):
+    """A shop that is fully ready for delivery: approved by the admin, UPI set, PC online, places listed, switch on."""
+    shop = _new_shop(tag)
+    auth = _login(shop)
+    assert _hb(shop, [{"name": "Laser", "ok": True, "faults": [], "color": False, "a3": False, "duplex": True}]).status_code == 200
+    r = requests.patch(f"{BASE}/api/dashboard/shop/settings", json={"upi_id": "campus@okaxis"}, headers=auth, timeout=15)
+    assert r.status_code == 200, r.text
+    _approve_delivery(shop)
+    ids = {}
+    for name, fee in places:
+        r = _dlv(auth, "POST", "/places", json={"name": name, "fee": fee})
+        assert r.status_code == 200, r.text
+        ids[name] = r.json()["id"]
+    r = _dlv(auth, "PATCH", json={"on": True})
+    assert r.status_code == 200, r.text
+    return {"shop": shop, "auth": auth, "places": ids}
+
+
+def _dlv_order(shop: dict, delivery, *, name="Dee Livery", phone="9876512345", pages=1, payment_method="counter", ready=None):
+    """Place an order: a delivery one, or a pick-up one when `delivery` is None. `ready` reuses an already uploaded file."""
+    f = ready or _up_pdf(pages, slug=shop["slug"])
+    body = {"customer_name": name, "customer_phone": phone, "payment_method": payment_method, "files": [f]}
+    if delivery is not None:
+        body["delivery"] = delivery
+    return requests.post(f"{BASE}/s/{shop['slug']}/jobs", json=body, timeout=15)
+
+
+def _db_job(job_id: int):
+    from app.models import Job
+    db = _Session()
+    try:
+        j = db.query(Job).filter(Job.id == job_id).first()
+        return {c.name: getattr(j, c.name) for c in Job.__table__.columns} if j else None
+    finally:
+        db.close()
+
+
+def _agent_queued_ids(shop: dict) -> list[int]:
+    r = requests.get(f"{BASE}/api/jobs", params={"status": "queued"}, headers={"X-API-Key": shop["key"]}, timeout=15)
+    assert r.status_code == 200, r.text
+    return [j["id"] for j in r.json()]
+
+
+def test_delivery_shows_on_the_customer_page_only_when_everything_is_ready():
+    from datetime import datetime, timedelta
+    from app.models import AgentHeartbeat, Shop
+    d = _delivery_shop("dcfg")
+    shop, auth = d["shop"], d["auth"]
+    cfg = lambda: requests.get(f"{BASE}/s/{shop['slug']}/config", timeout=15).json()["delivery"]
+
+    ready = cfg()
+    assert ready["available"] is True, ready
+    assert set(ready) == {"available", "places"}, "nothing else about the shop's delivery is public"
+    assert [(p["name"], p["fee"]) for p in ready["places"]] == [("Boys Hostel", 15.0), ("Main Gate", 0.0)]
+    assert all(set(p) == {"id", "name", "fee"} for p in ready["places"])
+
+    def db_set(**changes):
+        db = _Session()
+        try:
+            db.query(Shop).filter(Shop.id == shop["id"]).update(changes)
+            db.commit()
+        finally:
+            db.close()
+
+    def offline():
+        db = _Session()
+        try:
+            db.query(AgentHeartbeat).filter(AgentHeartbeat.shop_id == shop["id"]).update({"last_seen": datetime.utcnow() - timedelta(minutes=5)})
+            db.commit()
+        finally:
+            db.close()
+
+    unavailable = {"available": False, "places": []}
+    offline();                                   assert cfg() == unavailable, "the shop PC is off: nobody should pay for a print that cannot start"
+    assert _hb(shop).status_code == 200;         assert cfg()["available"] is True
+    db_set(open=False);                          assert cfg() == unavailable, "closed shop"
+    db_set(open=True);                           assert cfg()["available"] is True
+    db_set(upi_id=None);                         assert cfg() == unavailable, "no UPI id, nowhere to pay first"
+    db_set(upi_id="campus@okaxis");              assert cfg()["available"] is True
+    assert _dlv(auth, "PATCH", json={"on": False}).status_code == 200
+    assert cfg() == unavailable, "the owner switched delivery off"
+    assert _dlv(auth, "PATCH", json={"on": True}).status_code == 200
+    # a place the owner turned off is not offered, the others still are
+    gate = d["places"]["Main Gate"]
+    assert _dlv(auth, "PUT", f"/places/{gate}", json={"is_active": False}).status_code == 200
+    assert [p["name"] for p in cfg()["places"]] == ["Boys Hostel"]
+    _approve_delivery(shop, False)
+    assert cfg() == unavailable, "the admin took delivery away"
+
+
+def test_a_delivery_order_waits_for_payment_and_cannot_reach_the_printer_until_it_is_paid():
+    d = _delivery_shop("dpay")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    r = _dlv_order(shop, {"place_id": boys, "room": "Block C, room 214"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "awaiting_payment" and out["is_delivery"] is True and out["payment_status"] == "unpaid"
+    assert out["total_price"] == 1.5 and out["delivery_fee"] == 15.0 and out["amount_due"] == 16.5, out
+    job_id = out["job_id"]
+    row = _db_job(job_id)
+    assert (row["is_delivery"], row["delivery_place"], row["delivery_room"], row["delivery_fee"]) == (True, "Boys Hostel", "Block C, room 214", 15.0)
+    assert row["payment_method"] == "upi", "delivery is always paid by UPI first, whatever the page sent"
+    assert row["commission_amount"] == round(1.5 * 5.0 / 100, 2), "commission is on the print amount only, never on the delivery fee"
+
+    # nothing can print it yet: not the shop PC's list, not the heartbeat count
+    assert job_id not in _agent_queued_ids(shop)
+    assert _hb(shop).json()["pending_jobs"] == 0
+    # the owner sees it, waiting, with where it goes
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=auth, timeout=15).json()["jobs"]
+    mine = next(j for j in q if j["id"] == job_id)
+    assert (mine["status"], mine["is_delivery"], mine["delivery_place"], mine["delivery_room"], mine["delivery_fee"], mine["amount_due"]) == \
+        ("awaiting_payment", True, "Boys Hostel", "Block C, room 214", 15.0, 16.5)
+
+    # the owner sees the money arrive and taps "Payment received": now, and only now, it is queued for printing
+    pay = requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/payment", headers=auth, json={"payment_status": "paid", "payment_method": "upi"}, timeout=15)
+    assert pay.status_code == 200, pay.text
+    assert pay.json()["status"] == "queued" and pay.json()["payment_status"] == "paid"
+    assert job_id in _agent_queued_ids(shop)
+    assert _hb(shop).json()["pending_jobs"] == 1
+    again = requests.patch(f"{BASE}/api/dashboard/jobs/{job_id}/payment", headers=auth, json={"payment_status": "paid", "payment_method": "upi"}, timeout=15)
+    assert again.status_code == 200 and again.json()["status"] == "queued"
+    assert _agent_queued_ids(shop).count(job_id) == 1
+
+
+def test_what_the_customer_claims_never_sends_a_delivery_order_to_the_printer():
+    d = _delivery_shop("dclaim")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    out = _dlv_order(shop, {"place_id": boys, "room": "Hostel B 12"}, phone="9876500111").json()
+    url = f"{BASE}/s/{shop['slug']}/jobs/{out['token']}/pay-intent"
+    cash = requests.post(url, json={"method": "cash", "phone": "9876500111"}, timeout=15)
+    assert cash.status_code == 409 and "UPI" in cash.json()["detail"], "no cash on delivery"
+    wrong = requests.post(url, json={"method": "upi", "phone": "9000000000"}, timeout=15)
+    assert wrong.status_code == 403
+    claim = requests.post(url, json={"method": "upi", "phone": "9876500111", "utr": "123456789012"}, timeout=15)
+    assert claim.status_code == 200 and claim.json()["payment_status"] == "verifying"
+    row = _db_job(out["job_id"])
+    assert row["status"] == "awaiting_payment", "'I paid' is a claim: the owner or the bank SMS must confirm it"
+    assert out["job_id"] not in _agent_queued_ids(shop)
+    # the owner confirms it
+    ok = requests.patch(f"{BASE}/api/dashboard/jobs/{out['job_id']}/payment", headers=auth, json={"payment_status": "paid"}, timeout=15)
+    assert ok.status_code == 200 and ok.json()["status"] == "queued"
+
+
+def test_the_bank_sms_pays_a_delivery_order_by_the_full_amount_and_releases_it():
+    d = _delivery_shop("dsms")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    secret = requests.post(f"{BASE}/api/dashboard/shop/webhook-secret", headers=auth, json={}, timeout=15).json()["secret"]
+    out = _dlv_order(shop, {"place_id": boys, "room": "Block D 4"}).json()
+    hook = lambda amount: requests.post(
+        f"{BASE}/api/upi-webhook/{shop['slug']}", headers={"X-Webhook-Secret": secret}, timeout=15,
+        json={"amount": amount, "note": out["token"], "raw_text": f"Rs.{amount:.2f} credited via UPI Ref 4455667788{int(amount)}"})
+    short = hook(1.5)                                   # only the print part: the delivery fee is missing
+    assert short.status_code == 200 and short.json()["matched"] is False, short.text
+    assert _db_job(out["job_id"])["status"] == "awaiting_payment"
+    full = hook(16.5)
+    assert full.status_code == 200 and full.json()["matched"] is True, full.text
+    row = _db_job(out["job_id"])
+    assert (row["payment_status"], row["status"], row["payment_method"]) == ("paid", "queued", "upi")
+    assert out["job_id"] in _agent_queued_ids(shop)
+
+
+def test_a_paid_delivery_order_whose_files_are_already_deleted_is_not_sent_to_the_printer():
+    from app.models import JobFile
+    d = _delivery_shop("dgone")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    secret = requests.post(f"{BASE}/api/dashboard/shop/webhook-secret", headers=auth, json={}, timeout=15).json()["secret"]
+
+    def forget_files(job_id):
+        db = _Session()
+        try:
+            db.query(JobFile).filter(JobFile.job_id == job_id).update({"stored_path": "", "pdf_path": None})
+            db.commit()
+        finally:
+            db.close()
+
+    # the owner taps Payment received: refused in plain words, nothing half-saved
+    a = _dlv_order(shop, {"place_id": boys, "room": "Block A 1"}).json()
+    forget_files(a["job_id"])
+    r = requests.patch(f"{BASE}/api/dashboard/jobs/{a['job_id']}/payment", headers=auth, json={"payment_status": "paid"}, timeout=15)
+    assert r.status_code == 409 and "deleted" in r.json()["detail"].lower(), r.text
+    row = _db_job(a["job_id"])
+    assert (row["status"], row["payment_status"]) == ("awaiting_payment", "unpaid")
+    # the bank SMS cannot be refused: the money is recorded as paid, but the order is NOT released to the printer
+    b = _dlv_order(shop, {"place_id": boys, "room": "Block A 2"}).json()
+    forget_files(b["job_id"])
+    hook = requests.post(f"{BASE}/api/upi-webhook/{shop['slug']}", headers={"X-Webhook-Secret": secret}, timeout=15,
+                         json={"amount": 16.5, "note": b["token"], "raw_text": "Rs.16.50 credited via UPI Ref 998877665544"})
+    assert hook.status_code == 200 and hook.json()["matched"] is True
+    row = _db_job(b["job_id"])
+    assert (row["payment_status"], row["status"]) == ("paid", "awaiting_payment")
+    assert b["job_id"] not in _agent_queued_ids(shop)
+
+
+def test_a_delivery_order_is_checked_before_anything_is_saved():
+    d = _delivery_shop("dchk")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    other = _delivery_shop("dchk2")
+    foreign_place = other["places"]["Boys Hostel"]
+    file = _up_pdf(1, slug=shop["slug"])               # ONE upload, tried again after every refusal: it must stay free
+    from app.models import Job
+    def count():
+        db = _Session()
+        try:
+            return db.query(Job).filter(Job.shop_id == shop["id"]).count()
+        finally:
+            db.close()
+    ok_room = "Block C 214"
+    bad = [
+        ({"place_id": boys}, 422),                                         # no room
+        ({"place_id": boys, "room": ""}, 422),
+        ({"place_id": boys, "room": "  \u0000 "}, 422),
+        ({"place_id": boys, "room": "ab"}, 422),                           # too short to find anybody
+        ({"place_id": boys, "room": "x" * 121}, 422),
+        ({"place_id": boys, "room": 12345}, 422),
+        ({"room": ok_room}, 422),                                          # no place
+        ({"place_id": True, "room": ok_room}, 422),
+        ({"place_id": "abc", "room": ok_room}, 422),
+        ({"place_id": 10 ** 9, "room": ok_room}, 422),                     # no such place
+        ({"place_id": foreign_place, "room": ok_room}, 422),               # another shop's place
+        ("not-an-object", 422),
+    ]
+    for delivery, code in bad:
+        r = _dlv_order(shop, delivery, ready=file)
+        assert r.status_code == code, (delivery, r.status_code, r.text)
+        assert count() == 0, f"{delivery!r} left an order behind"
+    # a bad phone number: the delivery person must be able to call
+    assert _dlv_order(shop, {"place_id": boys, "room": ok_room}, phone="12345", ready=file).status_code == 422
+    assert count() == 0
+    # a place the owner turned off
+    gate = d["places"]["Main Gate"]
+    assert _dlv(auth, "PUT", f"/places/{gate}", json={"is_active": False}).status_code == 200
+    off = _dlv_order(shop, {"place_id": gate, "room": ok_room}, ready=file)
+    assert off.status_code == 422 and "place" in off.json()["detail"].lower(), off.text
+    assert count() == 0
+    # delivery is not on: plain words, and pick-up still works with the very same file
+    assert _dlv(auth, "PATCH", json={"on": False}).status_code == 200
+    r = _dlv_order(shop, {"place_id": boys, "room": ok_room}, ready=file)
+    assert r.status_code == 409 and "pick" in r.json()["detail"].lower(), r.text
+    pick = _dlv_order(shop, None, ready=file)
+    assert pick.status_code == 200 and pick.json()["status"] == "queued", pick.text
+
+
+def test_delivery_room_is_cleaned_and_the_fee_is_what_the_customer_saw_when_ordering():
+    d = _delivery_shop("dfee")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    out = _dlv_order(shop, {"place_id": boys, "room": "  Block\u0000 C \n  room   12 "}).json()
+    assert _db_job(out["job_id"])["delivery_room"] == "Block C room 12"
+    assert _dlv(auth, "PUT", f"/places/{boys}", json={"fee": 40}).status_code == 200      # the owner raises the fee later
+    assert _dlv(auth, "PUT", f"/places/{boys}", json={"name": "Renamed"}).status_code == 200
+    row = _db_job(out["job_id"])
+    assert (row["delivery_fee"], row["delivery_place"]) == (15.0, "Boys Hostel"), "an order keeps the fee and place name the customer agreed to"
+    status = requests.get(f"{BASE}/s/{shop['slug']}/jobs/{out['token']}/status", timeout=15).json()
+    assert status["amount_due"] == 16.5 and status["delivery_fee"] == 15.0
+
+
+def test_pickup_orders_are_unchanged_even_when_the_shop_delivers():
+    d = _delivery_shop("dpick")
+    shop = d["shop"]
+    r = _dlv_order(shop, None)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "queued" and out["is_delivery"] is False and out["delivery_fee"] == 0.0 and out["amount_due"] == out["total_price"]
+    assert out["job_id"] in _agent_queued_ids(shop)
+    assert _db_job(out["job_id"])["delivery_room"] is None
+
+
+def test_what_the_customer_can_see_about_a_delivery_order_has_no_address_or_phone():
+    d = _delivery_shop("dpriv")
+    shop, boys = d["shop"], d["places"]["Boys Hostel"]
+    out = _dlv_order(shop, {"place_id": boys, "room": "Secret Block 9"}, phone="9876544444").json()
+    status = requests.get(f"{BASE}/s/{shop['slug']}/jobs/{out['token']}/status", timeout=15)
+    assert status.status_code == 200
+    body = status.json()
+    assert body["is_delivery"] is True and body["delivery_place"] == "Boys Hostel" and body["amount_due"] == 16.5
+    assert "Secret Block 9" not in status.text and "9876544444" not in status.text and "delivery_room" not in body
+    mine = requests.post(f"{BASE}/s/{shop['slug']}/my-orders", json={"orders": [{"token": out["token"], "phone": "9876544444"}]}, timeout=15).json()["orders"][0]
+    assert mine["is_delivery"] is True and mine["delivery_place"] == "Boys Hostel" and mine["amount_due"] == 16.5 and mine["delivery_fee"] == 15.0
+
+
+def test_orders_waiting_for_payment_are_listed_with_the_active_orders():
+    d = _delivery_shop("dq")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    old = _dlv_order(shop, None).json()
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{old['job_id']}/status", headers=auth, json={"status": "collected"}, timeout=15).status_code == 200
+    new = _dlv_order(shop, {"place_id": boys, "room": "Block E 3"}).json()
+    assert new["status"] == "awaiting_payment", new
+    ids = [j["id"] for j in requests.get(f"{BASE}/api/dashboard/queue", headers=auth, timeout=15).json()["jobs"]]
+    assert ids.index(new["job_id"]) < ids.index(old["job_id"]), "an order the shop is waiting on must not hide below finished ones"
+
+
+def test_the_customer_and_owner_pages_know_about_delivery_and_say_it_in_telugu_and_hindi():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    words = (root / "i18n.js").read_text(encoding="utf-8")
+    dash = (root / "dashboard.html").read_text(encoding="utf-8")
+    for el in ('id="delivery-box"', 'id="delivery-place"', 'id="delivery-room"', 'name="receive-mode"', "C.delivery", "payload.delivery"):
+        assert el in page, el
+    for text in (
+        "Pick up at the shop", "Deliver to me", "Where should we deliver?", "Choose a place", "Room, block or landmark",
+        "Delivery fee", "Waiting for your payment", "Pay first. Your print starts as soon as the shop sees your payment.",
+        "Delivery to", "Keep this token. We will bring your prints to you.",
+    ):
+        assert f"'{text}':" in words, text
+        assert text in page, text
+    # what the server says when it refuses a delivery order is shown as it is, so it must be translated too
+    for text in (
+        "Delivery is not available right now. You can still order for pick-up.",
+        "That delivery place is not available any more. Please choose another place.",
+        "Please tell us your room, block or landmark (3 to 120 characters).",
+        "Please enter a valid 10-digit phone number so the delivery person can call you.",
+        "Delivery orders are paid by UPI before printing.",
+    ):
+        assert f"'{text}':" in words, text
+    for el in ("Payment received", "Waiting for payment", "delivery_place", "delivery_room", "amount_due", "awaiting_payment"):
+        assert el in dash, el

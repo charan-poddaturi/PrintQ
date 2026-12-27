@@ -539,6 +539,24 @@
           <input class="input" type="tel" id="cust-phone" placeholder="10-digit mobile number" maxlength="10" inputmode="numeric" autocomplete="tel" />
           <span class="input-hint">Used only to verify your order at pickup.</span>
         </div>
+        <div id="delivery-box" style="display:none;">
+          <div class="label" style="margin-bottom:6px;">How do you want your prints?</div>
+          <div class="radio-group">
+            <label class="radio-label"><input type="radio" name="receive-mode" value="pickup" checked /> <span>Pick up at the shop</span></label>
+            <label class="radio-label"><input type="radio" name="receive-mode" value="delivery" /> <span aria-hidden="true">🛵</span> <span>Deliver to me</span></label>
+          </div>
+          <div id="delivery-fields" style="display:none;gap:12px;margin-top:12px;">
+            <div class="form-group">
+              <label class="label" for="delivery-place">Where should we deliver?</label>
+              <select class="select" id="delivery-place"></select>
+            </div>
+            <div class="form-group">
+              <label class="label" for="delivery-room">Room, block or landmark</label>
+              <input class="input" type="text" id="delivery-room" maxlength="120" placeholder="e.g. Block C, room 214" autocomplete="off" />
+            </div>
+            <span class="input-hint">Pay first. Your print starts as soon as the shop sees your payment.</span>
+          </div>
+        </div>
         <div class="form-group">
           <label class="label" for="cust-notes">Notes (optional)</label>
           <textarea class="input" id="cust-notes" rows="2" placeholder="Binding or paper notes…" style="resize:vertical;"></textarea>
@@ -551,7 +569,7 @@
       <span class="spinner" id="submit-spinner" style="display:none;"></span>
       Place Order
     </button>
-    <p style="text-align:center;font-size:12px;color:var(--grey-600);margin-top:8px;">Pay at the counter or via shop UPI on pickup.</p>
+    <p id="pay-note" style="text-align:center;font-size:12px;color:var(--grey-600);margin-top:8px;">Pay at the counter or via shop UPI on pickup.</p>
   </div>
 
 
@@ -564,7 +582,7 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
       </div>
       <h2 style="margin:4px 0;font-size:20px;font-weight:700;letter-spacing:-0.015em;">Order Placed</h2>
-      <p style="color:var(--grey-600);font-size:13.5px;">Show this token at the shop counter.</p>
+      <p id="confirm-sub" style="color:var(--grey-600);font-size:13.5px;">Show this token at the shop counter.</p>
 
       <div class="token-box">
         <div class="token" id="confirm-token">——</div>
@@ -1475,7 +1493,37 @@ if (!window.SHOP_CONFIG) {
   }
   window.retryPricePreview = function() { fetchPricePreview(); };
 
+  /* ═══════════════════════════════════════
+     DELIVERY (only when the shop offers it: C.delivery.available)
+  ════════════════════════════════════════ */
+  const deliveryOffer = () => (C.delivery && C.delivery.available && Array.isArray(C.delivery.places) && C.delivery.places.length) ? C.delivery : null;
+  const wantsDelivery = () => !!(deliveryOffer() && (document.querySelector('input[name="receive-mode"]:checked') || {}).value === 'delivery');
+  const chosenPlace = () => {
+    const offer = deliveryOffer(), id = Number(document.getElementById('delivery-place').value);
+    return offer && id ? offer.places.find(p => Number(p.id) === id) || null : null;
+  };
+  let _lastPriceData = null;
+
+  function setupDelivery() {
+    const offer = deliveryOffer();
+    if (!offer) return;
+    const sel = document.getElementById('delivery-place');
+    sel.innerHTML = '<option value="">Choose a place</option>' + offer.places.map(p =>
+      `<option value="${Number(p.id)}" data-no-i18n>${escHtml(p.name)} — ₹${Number(p.fee).toFixed(0)}</option>`).join('');
+    document.getElementById('delivery-box').style.display = '';
+    const apply = () => {
+      document.getElementById('delivery-fields').style.display = wantsDelivery() ? 'grid' : 'none';
+      document.getElementById('pay-note').textContent = wantsDelivery()
+        ? 'Pay first. Your print starts as soon as the shop sees your payment.'
+        : 'Pay at the counter or via shop UPI on pickup.';
+      if (_lastPriceData) renderPriceBreakdown(_lastPriceData);
+    };
+    document.querySelectorAll('input[name="receive-mode"]').forEach(r => r.addEventListener('change', apply));
+    sel.addEventListener('change', apply);
+  }
+
   function renderPriceBreakdown(data) {
+    _lastPriceData = data;
     const panel = document.getElementById('price-content');
     const rows = (data.breakdown || []).map(r => {
       const desc = `${r.filename || 'File'} (${r.effective_pages}p × ${r.copies}c @ ₹${Number(r.price_per_page).toFixed(2)}${r.binding_price > 0 ? ` + ₹${Number(r.binding_price).toFixed(2)} binding` : ''})`;
@@ -1486,12 +1534,15 @@ if (!window.SHOP_CONFIG) {
     const minOrderNote = (C.min_order && Number(C.min_order) > 0)
       ? `<div style="font-size:11px;color:var(--grey-400);margin-top:6px;">Minimum order charge: ₹${Number(C.min_order).toFixed(2)}</div>`
       : '';
+    const place = wantsDelivery() ? chosenPlace() : null;
+    const feeRow = place
+      ? `<div class="price-row"><span>Delivery fee</span><span>₹${Number(place.fee).toFixed(2)}</span></div>
+         <div class="price-row total"><span>Total to pay</span><span>₹${(Number(total) + Number(place.fee)).toFixed(2)}</span></div>`
+      : `<div class="price-row total"><span>Total</span><span>₹${Number(total).toFixed(2)}</span></div>`;
     panel.innerHTML = `
       ${rows}
-      <div class="price-row total">
-        <span>Total</span>
-        <span>₹${Number(total).toFixed(2)}</span>
-      </div>
+      ${place ? `<div class="price-row"><span>Print total</span><span>₹${Number(total).toFixed(2)}</span></div>` : ''}
+      ${feeRow}
       ${minOrderNote}
     `;
   }
@@ -1519,6 +1570,18 @@ if (!window.SHOP_CONFIG) {
         '<div class="alert alert-error">Please wait until all uploaded files finish preparing.</div>';
       return;
     }
+    let delivery = null;
+    if (wantsDelivery()) {
+      const place = chosenPlace(), room = document.getElementById('delivery-room').value.trim();
+      document.getElementById('delivery-place').classList.toggle('error', !place);
+      document.getElementById('delivery-room').classList.toggle('error', room.length < 3);
+      if (!place || room.length < 3) {
+        document.getElementById('submit-error').innerHTML =
+          '<div class="alert alert-error">⚠️ Please choose where to deliver and type your room, block or landmark.</div>';
+        return;
+      }
+      delivery = { place_id: Number(place.id), room };
+    }
     document.getElementById('submit-error').innerHTML = '';
 
     const spinner = document.getElementById('submit-spinner');
@@ -1531,9 +1594,10 @@ if (!window.SHOP_CONFIG) {
         customer_name:  name,
         customer_phone: phone,
         notes:          document.getElementById('cust-notes').value.trim(),
-        payment_method: 'counter',
+        payment_method: delivery ? 'upi' : 'counter',
         files: collectOptionsPayload()
       };
+      if (delivery) payload.delivery = delivery;
       const sig = JSON.stringify(payload);
       if (!_submitIdemKey || _submitSig !== sig) {
         _submitSig = sig;
@@ -1639,7 +1703,7 @@ if (!window.SHOP_CONFIG) {
   function renderNotifyBox(token, phone, status) {
     const box = document.getElementById('notify-box');
     if (!box) return;
-    const waiting = ['uploaded', 'queued', 'printing'].includes(status);
+    const waiting = ['uploaded', 'queued', 'printing', 'awaiting_payment'].includes(status);
     const permission = canPush() ? Notification.permission : 'unsupported';
     const key = `${token}|${waiting}|${permission}|${_subscribedToken === token}`;
     if (key === _notifyKey) return;
@@ -1675,8 +1739,14 @@ if (!window.SHOP_CONFIG) {
     document.getElementById('confirm-token').textContent = token;
 
     const phone = document.getElementById('cust-phone').value.trim();
-    document.getElementById('confirm-phone-msg').textContent =
-      `📱 Counter pickup updates linked to ${phone}.`;
+    rememberDelivery(data);
+    setOnce('confirm-sub', data.is_delivery ? 'Keep this token. We will bring your prints to you.' : 'Show this token at the shop counter.');
+    const phoneMsg = document.getElementById('confirm-phone-msg');
+    if (data.is_delivery) {
+      phoneMsg.innerHTML = `🛵 <span>Delivery to</span> <b data-no-i18n>${escHtml(data.delivery_place || '')}</b> · <span data-no-i18n>${escHtml(phone)}</span>`;
+    } else {
+      phoneMsg.textContent = `📱 Counter pickup updates linked to ${phone}.`;
+    }
 
     renderTracker(data);
     renderOrderDetails(data);
@@ -1705,14 +1775,49 @@ if (!window.SHOP_CONFIG) {
     return '<span class="badge" style="background:var(--red-light);color:var(--red);">🔴 Unpaid</span>';
   }
 
+  // What the server last said about delivery for the order on screen (the status link and the order reply both carry it).
+  let _delivery = { is: false, place: '', due: 0 };
+  function rememberDelivery(data) {
+    _delivery = { is: !!data.is_delivery, place: data.delivery_place || '', due: Number(data.amount_due || 0) };
+  }
+
+  function renderDeliveryPayBox(box, token, phone, payStatus, amt) {
+    const upiUri = C.upi_id
+      ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'PrintQ')}&am=${amt}&cu=INR&tn=${encodeURIComponent('PrintQ-' + token)}`
+      : '';
+    if (payStatus === 'paid') {
+      box.innerHTML = `<div class="alert alert-success" style="margin:0;">✅ <strong>Payment Confirmed (₹${amt})</strong> <span>— Your print is being prepared for delivery.</span></div>`;
+      return;
+    }
+    if (payStatus === 'verifying') {
+      box.innerHTML = `<div class="alert" style="background:var(--amber-light);color:var(--amber);border-left:4px solid var(--amber);margin:0;">🟡 <strong>UPI payment submitted (₹${amt})</strong> <span>— Shop owner will confirm or auto-verify shortly.</span></div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div class="card" style="padding:14px;border:1.5px solid var(--indigo-mid);margin:0;">
+        <div style="margin-bottom:6px;"><strong style="font-size:14px;">🛵 Pay first — ₹${amt}</strong></div>
+        <div style="font-size:12px;color:var(--grey-600);margin-bottom:8px;">Pay first. Your print starts as soon as the shop sees your payment.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          ${upiUri ? `<a class="btn btn-primary btn-sm" href="${upiUri}">📲 Pay ₹${amt} via UPI App</a>` : ''}
+          ${C.upi_id ? `<button type="button" class="btn btn-secondary btn-sm" onclick="toggleInlineQr('${escHtml(token)}')">Show UPI QR</button>` : ''}
+        </div>
+        <div id="inline-upi-qr" style="display:none;text-align:center;margin:8px 0;"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input class="input" id="upi-utr-input" type="text" placeholder="Last 4 digits / UTR (optional)" style="flex:1;min-width:140px;padding:6px 10px;font-size:12px;" maxlength="22" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="submitPayIntent('${escHtml(token)}','${escHtml(phone)}','upi')">✓ I Paid via UPI</button>
+        </div>
+      </div>`;
+  }
+
   function renderConfirmPayBox(token, phone, status, payStatus, totalPrice) {
     const box = document.getElementById('confirm-pay-box');
     if (!box) return;
     if (status === 'cancelled' || status === 'failed') { _lastPayBoxKey = ''; box.innerHTML = ''; return; }
-    const amt = Number(totalPrice || 0).toFixed(2);
-    const key = `${token}|${payStatus}|${C.upi_id ? 1 : 0}|${amt}`;
+    const amt = Number(_delivery.is ? _delivery.due : (totalPrice || 0)).toFixed(2);
+    const key = `${token}|${payStatus}|${C.upi_id ? 1 : 0}|${amt}|${_delivery.is ? 'd' : 'p'}`;
     if (key === _lastPayBoxKey) return;
     _lastPayBoxKey = key;
+    if (_delivery.is) { renderDeliveryPayBox(box, token, phone, payStatus, amt); return; }
     if (payStatus === 'paid') {
       box.innerHTML = `<div class="alert alert-success" style="margin:0;">✅ <strong>Payment Confirmed (₹${amt})</strong> — Collect your prints at the counter.</div>`;
       return;
@@ -1818,15 +1923,22 @@ if (!window.SHOP_CONFIG) {
   function renderTracker(data) {
     const card = document.getElementById('queue-card');
     if (!card) return;
+    const payFirst = data.status === 'awaiting_payment';        // a delivery order that is not paid yet: nothing prints before it
     const status = trackStatus(data.status);
-    const waiting = ['uploaded', 'queued'].includes(status);
+    const waiting = !payFirst && ['uploaded', 'queued'].includes(status);
     const ahead = Math.max(0, Number(data.queue_position) || 0);
     const prio = data.priority || 0;
 
     const pill = prio === 2 ? '<span class="prio-pill prio-pill-2 tracker-pill">⚡ Urgent</span>'
       : (prio === 1 ? '<span class="prio-pill prio-pill-1 tracker-pill">⏫ Express</span>' : '');
     let hero;
-    if (waiting && ahead > 0) {
+    if (payFirst) {
+      hero = '<div class="tracker-title">Waiting for your payment</div><div class="tracker-label">Pay first. Your print starts as soon as the shop sees your payment.</div>';
+    } else if (data.is_delivery && status === 'ready') {
+      hero = '<div class="tracker-title">Ready for delivery</div><div class="tracker-label">We will bring it to you soon.</div>';
+    } else if (data.is_delivery && status === 'collected') {
+      hero = '<div class="tracker-title">Delivered</div><div class="tracker-label">Thank you for printing with us.</div>';
+    } else if (waiting && ahead > 0) {
       hero = `<div class="tracker-count">${ahead}</div><div class="tracker-label">${ahead === 1 ? 'order ahead of you' : 'orders ahead of you'}</div>`;
     } else if (waiting) {
       hero = '<div class="tracker-title">You are next</div><div class="tracker-label">Your print starts as soon as the printer is free.</div>';
@@ -1835,7 +1947,7 @@ if (!window.SHOP_CONFIG) {
       hero = `<div class="tracker-title">${t[0]}</div><div class="tracker-label">${t[1]}</div>`;
     }
     const heroEl = document.getElementById('queue-hero');
-    const key = `${status}|${ahead}|${prio}`;
+    const key = `${data.status}|${ahead}|${prio}|${data.is_delivery ? 'd' : 'p'}`;
     if (heroEl.dataset.key !== key) {          // redraw only on a change, so translated text is not rebuilt every 5 s
       heroEl.dataset.key = key;
       heroEl.innerHTML = pill + hero;
@@ -1864,7 +1976,7 @@ if (!window.SHOP_CONFIG) {
   function renderOrderDetails(data) {
     if (data.files_count != null) setOnce('od-files', String(data.files_count));
     if (data.total_pages != null) setOnce('od-pages', String(data.total_pages));
-    if (data.total_price != null) setOnce('od-total', '₹' + Number(data.total_price).toFixed(2));
+    if (data.total_price != null) setOnce('od-total', '₹' + Number(data.is_delivery ? data.amount_due : data.total_price).toFixed(2));
     setOnce('od-time', timeText(data.created_at) || timeText(new Date().toISOString()));
   }
 
@@ -1879,6 +1991,7 @@ if (!window.SHOP_CONFIG) {
       const data = await res.json();
       const phone = document.getElementById('cust-phone').value.trim();
       saveActiveOrder(data, phone);
+      rememberDelivery(data);
       renderTracker(data);
       renderOrderDetails(data);
       renderConfirmPayBox(token, phone, data.status || 'queued', data.payment_status || 'unpaid', data.total_price || 0);
@@ -1945,6 +2058,8 @@ if (!window.SHOP_CONFIG) {
     document.getElementById('file-input').click();
   });
 
+  setupDelivery();
+
   // Proceed to options
   document.getElementById('btn-proceed').addEventListener('click', () => {
     showSection('options-section');
@@ -2006,7 +2121,7 @@ if (!window.SHOP_CONFIG) {
           : (o.priority === 1 ? '<span class="prio-pill prio-pill-1">⏫ Medium</span>' : '');
         const waitTxt = o.queue_position === 0 ? 'Next in queue' : `Orders ahead of you: ${o.queue_position}`;
         const oPhone = phoneByToken.get(String(o.token || '').toUpperCase()) || '';
-        const amt = Number(o.total_price || 0).toFixed(2);
+        const amt = Number(o.is_delivery ? o.amount_due : o.total_price || 0).toFixed(2);
         const canDeclarePay = o.payment_status === 'unpaid' && o.status !== 'cancelled' && o.status !== 'failed';
         const upiLink = C.upi_id
           ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'PrintQ')}&am=${amt}&cu=INR&tn=${encodeURIComponent('PrintQ-' + o.token)}`
@@ -2017,11 +2132,14 @@ if (!window.SHOP_CONFIG) {
             <strong style="color:var(--indigo);font-size:15px;">Token: ${escHtml(o.token)}</strong>
             ${prioBadge}
             ${payBadgeHtml(o.payment_status || 'unpaid', o.payment_method)}
+            ${o.is_delivery ? '<span class="badge badge-indigo">🛵 Delivery</span>' : ''}
             <span class="badge badge-indigo" style="margin-left:auto;">${escHtml(o.status)}</span>
           </div>
           <div style="padding:12px 16px;font-size:13px;display:grid;gap:6px;">
             <div>Customer: <b data-no-i18n>${escHtml(o.customer_name)}</b> • Files: <b>${o.files_count}</b> • Pages: <b>${o.total_pages}</b></div>
             <div>Total: <b>₹${amt}</b></div>
+            ${o.is_delivery ? `<div><span>Delivery to</span> <b data-no-i18n>${escHtml(o.delivery_place || '')}</b></div>` : ''}
+            ${o.status === 'awaiting_payment' ? '<div style="color:var(--amber);font-weight:700;">Waiting for your payment</div>' : ''}
             ${['queued','printing'].includes(o.status)
               ? `<div style="color:var(--indigo-dark);">${waitTxt}</div>`
               : ''}
@@ -2030,7 +2148,7 @@ if (!window.SHOP_CONFIG) {
               <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;">
                 ${upiLink ? `<a class="btn btn-primary btn-sm" href="${upiLink}">📲 Pay ₹${amt} UPI</a>` : ''}
                 <button type="button" class="btn btn-secondary btn-sm" onclick="submitOrderCardIntent('${escHtml(o.token)}','${escHtml(oPhone)}','upi')">✓ I Paid via UPI</button>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="submitOrderCardIntent('${escHtml(o.token)}','${escHtml(oPhone)}','cash')">💵 Paying Cash</button>
+                ${o.is_delivery ? '' : `<button type="button" class="btn btn-secondary btn-sm" onclick="submitOrderCardIntent('${escHtml(o.token)}','${escHtml(oPhone)}','cash')">💵 Paying Cash</button>`}
               </div>` : ''}
           </div>
         </div>

@@ -22,6 +22,7 @@ from app import agentkeys
 from app import printers as printer_logic
 from app import push
 from app.cleanup import all_files_deleted
+from app.delivery import amount_due, release_if_paid
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures, get_client_ip
 from app.idempotency import (
@@ -87,6 +88,17 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 # Job serializer (dashboard view)
 # ---------------------------------------------------------------------------
 
+def _delivery_fields(job: Job) -> dict:
+    """Where a delivery order goes and what the customer owes in total (the owner sees the room; customers never get it back)."""
+    return {
+        "is_delivery": bool(job.is_delivery),
+        "delivery_place": job.delivery_place,
+        "delivery_room": job.delivery_room,
+        "delivery_fee": float(job.delivery_fee or 0.0),
+        "amount_due": amount_due(job),
+    }
+
+
 def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
     if files_count is None:
         files_count = db.query(JobFile).filter(JobFile.job_id == job.id).count()
@@ -104,6 +116,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
         "priority": job.priority or 0,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_count": files_count,
+        **_delivery_fields(job),
     }
 
 
@@ -118,7 +131,7 @@ def get_queue(
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
-    is_active = case((Job.status.in_(["queued", "printing", "uploaded"]), 0), else_=1)
+    is_active = case((Job.status.in_(["queued", "printing", "uploaded", "awaiting_payment"]), 0), else_=1)
     raw_jobs = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.customer_name != "__upload__")
@@ -126,7 +139,7 @@ def get_queue(
         .limit(100)
         .all()
     )
-    active_statuses = {"queued", "printing", "uploaded"}
+    active_statuses = {"queued", "printing", "uploaded", "awaiting_payment"}
     active_jobs = sorted(
         (j for j in raw_jobs if j.status in active_statuses),
         key=lambda j: (-(j.priority or 0), j.created_at or datetime.min),
@@ -392,6 +405,9 @@ def update_job_payment(
             detail=f"Invalid payment_status. Must be one of: {sorted(VALID_PAYMENT_STATUSES)}",
         )
 
+    if new_status == "paid" and job.is_delivery and job.status == "awaiting_payment":
+        _refuse_if_files_deleted(db, job)      # the money cannot start a print whose files are gone: say so in plain words
+
     old_status = job.payment_status
     job.payment_status = new_status
     if "payment_method" in body and body["payment_method"]:
@@ -406,6 +422,9 @@ def update_job_payment(
     if "upi_utr" in body and body["upi_utr"]:
         job.upi_utr = str(body["upi_utr"]).strip()[:32]
     job.updated_at = datetime.utcnow()
+
+    # A delivery order is paid FIRST: "money received" is what sends it to the printer.
+    release_if_paid(job, db)
 
     # Customers pay when they receive the print, so "money received" on a ready order also closes it.
     if new_status == "paid" and job.status == "ready":
@@ -1562,6 +1581,7 @@ def dashboard_job_detail(
         "upi_utr": job.upi_utr,
         "priority": job.priority or 0,
         "notes": job.notes,
+        **_delivery_fields(job),
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_deleted": all_files_deleted(files),

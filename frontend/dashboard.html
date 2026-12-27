@@ -928,6 +928,7 @@
     const map = {
       uploaded:  'grey',
       cancelled: 'grey',
+      awaiting_payment: 'amber',
       queued:    'blue',
       printing:  'amber',
       printed:   'green',
@@ -936,7 +937,8 @@
       failed:    'red'
     };
     const cls = 'badge-' + (map[status] || 'grey');
-    return `<span class="badge ${cls}">${esc(status)}</span>`;
+    const label = status === 'awaiting_payment' ? 'Waiting for payment' : status;
+    return `<span class="badge ${cls}">${esc(label)}</span>`;
   }
 
   /* ══════════════════════════════════
@@ -1197,6 +1199,17 @@
   function renderPaymentCell(j) {
     const pStatus = (j.payment_status || 'unpaid').toLowerCase();
     const pMethod = (j.payment_method || 'counter').toLowerCase();
+    if (j.is_delivery && j.status === 'awaiting_payment' && pStatus !== 'paid') {
+      // A delivery order is paid by UPI FIRST: one clear button, no cash, and nothing prints before it is pressed.
+      const claimed = pStatus === 'verifying';
+      const utrTag = claimed && j.upi_utr ? ` #${esc(j.upi_utr)}` : '';
+      return `<div class="pay-box">
+        <span class="pay-pill ${claimed ? 'pay-verifying' : 'pay-unpaid'}">${claimed ? '🟡 UPI CLAIMED' + utrTag : '🔴 WAITING FOR UPI'}</span>
+        <div class="pay-btns">
+          <button class="pay-mini pay-mini-ok" onclick="patchPayment(${j.id},'paid','upi')" title="The money reached your UPI: start the print">💰 Payment received</button>
+        </div>
+      </div>`;
+    }
     if (pStatus === 'paid') {
       const mLabel = pMethod === 'upi' ? 'UPI' : (pMethod === 'cash' ? 'Cash' : pMethod.toUpperCase());
       return `<div class="pay-box">
@@ -1239,9 +1252,13 @@
     }
     tbody.innerHTML = jobs.map(j => {
       const isNew = !knownIds.has('seen_' + j.id) && j._is_new;
-      const amt = j.total_price ?? j.price ?? 0;
+      const amt = j.is_delivery ? (j.amount_due ?? j.total_price ?? 0) : (j.total_price ?? j.price ?? 0);
       const prio = Number(j.priority ?? 0);
-      const isActiveJob = ['queued','printing','uploaded'].includes(j.status);
+      const isActiveJob = ['queued','printing','uploaded','awaiting_payment'].includes(j.status);
+      const waitingForMoney = j.status === 'awaiting_payment';
+      const deliveryLine = j.is_delivery
+        ? `<div class="waiting-note" style="color:var(--indigo-dark);max-width:240px;">🛵 <b>${esc(j.delivery_place || '')}</b> — ${esc(j.delivery_room || '')}<br>Delivery fee ₹${esc(Number(j.delivery_fee || 0).toFixed(2))}</div>`
+        : '';
       const rowCls = isActiveJob && prio > 0 ? ` class="row-prio-${prio}"` : '';
       const waUrl = buildWaUrl(j);
       const waLink = waUrl
@@ -1250,7 +1267,7 @@
       return `
         <tr data-id="${j.id}"${rowCls}>
           <td><strong>${esc(j.token || j.id)}</strong>${isNew ? '<span class="badge badge-new">NEW</span>' : ''}</td>
-          <td>${esc(j.customer_name || '—')}</td>
+          <td>${esc(j.customer_name || '—')}${deliveryLine}</td>
           <td>${esc(j.customer_phone || '—')}</td>
           <td>${esc(j.total_pages ?? '—')}</td>
           <td>₹${esc(Number(amt).toFixed(2))}</td>
@@ -1266,7 +1283,7 @@
           <td>
             <div class="actions-cell">
               <button class="btn btn-sm btn-secondary" onclick="openJobModal(${j.id})" title="View Files &amp; Options">👁 Details</button>
-              <button class="btn btn-sm btn-secondary" onclick="triggerPrint(${j.id})" title="Send to Printer">🖨 Print</button>
+              ${waitingForMoney ? '' : `<button class="btn btn-sm btn-secondary" onclick="triggerPrint(${j.id})" title="Send to Printer">🖨 Print</button>`}
               ${['printed','ready','collected','failed'].includes(j.status)
                 ? `<button class="btn btn-sm btn-secondary" onclick="triggerReprint(${j.id})" title="Reprint">🔁 Reprint</button>`
                 : ''}
@@ -1407,6 +1424,9 @@
         <div style="font-size:13px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:12px;">
           <span>Phone: <b>${esc(j.customer_phone)}</b></span>
           <span>Price: <b>₹${Number(j.total_price || 0).toFixed(2)}</b></span>
+          ${j.is_delivery ? `<span>🛵 Deliver to: <b>${esc(j.delivery_place || '')}</b> — <b>${esc(j.delivery_room || '')}</b></span>
+          <span>Delivery fee: <b>₹${Number(j.delivery_fee || 0).toFixed(2)}</b></span>
+          <span>Customer pays: <b>₹${Number(j.amount_due || 0).toFixed(2)}</b></span>` : ''}
           <span>Payment: <b style="text-transform:capitalize;">${esc(j.payment_method)} (${esc(j.payment_status)})</b></span>
           <span>Status: ${statusBadge(j.status)}</span>
           <span>Attempt: <b>#${esc(j.print_attempt || 1)}</b></span>

@@ -47,8 +47,10 @@ def _start_cleanup_scheduler():
         tick = 0
         while True:
             try:
-                from app.cleanup import cleanup_finished_files
+                from app.cleanup import cleanup_finished_files, expire_unpaid_delivery_orders, purge_delivery_details
+                expire_unpaid_delivery_orders()      # delivery orders nobody paid for are cancelled, then their files go below
                 cleanup_finished_files()
+                purge_delivery_details()             # the room and code of delivered orders are wiped a day later
                 if tick % 12 == 0:
                     from app.cleanup import cleanup_old_files
                     cleanup_old_files()

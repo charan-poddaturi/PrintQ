@@ -320,7 +320,8 @@ def process_auto_collect(conn: sqlite3.Connection):
             continue
         job_data = res.json() or {}
         cur_status = job_data.get("status")
-        if cur_status in ("collected", "cancelled", "failed"):
+        if cur_status in ("collected", "cancelled", "failed") or job_data.get("is_delivery"):
+            # A delivery is handed over by the shop owner with the customer's code, never by this app. Stop tracking it.
             with _DB_LOCK:
                 conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
                 conn.commit()
@@ -403,7 +404,7 @@ def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.4.0"
+AGENT_VERSION = "1.4.1"
 _last_heartbeat = 0.0
 _cached_printer_info: list[dict] = []
 _last_printer_scan = 0.0

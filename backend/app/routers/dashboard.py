@@ -22,6 +22,7 @@ from app import agentkeys
 from app import printers as printer_logic
 from app import push
 from app.cleanup import all_files_deleted
+from app import delivery as delivery_rules
 from app.delivery import amount_due, release_if_paid
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures, get_client_ip
@@ -255,7 +256,7 @@ def _refuse_if_files_deleted(db: Session, job: Job) -> None:
 
 VALID_STATUSES = {
     "uploaded", "awaiting_payment", "queued", "printing", "printed",
-    "ready", "collected", "failed", "cancelled", "done", "error",
+    "ready", "out_for_delivery", "collected", "failed", "cancelled", "done", "error",
 }
 
 
@@ -307,6 +308,101 @@ def update_job_status(
     finish_idempotent(claim, 200, out)
     db.commit()
     push.notify_ready(job, shop, old_status)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# PATCH "/jobs/{job_id}/delivery" — take a printed delivery out, and hand it over with the customer's code
+# ---------------------------------------------------------------------------
+
+DELIVERY_NOT_ONE_MESSAGE = "This is not a delivery order."
+DELIVERY_PRINT_FIRST_MESSAGE = "Print it first, then take it out for delivery."
+DELIVERY_WAITING_MESSAGE = "This order is still waiting for the customer's payment."
+DELIVERY_UNPAID_MESSAGE = "Mark the payment received first. Delivery orders are paid before they are handed over."
+DELIVERY_CODE_MESSAGE = (
+    "That code is not right. Ask the customer for the 4-digit handover code on their phone, "
+    "or choose \"Customer has no code\"."
+)
+
+
+@router.patch("/jobs/{job_id}/delivery")
+def update_delivery(
+    job_id: int,
+    body: dict,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """action "out": the printed order leaves the shop (the customer gets a buzz).
+    action "delivered": handed over. The owner types the 4-digit code the customer says (or says the customer has none);
+    the code itself is never sent to the owner. Commission is earned now, on the print amount only."""
+    shop = _require_shop(current_user, db)
+    idem_key = extract_idempotency_key(request)
+    req_hash = canonical_request_hash({"job_id": job_id, **body})
+    claim = claim_idempotent(db, f"dash_delivery:{shop.id}:{job_id}", idem_key, req_hash)
+    if claim.replay is not None:
+        return claim.replay
+    job = db.query(Job).filter(Job.id == job_id, Job.shop_id == shop.id).first()
+    if not job:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    def refuse(code: int, message: str):
+        db.rollback()
+        raise HTTPException(status_code=code, detail=message)
+
+    action = body.get("action")
+    if action not in ("out", "delivered"):
+        refuse(422, 'action must be "out" or "delivered"')
+    if not job.is_delivery:
+        refuse(409, DELIVERY_NOT_ONE_MESSAGE)
+    old_status = job.status
+    if job.status in ("cancelled", "failed"):
+        refuse(409, f"This order is {job.status}.")
+
+    handover = None
+    if action == "out":
+        if job.status != "out_for_delivery":
+            if job.status == "awaiting_payment":
+                refuse(409, DELIVERY_WAITING_MESSAGE)
+            if job.status not in ("printed", "ready"):
+                refuse(409, DELIVERY_PRINT_FIRST_MESSAGE if job.status != "collected" else "This order is already delivered.")
+            new_status = "out_for_delivery"
+        else:
+            new_status = None                      # tapped twice: nothing to change
+    else:
+        if job.status != "collected":
+            if job.status == "awaiting_payment":
+                refuse(409, DELIVERY_WAITING_MESSAGE)
+            if job.status not in ("printed", "ready", "out_for_delivery"):
+                refuse(409, DELIVERY_PRINT_FIRST_MESSAGE)
+            if job.payment_status != "paid":
+                refuse(409, DELIVERY_UNPAID_MESSAGE)
+            if job.delivery_code and body.get("skip_code") is not True:
+                if not delivery_rules.code_matches(job, body.get("code")):
+                    refuse(422, DELIVERY_CODE_MESSAGE)
+                handover = "code"
+            else:
+                handover = "skipped"
+            new_status = "collected"
+        else:
+            new_status = None                      # already delivered: nothing to change
+
+    if new_status is not None:
+        from app.commission import sync_job_commission_on_status_change
+        sync_job_commission_on_status_change(job, new_status, db)
+        job.status = new_status
+        job.updated_at = datetime.utcnow()
+        detail = {"from": old_status, "to": new_status, "delivery": True}
+        if handover:
+            detail["handover"] = handover
+        db.add(AuditLog(shop_id=job.shop_id, user_id=current_user.id, job_id=job.id, action="status_change", detail=json.dumps(detail)))
+        db.flush()
+    out = _job_summary(job, db)
+    finish_idempotent(claim, 200, out)
+    db.commit()
+    if new_status is not None:
+        push.notify_ready(job, shop, old_status)
     return out
 
 
@@ -470,7 +566,13 @@ def _ist_day(moment: datetime) -> date:
 
 
 def _money(jobs: list) -> dict:
-    return {"count": len(jobs), "amount": round(sum(j.total_price or 0 for j in jobs), 2)}
+    """What customers really paid (or still owe): the print price plus any delivery fee."""
+    return {"count": len(jobs), "amount": round(sum(amount_due(j) for j in jobs), 2)}
+
+
+def _delivery_fees(jobs: list) -> dict:
+    fees = [j for j in jobs if j.is_delivery]
+    return {"count": len(fees), "amount": round(sum(float(j.delivery_fee or 0.0) for j in fees), 2)}
 
 
 def _is_owed(job: Job) -> bool:
@@ -499,11 +601,12 @@ def today_report(current_user: User = Depends(get_current_user), db: Session = D
         "cash": _money([j for j in received if j.payment_method == "cash"]),
         "upi": _money([j for j in received if j.payment_method == "upi"]),
         "other": _money([j for j in received if j.payment_method not in ("cash", "upi")]),
+        "delivery_fees": _delivery_fees(received),
         "unpaid": {
             **_money(owed),
             "orders": [
                 {"id": j.id, "token": j.token, "customer_name": j.customer_name, "total_price": j.total_price,
-                 "status": j.status, "payment_status": j.payment_status}
+                 "amount_due": amount_due(j), "is_delivery": bool(j.is_delivery), "status": j.status, "payment_status": j.payment_status}
                 for j in owed
             ],
         },
@@ -540,20 +643,21 @@ def daily_report(
     def row(day: date) -> dict:
         return daily.setdefault(day.isoformat(), {
             "date": day.isoformat(), "jobs_count": 0, "pages_count": 0, "revenue": 0.0,
-            "cash": 0.0, "upi": 0.0, "unpaid": 0.0, "jobs_by_status": {},
+            "cash": 0.0, "upi": 0.0, "unpaid": 0.0, "delivery_fees": 0.0, "jobs_by_status": {},
         })
 
     for job in jobs:
         d = row(_ist_day(job.created_at))
         d["jobs_count"] += 1
         d["pages_count"] += job.total_pages
-        d["revenue"] = round(d["revenue"] + job.total_price, 2)
+        d["revenue"] = round(d["revenue"] + amount_due(job), 2)
         d["jobs_by_status"][job.status] = d["jobs_by_status"].get(job.status, 0) + 1
         if _is_owed(job):
-            d["unpaid"] = round(d["unpaid"] + job.total_price, 2)
+            d["unpaid"] = round(d["unpaid"] + amount_due(job), 2)
         elif job.payment_status == "paid" and job.status != "cancelled" and job.payment_method in ("cash", "upi"):
             paid = row(_ist_day(job.paid_at or job.created_at))     # money counts on the day it arrived
-            paid[job.payment_method] = round(paid[job.payment_method] + job.total_price, 2)
+            paid[job.payment_method] = round(paid[job.payment_method] + amount_due(job), 2)
+            paid["delivery_fees"] = round(paid["delivery_fees"] + float(job.delivery_fee or 0.0), 2)
 
     return sorted(daily.values(), key=lambda x: x["date"])
 
@@ -1479,7 +1583,7 @@ def dashboard_download_pdf(
 # ---------------------------------------------------------------------------
 
 DASHBOARD_VALID_STATUSES = {
-    "queued", "printing", "printed", "ready", "collected", "cancelled", "failed"
+    "queued", "printing", "printed", "ready", "out_for_delivery", "collected", "cancelled", "failed"
 }
 
 

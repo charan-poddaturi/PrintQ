@@ -404,6 +404,7 @@
     <div id="stalled-jobs-banner"></div>
     <div id="outbox-banner"></div>
     <div id="queue-alert"></div>
+    <div id="delivery-board"></div>
     <div class="table-wrap">
       <table id="queue-table">
         <thead>
@@ -874,6 +875,7 @@
   }
 
   function buildWaUrl(j) {
+    if (j.is_delivery) return '';     // the pick-up text ("ready for pickup") would be wrong; the customer is buzzed when it is out for delivery
     const waPhone = (j.customer_phone || '').replace(/\D/g, '');
     if (waPhone.length < 10) return '';
     const amt = Number(j.total_price ?? j.price ?? 0).toFixed(2);
@@ -924,7 +926,7 @@
   }
 
   /* ── Status badge ── */
-  function statusBadge(status) {
+  function statusBadge(status, job) {
     const map = {
       uploaded:  'grey',
       cancelled: 'grey',
@@ -933,11 +935,14 @@
       printing:  'amber',
       printed:   'green',
       ready:     'green',
+      out_for_delivery: 'amber',
       collected: 'dkgreen',
       failed:    'red'
     };
     const cls = 'badge-' + (map[status] || 'grey');
-    const label = status === 'awaiting_payment' ? 'Waiting for payment' : status;
+    let label = status === 'awaiting_payment' ? 'Waiting for payment' : status;
+    if (status === 'out_for_delivery') label = 'Out for delivery';
+    if (status === 'collected' && job && job.is_delivery) label = 'Delivered';
     return `<span class="badge ${cls}">${esc(label)}</span>`;
   }
 
@@ -1237,7 +1242,81 @@
     </div>`;
   }
 
+  /* ── Delivery board: printed delivery orders grouped by place, with Out for delivery / Delivered ── */
+  const DELIVERY_BOARD_STATUSES = ['printed', 'ready', 'out_for_delivery'];
+
+  function renderDeliveryBoard(allJobs) {
+    const board = document.getElementById('delivery-board');
+    if (!board) return;
+    const typed = {};
+    board.querySelectorAll('input[data-dcode]').forEach(i => { if (i.value) typed[i.dataset.dcode] = i.value; });
+    const mine = allJobs.filter(j => j.is_delivery && DELIVERY_BOARD_STATUSES.includes(j.status));
+    if (!mine.length) { board.dataset.sig = ''; board.innerHTML = ''; return; }
+    const byPlace = new Map();
+    mine.forEach(j => { const k = j.delivery_place || '—'; if (!byPlace.has(k)) byPlace.set(k, []); byPlace.get(k).push(j); });
+    const html = [...byPlace.entries()].map(([place, list]) => `
+      <div style="padding:8px 0;">
+        <div style="font-weight:700;color:var(--indigo-dark);">🛵 ${esc(place)} · ${list.length} order${list.length === 1 ? '' : 's'}</div>
+        ${list.map(j => {
+          const phone = String(j.customer_phone || '').replace(/[^0-9+]/g, '');
+          return `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--grey-200);">
+            <span>
+              <strong>${esc(j.token)}</strong> ${esc(j.customer_name || '')} · ${esc(j.delivery_room || '')}
+              · <a href="tel:${esc(phone)}">${esc(j.customer_phone || '')}</a>
+              · ₹${esc(Number(j.amount_due || 0).toFixed(2))} paid
+              ${j.status === 'out_for_delivery' ? '<span class="badge badge-amber">Out for delivery</span>' : '<span class="badge badge-green">Printed</span>'}
+            </span>
+            <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              ${j.status === 'out_for_delivery' ? '' : `<button class="btn btn-sm btn-secondary" onclick="deliveryOut(${Number(j.id)})">🛵 Out for delivery</button>`}
+              <input data-dcode="${Number(j.id)}" inputmode="numeric" maxlength="4" placeholder="Code" aria-label="Handover code from the customer" style="width:72px;padding:5px 8px;border:1px solid var(--grey-300);border-radius:6px;">
+              <button class="btn btn-sm btn-primary" onclick="deliveryDelivered(${Number(j.id)}, false)">✅ Delivered</button>
+              <button class="btn btn-sm btn-secondary" onclick="deliveryDelivered(${Number(j.id)}, true)" title="Hand over without a code">No code</button>
+            </span>
+          </div>`;
+        }).join('')}
+      </div>`).join('');
+    if (board.dataset.sig !== html) {
+      board.dataset.sig = html;
+      board.innerHTML = `<div class="card" style="margin-bottom:14px;"><div class="card-title">🛵 To deliver</div>${html}</div>`;
+      board.querySelectorAll('input[data-dcode]').forEach(i => { if (typed[i.dataset.dcode]) i.value = typed[i.dataset.dcode]; });
+    }
+  }
+
+  async function deliveryAction(jobId, body, label, nextStatus) {
+    try {
+      const r = await runOrQueueAction(
+        'PATCH', `/api/dashboard/jobs/${jobId}/delivery`, body, label,
+        () => { const j = queueData.find(x => x.id === jobId); if (j) { j.status = nextStatus; renderQueue(queueData); } }
+      );
+      if (r.ok) fetchQueue();
+    } catch(e) {
+      showAlert('queue-alert', e.message, 'error');
+    }
+  }
+
+  window.deliveryOut = function (jobId) {
+    return deliveryAction(jobId, { action: 'out' }, `Out for delivery #${jobId}`, 'out_for_delivery');
+  };
+
+  window.deliveryDelivered = function (jobId, noCode) {
+    const j = queueData.find(x => x.id === jobId);
+    const token = j ? j.token : jobId;
+    if (noCode) {
+      if (!confirm(`Hand over Token ${token} without the customer's code?`)) return;
+      return deliveryAction(jobId, { action: 'delivered', skip_code: true }, `Delivered #${jobId}`, 'collected');
+    }
+    const input = document.querySelector(`input[data-dcode="${Number(jobId)}"]`);
+    const code = input ? input.value.trim() : '';
+    if (!/^[0-9]{4}$/.test(code)) {
+      showAlert('queue-alert', `Token ${token}: type the 4-digit code the customer tells you, or tap "No code".`, 'error');
+      return;
+    }
+    return deliveryAction(jobId, { action: 'delivered', code }, `Delivered #${jobId}`, 'collected');
+  };
+
   function renderQueue(allJobs) {
+    renderDeliveryBoard(allJobs);
     const unpaidCount = allJobs.filter(j => j.payment_status !== 'paid' && j.status !== 'cancelled').length;
     const filterBtn = document.getElementById('btn-unpaid-filter');
     if (filterBtn) filterBtn.textContent = `🔴 Unpaid (${unpaidCount})`;
@@ -1279,7 +1358,7 @@
               <option value="2"${prio === 2 ? ' selected' : ''}>⚡ Urgent</option>
             </select>
           </td>
-          <td>${statusBadge(j.status)}${j.waiting_reason ? `<div class="waiting-note">⏳ Waiting: ${esc(j.waiting_reason)}</div>` : ''}</td>
+          <td>${statusBadge(j.status, j)}${j.waiting_reason ? `<div class="waiting-note">⏳ Waiting: ${esc(j.waiting_reason)}</div>` : ''}</td>
           <td>
             <div class="actions-cell">
               <button class="btn btn-sm btn-secondary" onclick="openJobModal(${j.id})" title="View Files &amp; Options">👁 Details</button>
@@ -1288,7 +1367,7 @@
                 ? `<button class="btn btn-sm btn-secondary" onclick="triggerReprint(${j.id})" title="Reprint">🔁 Reprint</button>`
                 : ''}
               <button class="btn btn-sm btn-secondary" onclick="patchStatus(${j.id},'ready')" title="Mark Ready">✅ Ready</button>
-              <button class="btn btn-sm btn-secondary" onclick="patchStatus(${j.id},'collected')" title="Collected">📦 Collected</button>
+              ${j.is_delivery ? '' : `<button class="btn btn-sm btn-secondary" onclick="patchStatus(${j.id},'collected')" title="Collected">📦 Collected</button>`}
               ${waLink}
               <button class="btn btn-sm" onclick="patchStatus(${j.id},'cancelled')"
                 style="background:#fff;color:var(--red);border-color:var(--red);" title="Cancel">✕ Cancel</button>
@@ -1428,7 +1507,7 @@
           <span>Delivery fee: <b>₹${Number(j.delivery_fee || 0).toFixed(2)}</b></span>
           <span>Customer pays: <b>₹${Number(j.amount_due || 0).toFixed(2)}</b></span>` : ''}
           <span>Payment: <b style="text-transform:capitalize;">${esc(j.payment_method)} (${esc(j.payment_status)})</b></span>
-          <span>Status: ${statusBadge(j.status)}</span>
+          <span>Status: ${statusBadge(j.status, j)}</span>
           <span>Attempt: <b>#${esc(j.print_attempt || 1)}</b></span>
         </div>
         ${j.notes ? `<div class="alert alert-info">Customer Note: ${esc(j.notes)}</div>` : ''}
@@ -1873,12 +1952,14 @@
       const rs = v => '₹' + Number(v || 0).toFixed(2);
       const card = (label, m) => `<div class="stat-card"><div class="stat-val">${rs(m.amount)}</div><div class="stat-label">${label} · ${m.count} order${m.count === 1 ? '' : 's'}</div></div>`;
       stats.innerHTML = card('💵 Cash received', d.cash) + card('📲 UPI received', d.upi)
-        + (d.other.count ? card('Other', d.other) : '') + card('🔴 Not paid yet', d.unpaid);
+        + (d.other.count ? card('Other', d.other) : '')
+        + (d.delivery_fees && d.delivery_fees.count ? card('🛵 Delivery fees (already in the totals)', d.delivery_fees) : '')
+        + card('🔴 Not paid yet', d.unpaid);
       const rows = d.unpaid.orders.map(o => `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--grey-200);">
-          <span><strong>${esc(o.token)}</strong> ${esc(o.customer_name)} · ${rs(o.total_price)} · ${esc(o.status)}</span>
+          <span><strong>${esc(o.token)}</strong> ${esc(o.customer_name)} · ${rs(o.amount_due ?? o.total_price)} · ${esc(o.status)}</span>
           <span style="display:flex;gap:6px;">
-            <button class="btn btn-sm btn-secondary" onclick="payFromSummary(${Number(o.id)},'cash')">💵 Cash</button>
+            ${o.is_delivery ? '' : `<button class="btn btn-sm btn-secondary" onclick="payFromSummary(${Number(o.id)},'cash')">💵 Cash</button>`}
             <button class="btn btn-sm btn-secondary" onclick="payFromSummary(${Number(o.id)},'upi')">📲 UPI</button>
           </span>
         </div>`).join('');
@@ -1912,10 +1993,12 @@
       const totalJobs    = rows.reduce((s, r) => s + (r.jobs_count ?? r.jobs ?? 0), 0);
       const totalPages   = rows.reduce((s, r) => s + (r.pages_count ?? r.pages ?? 0), 0);
       const totalRevenue = rows.reduce((s, r) => s + (Number(r.revenue) || 0), 0);
+      const totalFees    = rows.reduce((s, r) => s + (Number(r.delivery_fees) || 0), 0);
       document.getElementById('stats-row').innerHTML = `
         <div class="stat-card"><div class="stat-val">${totalJobs}</div><div class="stat-label">Total Jobs (30d)</div></div>
         <div class="stat-card"><div class="stat-val">${totalPages}</div><div class="stat-label">Pages Printed</div></div>
         <div class="stat-card"><div class="stat-val">₹${totalRevenue.toFixed(0)}</div><div class="stat-label">Revenue (30d)</div></div>
+        ${totalFees > 0 ? `<div class="stat-card"><div class="stat-val">₹${totalFees.toFixed(0)}</div><div class="stat-label">Delivery fees (30d, in revenue)</div></div>` : ''}
       `;
 
       if (!rows.length) {

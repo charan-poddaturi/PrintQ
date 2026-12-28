@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     # Files of a collected or cancelled order are deleted this many minutes after it finishes (0 = right away).
     # The wait lets the shop undo a wrong tap. Orders that never finish keep their files AUTO_DELETE_HOURS.
     FINISHED_DELETE_MINUTES: int = 10
+    # A delivery order is paid before it prints. If nobody pays (or says they paid) within this many minutes it is cancelled.
+    DELIVERY_UNPAID_EXPIRY_MINUTES: int = 120
+    # The room and handover code of a finished delivery are wiped this many hours after the order ends.
+    DELIVERY_DETAILS_KEEP_HOURS: int = 24
     BASE_URL: str = "http://localhost:8000"
     # The Windows app a shop PC runs (built by the "Build shop PC app" GitHub workflow). Each shop gets this zip with its own settings added.
     AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"

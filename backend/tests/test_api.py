@@ -5739,6 +5739,7 @@ _T2_ATTACKS = [
     ("PATCH", "/api/dashboard/jobs/{job_id}/status", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/status", {"status": "cancelled"}), (404,)),
     ("PATCH", "/api/dashboard/jobs/{job_id}/priority", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/priority", {"priority": 2}), (404,)),
     ("PATCH", "/api/dashboard/jobs/{job_id}/payment", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/payment", {"payment_status": "paid"}), (404,)),
+    ("PATCH", "/api/dashboard/jobs/{job_id}/delivery", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/delivery", {"action": "out"}), (404,)),
     ("POST", "/api/dashboard/jobs/{job_id}/print", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/print"), (404,)),
     ("POST", "/api/dashboard/jobs/{job_id}/reprint", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/reprint"), (404,)),
     ("GET", "/api/dashboard/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/files/{w['b']['public_id']}/pdf"), (404,)),
@@ -6584,3 +6585,317 @@ def test_the_customer_and_owner_pages_know_about_delivery_and_say_it_in_telugu_a
         assert f"'{text}':" in words, text
     for el in ("Payment received", "Waiting for payment", "delivery_place", "delivery_room", "amount_due", "awaiting_payment"):
         assert el in dash, el
+
+
+# ===========================================================================
+# Delivery stage 1c: handover code, out for delivery -> delivered, safety nets, expiry, privacy, closing report
+# ===========================================================================
+
+def _dlv_paid_ready(d, *, room="Block C 12", phone="9876500222", name="Rita"):
+    """A delivery order that is paid and printed (status ready): the shop is about to take it out."""
+    out = _dlv_order(d["shop"], {"place_id": d["places"]["Boys Hostel"], "room": room}, name=name, phone=phone).json()
+    jid = out["job_id"]
+    pay = requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/payment", headers=d["auth"], json={"payment_status": "paid", "payment_method": "upi"}, timeout=15)
+    assert pay.status_code == 200, pay.text
+    ready = requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=d["auth"], json={"status": "ready"}, timeout=15)
+    assert ready.status_code == 200, ready.text
+    return {"id": jid, "token": out["token"], "phone": phone}
+
+
+def _deliver(d, jid, **body):
+    return requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/delivery", headers=d["auth"], json=body, timeout=15)
+
+
+def _my_order(shop: dict, token: str, phone: str) -> list:
+    r = requests.post(f"{BASE}/s/{shop['slug']}/my-orders", json={"orders": [{"token": token, "phone": phone}]}, timeout=15)
+    assert r.status_code == 200, r.text
+    return r.json()["orders"]
+
+
+def _ledger_rows(job_id: int) -> list:
+    from app.models import CommissionLedger
+    db = _Session()
+    try:
+        return [(r.gross_amount, r.commission_amount, r.status) for r in db.query(CommissionLedger).filter(CommissionLedger.job_id == job_id).all()]
+    finally:
+        db.close()
+
+
+def _db_update_job(job_id: int, **changes):
+    from app.models import Job
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update(changes)
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_a_delivery_order_has_a_handover_code_that_only_its_customer_can_see():
+    d = _delivery_shop("hcode")
+    shop = d["shop"]
+    o = _dlv_paid_ready(d)
+    code = _db_job(o["id"])["delivery_code"]
+    assert code and len(code) == 4 and code.isdigit(), code
+    # the customer, who knows the phone number of the order
+    mine = _my_order(shop, o["token"], o["phone"])
+    assert len(mine) == 1 and mine[0]["delivery_code"] == code
+    assert _my_order(shop, o["token"], "9000000000") == [], "someone who only guessed the token gets nothing"
+    # nobody else ever sees it: the public tracker, the owner's lists and details, the shop PC app
+    pub = requests.get(f"{BASE}/s/{shop['slug']}/jobs/{o['token']}/status", timeout=15).json()
+    assert "delivery_code" not in pub and "delivery_room" not in pub
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=d["auth"], timeout=15).json()["jobs"]
+    assert all("delivery_code" not in j for j in q)
+    det = requests.get(f"{BASE}/api/dashboard/queue/{o['id']}", headers=d["auth"], timeout=15).json()
+    assert "delivery_code" not in det
+    agent_view = requests.get(f"{BASE}/api/jobs/{o['id']}", headers={"X-API-Key": shop["key"]}, timeout=15).json()
+    assert "delivery_code" not in agent_view and "delivery_room" not in agent_view
+    # a pick-up order has no code at all
+    pickup = _dlv_order(shop, None, phone="9876500333").json()
+    assert _db_job(pickup["job_id"])["delivery_code"] is None
+    assert _my_order(shop, pickup["token"], "9876500333")[0]["delivery_code"] is None
+
+
+def test_the_owner_takes_a_printed_delivery_out_and_marks_it_delivered_with_the_customers_code():
+    d = _delivery_shop("hflow")
+    o = _dlv_paid_ready(d)
+    code = _db_job(o["id"])["delivery_code"]
+    wrong = "0000" if code != "0000" else "1111"
+
+    out = _deliver(d, o["id"], action="out")
+    assert out.status_code == 200 and out.json()["status"] == "out_for_delivery", out.text
+    assert "delivery_code" not in out.json(), "the owner must not be able to read the code, only to type what the customer says"
+    assert _deliver(d, o["id"], action="out").json()["status"] == "out_for_delivery", "tapping twice does no harm"
+
+    for body in ({"action": "delivered", "code": wrong}, {"action": "delivered"}, {"action": "delivered", "code": "12"}, {"action": "delivered", "code": 1234}):
+        r = _deliver(d, o["id"], **body)
+        assert r.status_code == 422, (body, r.text)
+        assert _db_job(o["id"])["status"] == "out_for_delivery", "a wrong code changes nothing"
+    assert _ledger_rows(o["id"]) == [], "no commission before it is really delivered"
+
+    done = _deliver(d, o["id"], action="delivered", code=code)
+    assert done.status_code == 200 and done.json()["status"] == "collected", done.text
+    assert _ledger_rows(o["id"]) == [(1.5, round(1.5 * 5.0 / 100, 2), "pending")], "commission on the print amount only, once"
+    again = _deliver(d, o["id"], action="delivered", code=code)
+    assert again.status_code == 200 and again.json()["status"] == "collected"
+    assert len(_ledger_rows(o["id"])) == 1, "delivering twice must not earn commission twice"
+    # the customer's page says delivered
+    assert _my_order(d["shop"], o["token"], o["phone"])[0]["status"] == "collected"
+
+
+def test_the_delivery_buttons_refuse_what_makes_no_sense():
+    d = _delivery_shop("hrules")
+    shop = d["shop"]
+    boys = d["places"]["Boys Hostel"]
+    # waiting for payment: nothing to take out
+    waiting = _dlv_order(shop, {"place_id": boys, "room": "Block A 1"}).json()
+    assert _deliver(d, waiting["job_id"], action="out").status_code == 409
+    assert _deliver(d, waiting["job_id"], action="delivered", skip_code=True).status_code == 409
+    assert _db_job(waiting["job_id"])["status"] == "awaiting_payment"
+    # paid but not printed yet
+    queued = _dlv_order(shop, {"place_id": boys, "room": "Block A 2"}).json()
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{queued['job_id']}/payment", headers=d["auth"], json={"payment_status": "paid"}, timeout=15).status_code == 200
+    refused = _deliver(d, queued["job_id"], action="out")
+    assert refused.status_code == 409 and "print" in refused.json()["detail"].lower()
+    # a pick-up order is not a delivery
+    pickup = _dlv_order(shop, None, phone="9876500444").json()
+    assert _deliver(d, pickup["job_id"], action="out").status_code == 409
+    # an order the shop forced through without payment can never be marked delivered
+    forced = _dlv_order(shop, {"place_id": boys, "room": "Block A 3"}).json()
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{forced['job_id']}/status", headers=d["auth"], json={"status": "ready"}, timeout=15).status_code == 200
+    unpaid = _deliver(d, forced["job_id"], action="delivered", skip_code=True)
+    assert unpaid.status_code == 409 and "payment" in unpaid.json()["detail"].lower()
+    # a cancelled order cannot be delivered
+    o = _dlv_paid_ready(d, room="Block A 4", phone="9876500555")
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{o['id']}/status", headers=d["auth"], json={"status": "cancelled"}, timeout=15).status_code == 200
+    assert _deliver(d, o["id"], action="out").status_code == 409
+    # junk
+    ok = _dlv_paid_ready(d, room="Block A 5", phone="9876500666")
+    assert _deliver(d, ok["id"], action="fly").status_code == 422
+    assert _deliver(d, ok["id"]).status_code == 422
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{ok['id']}/delivery", json={"action": "out"}, timeout=15).status_code == 401
+    # when the customer cannot find the code the owner can still hand over, straight from "ready"
+    done = _deliver(d, ok["id"], action="delivered", skip_code=True)
+    assert done.status_code == 200 and done.json()["status"] == "collected"
+    # taking it back out of "out for delivery" (a wrong tap) works through the normal status buttons
+    back = _dlv_paid_ready(d, room="Block A 6", phone="9876500777")
+    assert _deliver(d, back["id"], action="out").status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{back['id']}/status", headers=d["auth"], json={"status": "ready"}, timeout=15).json()["status"] == "ready"
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{back['id']}/status", headers=d["auth"], json={"status": "out_for_delivery"}, timeout=15).status_code == 200
+
+
+def test_the_shop_pc_app_can_never_mark_a_delivery_order_collected():
+    d = _delivery_shop("hagent")
+    shop = d["shop"]
+    o = _dlv_paid_ready(d)
+    key = {"X-API-Key": shop["key"]}
+    seen = requests.get(f"{BASE}/api/jobs/{o['id']}", headers=key, timeout=15).json()
+    assert seen["is_delivery"] is True and "delivery_room" not in seen
+    auto = requests.patch(f"{BASE}/api/jobs/{o['id']}/status", headers=key, json={"status": "collected", "agent_note": "Auto-collected by PrintQ Agent"}, timeout=15)
+    assert auto.status_code == 200 and auto.json()["status"] == "ready", "old shop PC apps still try this: it is ignored, not an error"
+    assert _db_job(o["id"])["status"] == "ready"
+    assert _ledger_rows(o["id"]) == []
+    # a pick-up order is collected by the shop PC as always
+    pickup = _dlv_order(shop, None, phone="9876500888").json()
+    plain = requests.patch(f"{BASE}/api/jobs/{pickup['job_id']}/status", headers=key, json={"status": "collected"}, timeout=15)
+    assert plain.status_code == 200 and plain.json()["status"] == "collected"
+
+
+def test_the_customer_is_buzzed_when_the_delivery_leaves_and_never_told_to_collect(monkeypatch):
+    import json as _json
+    from types import SimpleNamespace
+    from app import push
+    sent = []
+    monkeypatch.setattr(push, "webpush", lambda **kw: sent.append(_json.loads(kw["data"])))
+
+    class _Inline:
+        def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(push.threading, "Thread", _Inline)
+    shop = SimpleNamespace(name="Campus Print", slug="campus")
+    sub = lambda lang: _json.dumps({"endpoint": "https://fcm.googleapis.com/fcm/send/x", "keys": {"p256dh": "a", "auth": "b"}, "lang": lang})
+    job = lambda status, delivery, lang="en": SimpleNamespace(status=status, is_delivery=delivery, push_subscription=sub(lang), token="A-007")
+
+    push.notify_ready(job("ready", False), shop, "printed")
+    assert len(sent) == 1 and "collect" in sent[0]["body"].lower(), "pick-up orders: buzz when ready, as before"
+    sent.clear()
+    push.notify_ready(job("ready", True), shop, "printed")
+    assert sent == [], "a printed delivery is not 'ready to collect': nothing to tell the customer yet"
+    push.notify_ready(job("out_for_delivery", True), shop, "ready")
+    assert len(sent) == 1
+    assert "collect" not in sent[0]["body"].lower() and "A-007" in sent[0]["body"] and "way" in sent[0]["title"].lower(), sent
+    sent.clear()
+    push.notify_ready(job("out_for_delivery", True), shop, "out_for_delivery")
+    assert sent == [], "no second buzz for the same change"
+    for lang in ("te", "hi"):
+        push.notify_ready(job("out_for_delivery", True, lang), shop, "ready")
+    assert len(sent) == 2 and all(m["title"] and m["title"] != push._MESSAGES["en"][0] for m in sent)
+    assert not any("way" in m["title"].lower() for m in sent), "the Telugu and Hindi buzz are really translated"
+
+
+def test_delivery_orders_nobody_pays_for_are_cancelled_after_two_hours_and_their_files_go():
+    from datetime import datetime, timedelta
+    from app import cleanup
+    from app.models import AuditLog
+    d = _delivery_shop("hexp")
+    shop, boys = d["shop"], d["places"]["Boys Hostel"]
+    old = datetime.utcnow() - timedelta(hours=3)
+
+    def order(room, phone):
+        return _dlv_order(shop, {"place_id": boys, "room": room}, phone=phone).json()
+
+    fresh = order("Block B 1", "9876501001")
+    stale = order("Block B 2", "9876501002")
+    claimed = order("Block B 3", "9876501003")
+    paid = order("Block B 4", "9876501004")
+    pickup = _dlv_order(shop, None, phone="9876501005").json()
+    assert requests.post(f"{BASE}/s/{shop['slug']}/jobs/{claimed['token']}/pay-intent", json={"method": "upi", "phone": "9876501003", "utr": "123456789012"}, timeout=15).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{paid['job_id']}/payment", headers=d["auth"], json={"payment_status": "paid"}, timeout=15).status_code == 200
+    _db_update_job(fresh["job_id"], created_at=datetime.utcnow() - timedelta(minutes=100))
+    for o in (stale, claimed, paid, pickup):
+        _db_update_job(o["job_id"], created_at=old)
+
+    assert cleanup.expire_unpaid_delivery_orders() >= 1
+    status = lambda o: _db_job(o["job_id"])["status"]
+    assert status(stale) == "cancelled"
+    assert status(fresh) == "awaiting_payment", "still inside the two hours"
+    assert status(claimed) == "awaiting_payment", "the customer says they paid: the owner decides, we never cancel that"
+    assert status(paid) == "queued"
+    assert status(pickup) != "cancelled", "pick-up orders are never touched"
+    assert cleanup.expire_unpaid_delivery_orders() == 0, "nothing left to cancel"
+
+    db = _Session()
+    try:
+        notes = [r.detail for r in db.query(AuditLog).filter(AuditLog.job_id == stale["job_id"], AuditLog.action == "status_change")]
+    finally:
+        db.close()
+    assert any("not paid in time" in (n or "") for n in notes), notes
+    # the customer's page says why
+    assert requests.get(f"{BASE}/s/{shop['slug']}/jobs/{stale['token']}/status", timeout=15).json()["status"] == "cancelled"
+    # its files do not wait for the 24-hour sweep: the normal finished-order sweep takes them
+    _db_update_job(stale["job_id"], updated_at=datetime.utcnow() - timedelta(minutes=11))
+    cleanup.cleanup_finished_files()
+    from app.cleanup import files_deleted
+    db = _Session()
+    try:
+        assert files_deleted(db, stale["job_id"]) is True
+        assert files_deleted(db, fresh["job_id"]) is False
+    finally:
+        db.close()
+
+
+def test_the_room_and_code_are_wiped_a_day_after_the_delivery_is_over():
+    from datetime import datetime, timedelta
+    from app import cleanup
+    d = _delivery_shop("hpurge")
+    longago = datetime.utcnow() - timedelta(hours=25)
+    delivered = _dlv_paid_ready(d, room="Block P 1", phone="9876502001")
+    recent = _dlv_paid_ready(d, room="Block P 2", phone="9876502002")
+    on_way = _dlv_paid_ready(d, room="Block P 3", phone="9876502003")
+    cancelled = _dlv_paid_ready(d, room="Block P 4", phone="9876502004")
+    assert _deliver(d, delivered["id"], action="delivered", skip_code=True).status_code == 200
+    assert _deliver(d, recent["id"], action="delivered", skip_code=True).status_code == 200
+    assert _deliver(d, on_way["id"], action="out").status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{cancelled['id']}/status", headers=d["auth"], json={"status": "cancelled"}, timeout=15).status_code == 200
+    for o in (delivered, on_way, cancelled):
+        _db_update_job(o["id"], updated_at=longago)
+
+    assert cleanup.purge_delivery_details() >= 2
+    gone = lambda o: (_db_job(o["id"])["delivery_room"], _db_job(o["id"])["delivery_code"])
+    assert gone(delivered) == (None, None) and gone(cancelled) == (None, None)
+    assert gone(recent)[0] == "Block P 2" and gone(recent)[1], "the customer may still need it today"
+    assert gone(on_way)[0] == "Block P 3" and gone(on_way)[1], "still on its way: the address is still needed, however old"
+    row = _db_job(delivered["id"])
+    assert row["delivery_place"] == "Boys Hostel" and row["delivery_fee"] == 15.0, "the place and fee are not personal and the books need them"
+    assert cleanup.purge_delivery_details() == 0
+    # the customer's order list still works and still says delivered
+    assert _my_order(d["shop"], delivered["token"], delivered["phone"])[0]["status"] == "collected"
+    assert _my_order(d["shop"], delivered["token"], delivered["phone"])[0]["delivery_code"] is None
+
+
+def test_the_background_sweep_runs_the_delivery_clean_up():
+    import inspect
+    from app import main
+    src = inspect.getsource(main._start_cleanup_scheduler)
+    assert "expire_unpaid_delivery_orders" in src and "purge_delivery_details" in src
+
+
+def test_the_closing_report_counts_what_the_customer_really_paid_and_shows_the_delivery_fees():
+    d = _delivery_shop("hrep")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    o = _dlv_paid_ready(d)                                        # print 1.50 + delivery 15.00, paid by UPI
+    waiting = _dlv_order(shop, {"place_id": boys, "room": "Block R 9"}, phone="9876503001").json()   # 16.50 still to come
+    pickup = _dlv_order(shop, None, phone="9876503002").json()                                       # 1.50, unpaid, as before
+    today = requests.get(f"{BASE}/api/dashboard/reports/today", headers=auth, timeout=15).json()
+    assert today["upi"] == {"count": 1, "amount": 16.5}, today
+    assert today["delivery_fees"] == {"count": 1, "amount": 15.0}, today
+    assert today["unpaid"]["count"] == 2 and today["unpaid"]["amount"] == 18.0, today
+    by_token = {x["token"]: x for x in today["unpaid"]["orders"]}
+    assert by_token[waiting["token"]]["amount_due"] == 16.5 and by_token[pickup["token"]]["amount_due"] == 1.5
+    daily = requests.get(f"{BASE}/api/dashboard/reports/daily?days=1", headers=auth, timeout=15).json()
+    row = daily[-1]
+    assert row["upi"] == 16.5 and row["delivery_fees"] == 15.0 and row["unpaid"] == 18.0 and row["revenue"] == 34.5, row
+
+
+def test_the_owner_and_customer_pages_have_the_delivery_steps_and_say_them_in_telugu_and_hindi():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    words = (root / "i18n.js").read_text(encoding="utf-8")
+    dash = (root / "dashboard.html").read_text(encoding="utf-8")
+    for el in ("delivery_code", "out_for_delivery", "On its way to you", "Your handover code"):
+        assert el in page, el
+    for text in (
+        "On its way to you",
+        "Your handover code",
+        "Tell this code to the delivery person when you get your prints.",
+        "This order was cancelled. If you already paid, please talk to the shop.",
+    ):
+        assert f"'{text}':" in words, text
+        assert text in page, text
+    for el in ('id="delivery-board"', "out_for_delivery", "Out for delivery", "Delivered", "skip_code", "/delivery", "delivery_fees", "amount_due"):
+        assert el in dash, el
+    # delivery orders are never answered with the pick-up WhatsApp text ("ready for pickup")
+    assert "j.is_delivery" in dash[dash.index("function buildWaUrl"):dash.index("function maybeOpenOwnerWhatsapp")]

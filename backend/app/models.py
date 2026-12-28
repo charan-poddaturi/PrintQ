@@ -186,6 +186,7 @@ class Job(Base):
     delivery_place = Column(String, nullable=True)    # the place's name as the customer saw it when ordering
     delivery_room = Column(String, nullable=True)     # room, block or landmark the customer typed
     delivery_fee = Column(Float, nullable=False, default=0.0, server_default="0")   # the fee the customer agreed to, in rupees
+    delivery_code = Column(String, nullable=True)     # 4-digit handover code: only the customer sees it, the owner types what the customer says
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 

@@ -371,6 +371,8 @@ def list_shops(
             "plan": shop.plan,
             "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
             **_terms_out(shop),
+            "delivery_allowed": bool(shop.delivery_allowed),
+            "delivery_on": bool(shop.delivery_on),
             "pairing_code_active": active,
             "pairing_code_expires_at": shop.pairing_code_expires_at.isoformat() if active else None,
             "job_count": job_count,
@@ -406,6 +408,11 @@ def update_shop(
         changes["commission_pct"] = _valid_commission(body["commission_pct"])
     if "onboarding_fee" in body:
         changes["onboarding_fee"] = _valid_fee(body["onboarding_fee"])
+    if "delivery_allowed" in body:
+        allowed = _valid_flag(body["delivery_allowed"], "delivery_allowed")
+        changes["delivery_allowed"] = allowed
+        if not allowed:
+            changes["delivery_on"] = False         # taking delivery away stops it at once; the shop's places are kept
     if "onboarding_paid" in body:
         paid = _valid_flag(body["onboarding_paid"], "onboarding_paid")
         if not paid:
@@ -441,6 +448,8 @@ def update_shop(
         "plan": shop.plan,
         "plan_expiry": shop.plan_expiry.isoformat() if shop.plan_expiry else None,
         **_terms_out(shop),
+        "delivery_allowed": bool(shop.delivery_allowed),
+        "delivery_on": bool(shop.delivery_on),
     }
 
 

@@ -46,6 +46,8 @@ from app.idempotency import (
     finish_idempotent,
 )
 from app import file_handler
+from app import delivery as delivery_rules
+from app.models import DeliveryPlace
 
 router = APIRouter(prefix="/s/{shop_slug}", tags=["public"])
 
@@ -105,6 +107,7 @@ def _build_shop_config(shop: Shop, db: Session) -> dict:
         binding_options=binding_options,
         enable_chunked_upload=bool(settings.ENABLE_CHUNKED_UPLOAD),
         enable_offline_queue=bool(settings.ENABLE_OFFLINE_QUEUE),
+        delivery=delivery_rules.delivery_config(shop, db),
     )
 
 
@@ -932,6 +935,33 @@ def create_job(
             detail=f"Too many files. Max {max_files} allowed.",
         )
 
+    # Delivery: everything is checked before any uploaded file is attached, so a refused order leaves the files free to retry.
+    place = None
+    room = None
+    if body.delivery is not None:
+        if not delivery_rules.delivery_ready(shop, db):
+            db.rollback()
+            raise HTTPException(status_code=409, detail=delivery_rules.DELIVERY_OFF_MESSAGE)
+        pid = body.delivery.place_id
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            db.rollback()
+            raise HTTPException(status_code=422, detail=delivery_rules.PLACE_GONE_MESSAGE)
+        place = (
+            db.query(DeliveryPlace)
+            .filter(DeliveryPlace.id == pid, DeliveryPlace.shop_id == shop.id, DeliveryPlace.is_active == True)  # noqa: E712
+            .first()
+        )
+        if place is None:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=delivery_rules.PLACE_GONE_MESSAGE)
+        room = delivery_rules.clean_room(body.delivery.room)
+        if room is None:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=delivery_rules.ROOM_MESSAGE)
+        if not _norm_phone10(body.customer_phone):
+            db.rollback()
+            raise HTTPException(status_code=422, detail=delivery_rules.PHONE_MESSAGE)
+
     # Load pricing rules
     pricing_rules_orm = (
         db.query(PricingRule)
@@ -1016,8 +1046,9 @@ def create_job(
     commission_amount = round(total_price * shop.commission_pct / 100, 2)
     total_pages = sum(f.get("page_count", 0) for f in files_data)
 
-    # All customer jobs queue directly for printing; payment is settled at the shop counter
-    status_val = "queued"
+    # Pick-up orders queue directly for printing and are paid at the counter. A delivery order is paid by UPI FIRST:
+    # it waits (the shop PC never sees it) until the money is confirmed, then it is queued.
+    status_val = "awaiting_payment" if place is not None else "queued"
 
     # Generate token
     token = _generate_token(shop.id, db)
@@ -1033,9 +1064,13 @@ def create_job(
         total_pages=total_pages,
         total_price=total_price,
         commission_amount=commission_amount,
-        payment_method=body.payment_method,
+        payment_method="upi" if place is not None else body.payment_method,
         payment_status="unpaid",
         notes=body.notes,
+        is_delivery=place is not None,
+        delivery_place=place.name if place is not None else None,
+        delivery_room=room,
+        delivery_fee=round(float(place.fee or 0.0), 2) if place is not None else 0.0,
     )
     db.add(job)
     db.flush()
@@ -1097,6 +1132,7 @@ def create_job(
             "token": token,
             "customer_name": body.customer_name,
             "total_price": total_price,
+            "delivery_place": job.delivery_place,
         }),
         ip=client_ip,
     )
@@ -1110,6 +1146,11 @@ def create_job(
         "job_id": job.id,
         "total_price": total_price,
         "status": status_val,
+        "payment_status": job.payment_status,
+        "is_delivery": bool(job.is_delivery),
+        "delivery_place": job.delivery_place,
+        "delivery_fee": float(job.delivery_fee or 0.0),
+        "amount_due": delivery_rules.amount_due(job),
         **_tracking_numbers(db, shop.id, job),
     }
     finish_idempotent(claim, 200, resp_data)
@@ -1142,16 +1183,30 @@ def job_status(shop_slug: str, token: str, request: Request, db: Session = Depen
         payment_method=job.payment_method,
         total_price=float(job.total_price or 0.0),
         created_at=job.created_at,
+        is_delivery=bool(job.is_delivery),
+        delivery_place=job.delivery_place,
+        delivery_fee=float(job.delivery_fee or 0.0),
+        amount_due=delivery_rules.amount_due(job),
         **_tracking_numbers(db, shop.id, job),
     )
     etag_src = (
-        f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}"
+        f"{job.id}:{job.status}:{job.priority or 0}:{job.payment_status}:{job.payment_method}:{out.total_price:.2f}:{out.amount_due:.2f}"
         f":{out.queue_position}:{out.total_pages}:{out.files_count}"
     )
     etag = f'"{hashlib.sha256(etag_src.encode()).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})
     return JSONResponse(content=out.model_dump(mode="json"), headers={"ETag": etag, "Cache-Control": "private, no-store"})
+
+
+def job_upi_uri(shop, job) -> str:
+    """The UPI payment link for one order: the shop's UPI id, the FULL amount (print price + delivery fee) and the order number."""
+    return (
+        f"upi://pay?pa={urllib.parse.quote(shop.upi_id)}"
+        f"&pn={urllib.parse.quote(shop.name or 'PrintQ Shop')}"
+        f"&am={delivery_rules.amount_due(job):.2f}&cu=INR"
+        f"&tn={urllib.parse.quote(f'PrintQ-{job.token}')}"
+    )
 
 
 @router.get("/jobs/{token}/upi-qr.svg")
@@ -1174,13 +1229,7 @@ def job_upi_qr_svg(shop_slug: str, token: str, request: Request, db: Session = D
     import qrcode
     import qrcode.image.svg
 
-    amt = f"{float(job.total_price or 0.0):.2f}"
-    upi_uri = (
-        f"upi://pay?pa={urllib.parse.quote(shop.upi_id)}"
-        f"&pn={urllib.parse.quote(shop.name or 'PrintQ Shop')}"
-        f"&am={amt}&cu=INR"
-        f"&tn={urllib.parse.quote(f'PrintQ-{job.token}')}"
-    )
+    upi_uri = job_upi_uri(shop, job)
     img = qrcode.make(upi_uri, image_factory=qrcode.image.svg.SvgPathImage, border=2)
     buf = io.BytesIO()
     img.save(buf)
@@ -1281,6 +1330,10 @@ def customer_pay_intent(
         db.rollback()
         raise HTTPException(status_code=422, detail="method must be 'cash' or 'upi'")
 
+    if job.is_delivery and method == "cash":
+        db.rollback()
+        raise HTTPException(status_code=409, detail=delivery_rules.CASH_REFUSED_MESSAGE)
+
     utr = str(body.get("utr") or "").strip()[:32]
     if method == "upi":
         job.payment_method = "upi"
@@ -1365,6 +1418,10 @@ def get_consumer_orders(
             "total_price": job.total_price,
             "payment_method": job.payment_method,
             "payment_status": job.payment_status,
+            "is_delivery": bool(job.is_delivery),
+            "delivery_place": job.delivery_place,
+            "delivery_fee": float(job.delivery_fee or 0.0),
+            "amount_due": delivery_rules.amount_due(job),
             "files_count": files_count,
             "queue_position": q_pos,
             "estimated_minutes": q_pos * 5,

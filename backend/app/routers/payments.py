@@ -19,6 +19,7 @@ from app import agentkeys
 from app.database import get_db
 from app.ratelimit import reject_bad_api_key
 from app.models import Job, AuditLog, Shop
+from app.delivery import amount_due, release_if_paid
 
 upi_router = APIRouter(tags=["payments"])
 
@@ -109,12 +110,12 @@ def upi_notification_webhook(
     matched_job: Job | None = None
     if token_hint:
         for j in open_jobs:
-            if j.token.upper() == token_hint and (amount is None or abs((j.total_price or 0.0) - amount) <= 0.5):
+            if j.token.upper() == token_hint and (amount is None or abs(amount_due(j) - amount) <= 0.5):
                 matched_job = j
                 break
 
     if matched_job is None and amount is not None:
-        amt_matches = [j for j in open_jobs if abs((j.total_price or 0.0) - amount) < 0.01]
+        amt_matches = [j for j in open_jobs if abs(amount_due(j) - amount) < 0.01]
         if len(amt_matches) == 1:
             matched_job = amt_matches[0]
         elif len(amt_matches) > 1:
@@ -131,11 +132,13 @@ def upi_notification_webhook(
     matched_job.payment_method = "upi"
     matched_job.upi_utr = utr or f"WH-{int(datetime.utcnow().timestamp())}"
     matched_job.updated_at = datetime.utcnow()
+    # A paid delivery order goes to the printer now (unless its files are already gone: then it stays visible to the owner).
+    released = release_if_paid(matched_job, db)
     db.add(AuditLog(
         shop_id=shop.id,
         job_id=matched_job.id,
         action="upi_webhook_paid",
-        detail=json.dumps({"amount": amount, "utr": matched_job.upi_utr, "token_hint": token_hint}),
+        detail=json.dumps({"amount": amount, "utr": matched_job.upi_utr, "token_hint": token_hint, "released_to_printer": released}),
     ))
     db.commit()
     return {
@@ -143,6 +146,6 @@ def upi_notification_webhook(
         "matched": True,
         "token": matched_job.token,
         "job_id": matched_job.id,
-        "amount": matched_job.total_price,
+        "amount": amount_due(matched_job),
         "utr": matched_job.upi_utr,
     }

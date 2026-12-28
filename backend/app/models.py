@@ -58,6 +58,9 @@ class Shop(Base):
     onboarding_paid_at = Column(DateTime, nullable=True)
     # When the owner ticked "I agree" to the Terms and Conditions (empty = not yet).
     terms_accepted_at = Column(DateTime, nullable=True)
+    # Delivery: the platform admin approves a shop for delivery (delivery_allowed); the owner then switches it on and off (delivery_on).
+    delivery_allowed = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    delivery_on = Column(Boolean, nullable=False, default=False, server_default=sa.false())
 
 
     @property
@@ -98,6 +101,18 @@ class User(Base):
     role = Column(String, default="staff")
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class DeliveryPlace(Base):
+    """A place a shop delivers to (a hostel, a gate, a street) and what that costs the customer."""
+    __tablename__ = "delivery_places"
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    fee = Column(Float, nullable=False, default=0.0, server_default="0")
+    is_active = Column(Boolean, nullable=False, default=True, server_default=sa.true())
+    sort_order = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 class PaperOption(Base):
@@ -166,6 +181,11 @@ class Job(Base):
     manual_print_approved = Column(Boolean, default=False)
     push_subscription = Column(Text, nullable=True)   # where to buzz the customer when ready
     paid_at = Column(DateTime, nullable=True)         # when the money was received (set automatically)
+    # Delivery (stage 1b): the customer asked for the print to be brought to them and pays by UPI before it prints.
+    is_delivery = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    delivery_place = Column(String, nullable=True)    # the place's name as the customer saw it when ordering
+    delivery_room = Column(String, nullable=True)     # room, block or landmark the customer typed
+    delivery_fee = Column(Float, nullable=False, default=0.0, server_default="0")   # the fee the customer agreed to, in rupees
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow)
 

@@ -15,13 +15,14 @@ from app.config import settings
 from app.database import get_db
 from app.models import (
     Shop, Job, JobFile, User, AgentHeartbeat, AuditLog,
-    PricingRule, PaperOption, BindingOption, ShopPrinter,
+    PricingRule, PaperOption, BindingOption, ShopPrinter, DeliveryPlace,
 )
 from app import agent_release
 from app import agentkeys
 from app import printers as printer_logic
 from app import push
 from app.cleanup import all_files_deleted
+from app.delivery import amount_due, release_if_paid
 from app.auth import verify_password, create_access_token, get_current_user, password_fingerprint
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures, get_client_ip
 from app.idempotency import (
@@ -87,6 +88,17 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 # Job serializer (dashboard view)
 # ---------------------------------------------------------------------------
 
+def _delivery_fields(job: Job) -> dict:
+    """Where a delivery order goes and what the customer owes in total (the owner sees the room; customers never get it back)."""
+    return {
+        "is_delivery": bool(job.is_delivery),
+        "delivery_place": job.delivery_place,
+        "delivery_room": job.delivery_room,
+        "delivery_fee": float(job.delivery_fee or 0.0),
+        "amount_due": amount_due(job),
+    }
+
+
 def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
     if files_count is None:
         files_count = db.query(JobFile).filter(JobFile.job_id == job.id).count()
@@ -104,6 +116,7 @@ def _job_summary(job: Job, db: Session, files_count: int | None = None) -> dict:
         "priority": job.priority or 0,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_count": files_count,
+        **_delivery_fields(job),
     }
 
 
@@ -118,7 +131,7 @@ def get_queue(
     db: Session = Depends(get_db),
 ):
     shop = _require_shop(current_user, db)
-    is_active = case((Job.status.in_(["queued", "printing", "uploaded"]), 0), else_=1)
+    is_active = case((Job.status.in_(["queued", "printing", "uploaded", "awaiting_payment"]), 0), else_=1)
     raw_jobs = (
         db.query(Job)
         .filter(Job.shop_id == shop.id, Job.customer_name != "__upload__")
@@ -126,7 +139,7 @@ def get_queue(
         .limit(100)
         .all()
     )
-    active_statuses = {"queued", "printing", "uploaded"}
+    active_statuses = {"queued", "printing", "uploaded", "awaiting_payment"}
     active_jobs = sorted(
         (j for j in raw_jobs if j.status in active_statuses),
         key=lambda j: (-(j.priority or 0), j.created_at or datetime.min),
@@ -392,6 +405,9 @@ def update_job_payment(
             detail=f"Invalid payment_status. Must be one of: {sorted(VALID_PAYMENT_STATUSES)}",
         )
 
+    if new_status == "paid" and job.is_delivery and job.status == "awaiting_payment":
+        _refuse_if_files_deleted(db, job)      # the money cannot start a print whose files are gone: say so in plain words
+
     old_status = job.payment_status
     job.payment_status = new_status
     if "payment_method" in body and body["payment_method"]:
@@ -406,6 +422,9 @@ def update_job_payment(
     if "upi_utr" in body and body["upi_utr"]:
         job.upi_utr = str(body["upi_utr"]).strip()[:32]
     job.updated_at = datetime.utcnow()
+
+    # A delivery order is paid FIRST: "money received" is what sends it to the printer.
+    release_if_paid(job, db)
 
     # Customers pay when they receive the print, so "money received" on a ready order also closes it.
     if new_status == "paid" and job.status == "ready":
@@ -1106,6 +1125,131 @@ def delete_paper_option(
     return {"deleted": opt_id}
 
 
+# ===========================================================================
+# DELIVERY  —  the owner's switch and the places he delivers to
+# The platform admin approves delivery per shop (shop.delivery_allowed); the owner then switches it on and off.
+# ===========================================================================
+
+MAX_DELIVERY_PLACES = 30
+MAX_DELIVERY_FEE = 500.0
+
+
+def _place_out(p: DeliveryPlace) -> dict:
+    return {"id": p.id, "name": p.name, "fee": float(p.fee or 0.0), "is_active": bool(p.is_active)}
+
+
+def _places_of(shop: Shop, db: Session) -> list[DeliveryPlace]:
+    return db.query(DeliveryPlace).filter(DeliveryPlace.shop_id == shop.id).order_by(DeliveryPlace.sort_order, DeliveryPlace.id).all()
+
+
+def _valid_place_name(value) -> str:
+    if not isinstance(value, str):
+        raise _bad("Place name must be text.")
+    if len(value) > 200 or not 1 <= len(clean_text(value, 200)) <= 60:
+        raise _bad("Place name must be 1 to 60 characters.")
+    return clean_text(value, 60)
+
+
+def _valid_place_fee(value) -> float:
+    if isinstance(value, bool) or value is None:
+        raise _bad("Fee must be a number of rupees (0 is free).")
+    try:
+        fee = float(value)
+    except (TypeError, ValueError):
+        raise _bad("Fee must be a number of rupees (0 is free).")
+    if not math.isfinite(fee) or not 0 <= fee <= MAX_DELIVERY_FEE:
+        raise _bad(f"Fee must be between 0 and {int(MAX_DELIVERY_FEE)} rupees.")
+    return round(fee, 2)
+
+
+def _same_name_exists(places: list[DeliveryPlace], name: str, except_id: int | None = None) -> bool:
+    return any(p.id != except_id and p.name.casefold() == name.casefold() for p in places)
+
+
+def _switch_off_if_no_active_place(shop: Shop, db: Session) -> None:
+    """A shop must never be left offering delivery to nowhere."""
+    if shop.delivery_on and not any(p.is_active for p in _places_of(shop, db)):
+        shop.delivery_on = False
+
+
+@router.get("/delivery")
+def get_delivery(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    shop = _require_shop(current_user, db)
+    return {"allowed": bool(shop.delivery_allowed), "on": bool(shop.delivery_on),
+            "places": [_place_out(p) for p in _places_of(shop, db)]}
+
+
+@router.patch("/delivery")
+def set_delivery(body: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    shop = _require_owner(current_user, db)
+    if "on" not in body:
+        raise _bad("Say whether delivery should be on or off.")
+    on = _valid_flag(body["on"], "on")
+    if on:
+        if not shop.delivery_allowed:
+            raise HTTPException(status_code=403, detail="Delivery is not switched on for your shop yet. Ask Varna to switch delivery on.")
+        if not any(p.is_active for p in _places_of(shop, db)):
+            raise _bad("Add at least one place you deliver to first.")
+    shop.delivery_on = on
+    db.commit()
+    return {"allowed": bool(shop.delivery_allowed), "on": bool(shop.delivery_on)}
+
+
+@router.post("/delivery/places")
+def add_delivery_place(body: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    shop = _require_owner(current_user, db)
+    name = _valid_place_name(body.get("name"))
+    fee = _valid_place_fee(body.get("fee"))
+    is_active = _valid_flag(body["is_active"], "is_active") if "is_active" in body else True
+    places = _places_of(shop, db)
+    if len(places) >= MAX_DELIVERY_PLACES:
+        raise _bad(f"A shop can have at most {MAX_DELIVERY_PLACES} delivery places.")
+    if _same_name_exists(places, name):
+        raise HTTPException(status_code=409, detail=f"You already have a place called {name}.")
+    place = DeliveryPlace(shop_id=shop.id, name=name, fee=fee, is_active=is_active, sort_order=len(places))
+    db.add(place)
+    db.commit()
+    db.refresh(place)
+    return _place_out(place)
+
+
+@router.put("/delivery/places/{place_id}")
+def change_delivery_place(place_id: int, body: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    shop = _require_owner(current_user, db)
+    place = db.query(DeliveryPlace).filter(DeliveryPlace.id == place_id, DeliveryPlace.shop_id == shop.id).first()
+    if not place:
+        raise HTTPException(status_code=404, detail="Place not found.")
+    # Check every value first, then apply, so a bad value never leaves half the changes saved.
+    changes: dict = {}
+    if "name" in body:
+        changes["name"] = _valid_place_name(body["name"])
+        if _same_name_exists(_places_of(shop, db), changes["name"], except_id=place.id):
+            raise HTTPException(status_code=409, detail=f"You already have a place called {changes['name']}.")
+    if "fee" in body:
+        changes["fee"] = _valid_place_fee(body["fee"])
+    if "is_active" in body:
+        changes["is_active"] = _valid_flag(body["is_active"], "is_active")
+    for field, value in changes.items():
+        setattr(place, field, value)
+    db.flush()
+    _switch_off_if_no_active_place(shop, db)
+    db.commit()
+    return {**_place_out(place), "delivery_on": bool(shop.delivery_on)}
+
+
+@router.delete("/delivery/places/{place_id}")
+def delete_delivery_place(place_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    shop = _require_owner(current_user, db)
+    place = db.query(DeliveryPlace).filter(DeliveryPlace.id == place_id, DeliveryPlace.shop_id == shop.id).first()
+    if not place:
+        raise HTTPException(status_code=404, detail="Place not found.")
+    db.delete(place)
+    db.flush()
+    _switch_off_if_no_active_place(shop, db)
+    db.commit()
+    return {"deleted": place_id, "delivery_on": bool(shop.delivery_on)}
+
+
 # ---------------------------------------------------------------------------
 # GET "/agent/status" — is the shop agent online?
 # ---------------------------------------------------------------------------
@@ -1437,6 +1581,7 @@ def dashboard_job_detail(
         "upi_utr": job.upi_utr,
         "priority": job.priority or 0,
         "notes": job.notes,
+        **_delivery_fields(job),
         "print_attempt": job.print_attempt or 1,
         "created_at": job.created_at.isoformat() if job.created_at else None,
         "files_deleted": all_files_deleted(files),

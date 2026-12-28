@@ -1789,7 +1789,7 @@ if (!window.SHOP_CONFIG) {
 
   function renderDeliveryPayBox(box, token, phone, payStatus, amt) {
     const upiUri = C.upi_id
-      ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'PrintQ')}&am=${amt}&cu=INR&tn=${encodeURIComponent('PrintQ-' + token)}`
+      ? `upi://pay?pa=${encodeURIComponent(C.upi_id)}&pn=${encodeURIComponent(C.name || 'Varna')}&am=${amt}&cu=INR&tn=${encodeURIComponent('Varna-' + token)}`
       : '';
     if (payStatus === 'paid') {
       box.innerHTML = `<div class="alert alert-success" style="margin:0;">✅ <strong>Payment Confirmed (₹${amt})</strong> <span>— Your print is being prepared for delivery.</span></div>`;

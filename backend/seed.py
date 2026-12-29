@@ -72,7 +72,7 @@ def seed():
         shop = Shop(
             name="Test Print Shop",
             slug="test-shop",
-            owner_email="admin@printq.local",
+            owner_email="admin@varna.local",
             api_key=api_key,
             commission_pct=5.0,
             plan="trial",
@@ -83,7 +83,7 @@ def seed():
 
         # 5. Create global admin user
         admin_user = User(
-            email="admin@printq.local",
+            email="admin@varna.local",
             hashed_password=hash_password("admin123"),
             role="admin",
             shop_id=None,
@@ -143,7 +143,7 @@ def seed():
         # 10. Print summary
         print("=== Test Shop Created ===")
         print(f"Shop API Key: {api_key}")
-        print("Admin login:  admin@printq.local / admin123")
+        print("Admin login:  admin@varna.local / admin123")
         print("Staff login:  staff@test-shop.local / staff123")
         print("Customer URL: http://localhost:8000/s/test-shop")
         print("Dashboard URL: http://localhost:8000/dashboard")

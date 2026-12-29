@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.models import ShopPrinter
 
-logger = logging.getLogger("printq.printers")
+logger = logging.getLogger("varna.printers")
 
 MAX_PRINTERS = 20            # printers accepted per heartbeat
 MAX_NAME_LEN = 200           # os_name

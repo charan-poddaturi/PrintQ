@@ -29,10 +29,10 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
     except AppTooOld:
         raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
-        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
+        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell Varna support.")
     name = re.sub(r"[^A-Za-z0-9-]", "", shop.slug) or "shop"
     return FileResponse(
-        path, media_type="application/zip", filename=f"PrintQ-{name}.zip",
+        path, media_type="application/zip", filename=f"Varna-{name}.zip",
         headers={"Cache-Control": "no-store"},
         background=BackgroundTask(os.unlink, path),
     )
@@ -40,7 +40,7 @@ def download_shop_pc_app(shop_id: int, exp: int, sig: str, request: Request, db:
 
 @router.get("/release")
 def latest_app_release():
-    """The newest shop PC app: its version and the SHA-256 of PrintQ.exe, for the /run-anyway guide. Public and harmless."""
+    """The newest shop PC app: its version and the SHA-256 of Varna.exe, for the /run-anyway guide. Public and harmless."""
     info = agent_release.latest_release() or {}
     return JSONResponse(
         {"version": info.get("version"), "sha256": info.get("sha256"), "built": info.get("built")},

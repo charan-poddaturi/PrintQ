@@ -1,5 +1,5 @@
 @echo off
-title PrintQ - Public internet demo (Cloudflare tunnel)
+title Varna - Public internet demo (Cloudflare tunnel)
 cd /d "%~dp0"
 
 set "CF="
@@ -14,8 +14,8 @@ if not defined CF (
   exit /b 1
 )
 
-echo Starting the PrintQ server in a new window ...
-start "PrintQ server" "%~dp0start_lan_demo.bat"
+echo Starting the Varna server in a new window ...
+start "Varna server" "%~dp0start_lan_demo.bat"
 timeout /t 10 /nobreak >nul
 
 echo.

@@ -4,7 +4,7 @@ Everything runs on ONE Windows laptop: the server, the agent and the printers. P
 
 ## Once, at home (needs internet)
 1. Install **SumatraPDF** (64-bit installer): https://www.sumatrapdfreader.org/ . It prints for the agent.
-2. In PowerShell, in the PrintQ folder:
+2. In PowerShell, in the project folder:
    ```powershell
    .venv\Scripts\Activate.ps1
    pip install -r backend\requirements.txt -r agent\requirements_agent.txt
@@ -12,13 +12,13 @@ Everything runs on ONE Windows laptop: the server, the agent and the printers. P
    ```
 3. Open PowerShell **as Administrator** once and allow phones to reach the laptop:
    ```powershell
-   netsh advfirewall firewall add rule name="PrintQ 8000" dir=in action=allow protocol=TCP localport=8000
+   netsh advfirewall firewall add rule name="Varna 8000" dir=in action=allow protocol=TCP localport=8000
    ```
 
 ## Every time
 1. Double-click `start_lan_demo.bat` and leave the window open.
 2. Open `http://localhost:8000/dashboard`, log in (`staff@test-shop.local` / `staff123`), the **QR Code** tab, **Generate Pairing Code**.
-3. PowerShell, in the PrintQ folder:
+3. PowerShell, in the project folder:
    ```powershell
    .venv\Scripts\Activate.ps1
    cd agent

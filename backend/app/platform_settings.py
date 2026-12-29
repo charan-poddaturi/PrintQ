@@ -36,7 +36,7 @@ def signup_terms(db: Session) -> dict:
         "fee": _money(fee),
         "commission_pct": float(settings.PLATFORM_COMMISSION_PCT),
         "upi_id": upi,
-        "payee_name": get_setting(db, "payee_name", "PrintQ").strip() or "PrintQ",
+        "payee_name": get_setting(db, "payee_name", "Varna").strip() or "Varna",
     }
 
 
@@ -56,5 +56,5 @@ def payment_details(db: Session) -> dict:
     """Where shop owners send the setup fee and commission: the admin's UPI ID and the name shown in the UPI app."""
     return {
         "upi_id": get_setting(db, "upi_id").strip() or None,
-        "payee_name": get_setting(db, "payee_name", "PrintQ").strip() or "PrintQ",
+        "payee_name": get_setting(db, "payee_name", "Varna").strip() or "Varna",
     }

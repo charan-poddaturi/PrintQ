@@ -2,7 +2,7 @@
 
 The released app (a zip built by the "Build shop PC app" GitHub workflow) is kept here for a few hours.
 For each download we copy it and add a config.ini holding this shop's address and key, so the owner
-never types anything: unzip, double-click PrintQ.
+never types anything: unzip, double-click Varna.
 """
 import configparser
 import io
@@ -20,7 +20,10 @@ from app.auth import sign_agent_download
 from app.config import settings
 
 CACHE_HOURS = 6
-APP_EXE = "PrintQ.exe"
+APP_EXE = "Varna.exe"
+# The app was called PrintQ before the rename. A release built then (PrintQ.exe) is still accepted, so the server can be upgraded
+# before or after the new release is built, and a shop that downloads in between still gets a working app.
+LEGACY_APP_EXES = ("PrintQ.exe",)
 # The first app version that can start from a one-time pairing code in config.ini (audit A2). An older app would stop
 # at start-up with an error on the shop PC, so the server never hands one out with a code.
 MIN_PAIRING_APP_VERSION = "1.4.0"
@@ -47,10 +50,12 @@ def _download(url: str, dest: Path) -> None:
 
 
 def _find_app_folder(names: list[str]) -> str | None:
-    """'' or 'PrintQ-ShopPC/' - where PrintQ.exe sits inside the zip - or None when it is not there."""
-    for n in names:
-        if n.rsplit("/", 1)[-1].lower() == APP_EXE.lower():
-            return n[: len(n) - len(APP_EXE)]
+    """'' or 'Varna-ShopPC/' - where Varna.exe (or the older PrintQ.exe) sits inside the zip - or None when it is not there."""
+    for exe in (APP_EXE, *LEGACY_APP_EXES):      # the new name wins when both are in the zip
+        for n in names:
+            last = n.rsplit("/", 1)[-1]
+            if last.lower() == exe.lower():
+                return n[: len(n) - len(last)]
     return None
 
 
@@ -61,20 +66,23 @@ def base_zip(force: bool = False) -> Path:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_suffix(f".{os.getpid()}.part")   # two server workers must never write the same partial file
-    try:
-        _download(settings.AGENT_APP_ZIP_URL, part)
-        if not zipfile.is_zipfile(part):
-            raise ValueError("the download is not a zip")
-        with zipfile.ZipFile(part) as z:
-            if _find_app_folder(z.namelist()) is None:
-                raise ValueError(f"the zip has no {APP_EXE}")
-        os.replace(part, path)
-    except Exception:
-        part.unlink(missing_ok=True)
-        if path.exists():
+    # The release built under the new name first; the one built before the rename only if that is not there (yet).
+    urls = [u for u in dict.fromkeys((settings.AGENT_APP_ZIP_URL, settings.AGENT_APP_ZIP_URL_LEGACY)) if u]
+    for url in urls:
+        try:
+            _download(url, part)
+            if not zipfile.is_zipfile(part):
+                raise ValueError("the download is not a zip")
+            with zipfile.ZipFile(part) as z:
+                if _find_app_folder(z.namelist()) is None:
+                    raise ValueError(f"the zip has no {APP_EXE}")
+            os.replace(part, path)
             return path
-        raise AppNotReady("The shop PC app is not ready yet.")
-    return path
+        except Exception:
+            part.unlink(missing_ok=True)
+    if path.exists():
+        return path
+    raise AppNotReady("The shop PC app is not ready yet.")
 
 
 def _can_pair(path: Path) -> bool:
@@ -111,7 +119,7 @@ def server_address(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-APP_BEING_UPDATED = "The shop PC app is being updated. Please try again in a few hours, or tell PrintQ support."
+APP_BEING_UPDATED = "The shop PC app is being updated. Please try again in a few hours, or tell Varna support."
 
 # A downloaded app is usually opened within minutes, but may sit in Downloads until the next day.
 ZIP_PAIRING_TTL_MINUTES = 24 * 60
@@ -157,6 +165,6 @@ def download_link(shop_id: int) -> dict:
     except AppTooOld:
         raise HTTPException(status_code=503, detail=APP_BEING_UPDATED)
     except AppNotReady:
-        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell PrintQ support.")
+        raise HTTPException(status_code=503, detail="The shop PC app is not ready yet. Please tell Varna support.")
     sig, exp = sign_agent_download(shop_id)
     return {"url": f"/api/agent/download/{shop_id}?exp={exp}&sig={sig}", "expires_minutes": 10}

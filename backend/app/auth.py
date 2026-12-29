@@ -14,7 +14,23 @@ from app.database import get_db
 from app.config import settings
 from app.safecmp import safe_equal
 
-ADMIN_COOKIE_NAME = "printq_admin_session"
+ADMIN_COOKIE_NAME = "varna_admin_session"
+# Before the rename the session cookie and the CSRF header carried the old product name. A browser that is still
+# signed in (the session lasts 24 h) or a tab opened before the upgrade keeps working; after a day the two legacy
+# names can simply be deleted. Nothing new is ever written under them.
+LEGACY_ADMIN_COOKIE_NAME = "printq_admin_session"
+CSRF_HEADER_VALUES = ("Varna", "PrintQ")
+
+
+def admin_cookie_token(request: Request) -> str | None:
+    return request.cookies.get(ADMIN_COOKIE_NAME) or request.cookies.get(LEGACY_ADMIN_COOKIE_NAME)
+
+
+def clear_admin_cookies(response) -> None:
+    for name in (ADMIN_COOKIE_NAME, LEGACY_ADMIN_COOKIE_NAME):
+        response.delete_cookie(key=name, path="/")
+
+
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/dashboard/auth/login", auto_error=False)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
@@ -71,6 +87,7 @@ def set_admin_cookie(response, request: Request, token: str) -> None:
         max_age=24 * 3600,
         path="/",
     )
+    response.delete_cookie(key=LEGACY_ADMIN_COOKIE_NAME, path="/")
 
 
 def create_access_token(data: dict) -> str:
@@ -108,12 +125,12 @@ def get_current_user(
     )
     used_cookie = False
     if not token:
-        token = request.cookies.get(ADMIN_COOKIE_NAME)
+        token = admin_cookie_token(request)
         used_cookie = bool(token)
     if not token:
         raise credentials_exception
     if used_cookie and request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        if request.headers.get("x-requested-with") != "PrintQ":
+        if request.headers.get("x-requested-with") not in CSRF_HEADER_VALUES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Missing CSRF protection header",

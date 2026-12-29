@@ -1,10 +1,10 @@
-# PrintQ Plain-Language Operations Runbook
+# Varna Plain-Language Operations Runbook
 
 ## 0. First-Deploy Checklist (once, about 10 minutes)
 1. Rent an Ubuntu VPS in an Indian region (2 GB RAM or more) and point your domain's **A record** at its IP.
 2. On the server:
    ```bash
-   git clone https://github.com/charan-poddaturi/PrintQ.git /opt/printq && cd /opt/printq
+   git clone https://github.com/charan-poddaturi/PrintQ.git ~/PrintQ && cd ~/PrintQ
    sudo ./vps_setup.sh
    ```
    It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
@@ -35,7 +35,7 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
    - **A printer is missing or shows "not connected" in Settings → Printers** -> That printer is off / unplugged / renamed in Windows, or the agent is not running. Turn it on; it reappears within a minute. Printers are never deleted automatically.
    - **Wrong printer used** -> Settings → Printers: check the ticks (B&W / Colour / A3 / Double-sided) and which one is **Main**. For one order: open it → **Print on**.
    - **Emergency switch (agent PC):** in `agent/config.ini` set `parallel_printers = false` (one printer works at a time) and restart the agent. Routing and fault isolation stay on.
-   - **"Printer PC Offline" (> 10m alert on phone)** -> Owner restarts PrintQ Agent from Desktop shortcut (`PrintQ Agent`) or reboots PC (auto-starts on login).
+   - **"Printer PC Offline" (> 10m alert on phone)** -> Owner restarts Varna from Desktop shortcut (`Varna`) or reboots PC (auto-starts on login).
 
 ## 2. If Customers See "Upload Failed" or Slow Pages
 - Ask customer to tap the **Retry** button on the file row — already-uploaded chunks are saved, so it does NOT restart from zero.
@@ -56,7 +56,7 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 - Never use screenshots blindly. Owner checks their UPI app (PhonePe/GPay/Paytm bank SMS) and taps **Cash** or **UPI** on the order row once money arrives.
 
 ## 4. If the Server / Website Is Down or Throws 500s
-1. SSH to VPS: `cd /opt/printq`
+1. SSH to VPS: `cd ~/PrintQ`
 2. Check status: `docker compose ps`
 3. Check last errors with Request ID: `docker compose logs --tail=100 api worker`
 4. Restart cleanly: `docker compose restart api worker`
@@ -69,8 +69,8 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 - **Off-Server Backup Copy (required before taking real shop payments):**
   - Never rely only on `./backups` on the same VPS disk. Only the **encrypted** file (plus its `.sha256`) is ever sent off the server; with no key set up, nothing is sent and `backup.sh` alerts. Set one or more of these in `.env`:
     - **Telegram (free, nothing to install):** `OFFSITE_TELEGRAM=1` (needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`; `backup_key.sh` switches it on by itself when Telegram alerts are already set up). Works while the encrypted backup is under about 45 MB; bigger ones alert and need one of the options below.
-    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:printq-backups/prod`.
-    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/` with key-based auth.
+    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:varna-backups/prod`.
+    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/varna-backups/` with key-based auth.
   - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails. The daily check downloads the newest copy from the `rclone` / `rsync` target and compares it with the local file; a Telegram copy cannot be fetched back by a script, so it is not compared.
 - **Restore drill (monthly, automatic):** restores into an empty scratch database and compares the row count of **every table** with the dump itself; `shops`, `jobs` and `commission_ledger` must be present. The private key is deliberately not on the server, so by default the drill restores a fresh dump of the live database (`mode=pipeline`: proves dump and restore work). To test the stored encrypted file itself (`mode=full`), run `./scripts/restore_test.sh --key -` and paste the private key (or `--key /path/to/key.txt`); nothing is kept on the server. Do this after any key change and now and then.
 - **Rollback a bad schema migration (written rollback procedure):**
@@ -82,11 +82,12 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 
 ## 5b. Releasing a new shop PC app version
 1. Bump `AGENT_VERSION` in `agent/agent.py` (for example `1.3.0` to `1.4.0`) and merge it.
-2. GitHub, Actions, **Build shop PC app**, Run workflow. It builds the Windows app and publishes the zip with a `VERSION.txt` inside (version, SHA-256 of `PrintQ.exe`, build time). The release notes list both SHA-256 numbers.
-3. Nothing to configure on the server: it keeps that zip, reads `VERSION.txt` from it (checked hourly on a live server, so the notice can take up to an hour and a little more to appear), and every owner whose shop PC reports an older version sees **"A new PrintQ app is ready"** on the dashboard and in Settings, Connect your shop PC. Steps for the owner are on `/run-anyway`.
-4. The app is **not code-signed** (your decision of 20 December), so Windows shows "Run anyway". Owners get the one-page guide at `https://<your address>/run-anyway`; it also shows the published SHA-256 of `PrintQ.exe` so a careful owner can check the file with `certutil -hashfile PrintQ.exe SHA256`.
+2. GitHub, Actions, **Build shop PC app**, Run workflow. It builds the Windows app and publishes the zip with a `VERSION.txt` inside (version, SHA-256 of `Varna.exe`, build time). The release notes list both SHA-256 numbers.
+3. Nothing to configure on the server: it keeps that zip, reads `VERSION.txt` from it (checked hourly on a live server, so the notice can take up to an hour and a little more to appear), and every owner whose shop PC reports an older version sees **"A new Varna app is ready"** on the dashboard and in Settings, Connect your shop PC. Steps for the owner are on `/run-anyway`.
+4. The app is **not code-signed** (your decision of 20 December), so Windows shows "Run anyway". Owners get the one-page guide at `https://<your address>/run-anyway`; it also shows the published SHA-256 of `Varna.exe` so a careful owner can check the file with `certutil -hashfile Varna.exe SHA256`.
 5. A release built before this change has no `VERSION.txt`: nobody gets a notice until the workflow is run once.
-6. Not done yet (needs a database change, waits for your approval and PostgreSQL in CI): several PCs for one shop.
+6. **The app files are called `Varna.exe`, `Varna-debug.exe`, folder `Varna-ShopPC`, zip `Varna-ShopPC.zip`** (they were `PrintQ...` until 2026-12-25). Deploy order does not matter: the server accepts a zip with either `Varna.exe` or the older `PrintQ.exe`, and asks GitHub for `Varna-ShopPC.zip` first, then for the older `PrintQ-ShopPC.zip` while the new one is not built yet. Run the workflow once after the rename so new downloads carry the Varna file names. A PC that already runs the old app keeps working; when its owner installs the new one, the new app removes the old `PrintQAgent` start-up entry itself, so two copies never start.
+7. Not done yet (needs a database change, waits for your approval and PostgreSQL in CI): several PCs for one shop.
 
 ## 5c. Shop PC keys, a lost zip, and the payment-SMS secret
 - **What is stored:** a shop PC's key is kept only as a SHA-256 hash plus its first 8 characters. Nobody, including you, can read it back; owners see only the first 8 characters (Settings, Connect your shop PC, More).
@@ -97,6 +98,21 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 - **Order when you first ship this change:** push, then run the GitHub workflow **Build shop PC app** and wait for green, then upgrade the server. Until the released app is version 1.4.0 or newer the server refuses to hand out a download (the owner sees "The shop PC app is being updated", and no pairing code is spent), because an older app cannot read a pairing code. Once the workflow has finished, the next download fetches the new app at once; no need to wait for the six-hour copy to expire. Shop PCs that are already running are not affected.
 - **Upgrading from an older version:** the database upgrade (`alembic upgrade head`, run by `scripts/upgrade.sh`) hashes every key already in use, so **shop PCs that are running keep working** and nobody has to do anything. Forwarders that used the old key in `X-API-Key` stop (HTTP 401) until the owner makes a secret and puts it in the phone app as `X-Webhook-Secret`.
 - **Rolling back this migration** (`alembic downgrade -1`, or restoring a dump) brings the plain `api_key` column back filled with NEW random keys, because a hash cannot be turned back into a key: **every shop PC must pair again**. Restoring a pre-upgrade dump restores the old keys instead.
+
+## 5d. Changing the web address (moving to a new domain)
+Nothing in the code holds the address: it is two lines in `.env`. Keep the old address working the whole time, so QR sheets already on shop counters, installed shop PC apps and saved links keep working.
+1. **Buy the domain.** In the registrar's DNS page add an **A record** (name `@`, or the sub-domain you want) pointing to the server's IP address (`103.191.209.91` today). Wait until `nslookup <new domain>` shows that IP (usually minutes; up to a few hours).
+2. On the server: `cd ~/PrintQ && nano .env` and set both lines (new name first, old name second, with a comma and a space):
+   ```
+   SITE_ADDRESS="new-domain.in, printq.duckdns.org"
+   BASE_URL=https://new-domain.in
+   ```
+3. `docker compose up -d`. Caddy asks Let's Encrypt for the new certificate by itself (ports 80 and 443 must stay open; the first load can take a few seconds). Open `https://new-domain.in` **and** the old address: both must show the Varna home page with the padlock.
+4. Everyone is logged out once (the login cookie belongs to one address) and customers' phones ask again about notifications. Log in again at `https://new-domain.in/dashboard` (owners) and `/admin`.
+5. In the admin page print the **QR sheets** again: they now carry the new address. Old printed QR sheets keep working because the old address is still served; replace them when you visit each shop.
+6. The shop PC app needs nothing: it talks to the address inside its own `config.ini`, and the old address still answers. A newly downloaded zip carries the new address.
+7. If the new address shows a certificate error after 10 minutes: `docker compose logs caddy --tail 50` tells why (usually the A record is not yet pointing at this server). Setting `SITE_ADDRESS` back to the old name and running `docker compose up -d` undoes everything.
+8. Only when no QR sheet or shop PC uses the old address any more (months), drop it from `SITE_ADDRESS`.
 
 ## 6. If VPS Disk Alert Fires (> 80%)
 1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`

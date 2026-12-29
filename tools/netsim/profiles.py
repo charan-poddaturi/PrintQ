@@ -1,4 +1,4 @@
-"""Network condition profiles matching field conditions for PrintQ testing."""
+"""Network condition profiles matching field conditions for Varna testing."""
 
 from dataclasses import dataclass
 

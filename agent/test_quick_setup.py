@@ -1,5 +1,6 @@
-"""One-line shop PC setup: `PrintQAgent.exe --setup --server URL --code CODE` asks nothing."""
+"""One-line shop PC setup: `VarnaAgent.exe --setup --server URL --code CODE` asks nothing."""
 import configparser
+import sys
 
 import pytest
 
@@ -78,12 +79,12 @@ def test_unreachable_server_is_explained(quick, monkeypatch, capsys):
 
 
 def test_autostart_uses_the_windowless_app_so_no_black_window_can_be_closed(monkeypatch, tmp_path):
-    """Windows start-up must run the windowless PrintQ.exe when it sits next to the one that was opened."""
-    (tmp_path / "PrintQ-debug.exe").write_bytes(b"x")
-    (tmp_path / "PrintQ.exe").write_bytes(b"x")
+    """Windows start-up must run the windowless Varna.exe when it sits next to the one that was opened."""
+    (tmp_path / "Varna-debug.exe").write_bytes(b"x")
+    (tmp_path / "Varna.exe").write_bytes(b"x")
     monkeypatch.setattr(ag, "IS_WINDOWS", True)
     monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQ-debug.exe"))
+    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "Varna-debug.exe"))
     ran = []
 
     class _Ok:
@@ -91,14 +92,14 @@ def test_autostart_uses_the_windowless_app_so_no_black_window_can_be_closed(monk
 
     monkeypatch.setattr(ag.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or _Ok())
     ag.install_autostart()
-    assert "PrintQ.exe" in ran[0][-1]
+    assert "Varna.exe" in ran[0][-1]
 
 
 def test_autostart_falls_back_to_the_normal_app_when_there_is_no_windowless_one(monkeypatch, tmp_path):
-    (tmp_path / "PrintQ-debug.exe").write_bytes(b"x")
+    (tmp_path / "Varna-debug.exe").write_bytes(b"x")
     monkeypatch.setattr(ag, "IS_WINDOWS", True)
     monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "PrintQ-debug.exe"))
+    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / "Varna-debug.exe"))
     ran = []
 
     class _Ok:
@@ -106,4 +107,71 @@ def test_autostart_falls_back_to_the_normal_app_when_there_is_no_windowless_one(
 
     monkeypatch.setattr(ag.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or _Ok())
     ag.install_autostart()
-    assert ran[0][-1].strip('"').endswith("PrintQ-debug.exe")
+    assert ran[0][-1].strip('"').endswith("Varna-debug.exe")
+
+
+def _fake_windows(monkeypatch, tmp_path, exe="Varna-debug.exe", also=("Varna.exe",)):
+    for name in (exe, *also):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(ag, "IS_WINDOWS", True)
+    monkeypatch.setattr(ag.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ag.sys, "executable", str(tmp_path / exe))
+    ran = []
+
+    class _Ok:
+        returncode = 0
+
+    monkeypatch.setattr(ag.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or _Ok())
+    return ran
+
+
+def _fake_registry(monkeypatch):
+    """A stand-in for the Windows registry: remembers which start-up values were deleted."""
+    import types
+    deleted = []
+    fake = types.SimpleNamespace(
+        HKEY_CURRENT_USER=1, KEY_SET_VALUE=2, REG_SZ=3,
+        OpenKey=lambda *a, **k: "key", CloseKey=lambda key: None,
+        SetValueEx=lambda *a, **k: None, DeleteValue=lambda key, name: deleted.append(name),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    return deleted
+
+
+def test_autostart_is_registered_as_varna_and_the_old_printq_entry_is_removed(monkeypatch, tmp_path):
+    """A PC that had the app before the rename must not start two copies at log-on."""
+    ran = _fake_windows(monkeypatch, tmp_path)
+    deleted = _fake_registry(monkeypatch)
+    ag.install_autostart()
+    assert ran[0][:6] == ["schtasks", "/Create", "/F", "/TN", "VarnaAgent", "/SC"], ran[0]
+    assert ["schtasks", "/Delete", "/F", "/TN", "PrintQAgent"] in ran
+    assert "PrintQAgent" in deleted, "the old start-up value in the registry goes too"
+
+
+def test_removing_autostart_removes_the_old_name_as_well(monkeypatch, tmp_path):
+    ran = _fake_windows(monkeypatch, tmp_path)
+    deleted = _fake_registry(monkeypatch)
+    ag.uninstall_autostart()
+    names = {cmd[-1] for cmd in ran if cmd[:3] == ["schtasks", "/Delete", "/F"]}
+    assert {"VarnaAgent", "PrintQAgent"} <= names
+    assert {"VarnaAgent", "PrintQAgent"} <= set(deleted)
+
+
+def test_a_failing_cleanup_of_the_old_entry_never_stops_the_new_one(monkeypatch, tmp_path):
+    """Windows has no old entry on a fresh PC and may refuse the delete: start-up must still be registered."""
+    _fake_windows(monkeypatch, tmp_path)
+    calls = []
+
+    class _Ok:
+        returncode = 0
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if "/Delete" in cmd:
+            raise OSError("access denied")
+        return _Ok()
+
+    monkeypatch.setattr(ag.subprocess, "run", run)
+    _fake_registry(monkeypatch)
+    ag.install_autostart()
+    assert calls[0][4] == "VarnaAgent"

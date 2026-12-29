@@ -1,4 +1,4 @@
-# PrintQ Slow-Network & Production Hardening Progress
+# Varna Slow-Network & Production Hardening Progress
 
 Branch: `slow-network` (branched from `hardening` at `ddd1f1f`)
 

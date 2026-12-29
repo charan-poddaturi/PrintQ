@@ -20,7 +20,7 @@ from pywebpush import webpush
 
 from app.config import settings
 
-log = logging.getLogger("printq.push")
+log = logging.getLogger("varna.push")
 
 # Only real browser push services. The address comes from the customer's phone, so without this list
 # anyone could make our server call any address.
@@ -34,6 +34,13 @@ _MESSAGES = {
     "en": ("✅ Your print is ready", "Token {token}: collect it at {shop}"),
     "te": ("✅ మీ ప్రింట్ సిద్ధంగా ఉంది", "టోకెన్ {token}: {shop} దగ్గర తీసుకోండి"),
     "hi": ("✅ आपका प्रिंट तैयार है", "टोकन {token}: {shop} से ले लीजिए"),
+}
+
+
+_DELIVERY_MESSAGES = {
+    "en": ("🛵 Your print is on its way", "Token {token} from {shop}. Have your handover code ready."),
+    "te": ("🛵 మీ ప్రింట్ మీ దగ్గరకు వస్తోంది", "టోకెన్ {token}, {shop} నుండి. మీ హ్యాండోవర్ కోడ్ సిద్ధంగా ఉంచండి."),
+    "hi": ("🛵 आपका प्रिंट रास्ते में है", "टोकन {token}, {shop} से। अपना हैंडओवर कोड तैयार रखें।"),
 }
 
 
@@ -77,17 +84,18 @@ def _contact() -> str:
     return base if base.startswith("https://") else "mailto:admin@example.com"
 
 
-def _send(subscription: str, token: str, shop_name: str, shop_slug: str) -> None:
+def _send(subscription: str, token: str, shop_name: str, shop_slug: str, delivery: bool = False) -> None:
     try:
         sub = json.loads(subscription)
-        title, body = _MESSAGES.get(sub.get("lang"), _MESSAGES["en"])
+        messages = _DELIVERY_MESSAGES if delivery else _MESSAGES
+        title, body = messages.get(sub.get("lang"), messages["en"])
         webpush(
             subscription_info={"endpoint": sub["endpoint"], "keys": sub["keys"]},
             data=json.dumps({
                 "title": title,
                 "body": body.format(token=token, shop=shop_name),
                 "url": f"/s/{shop_slug}",
-                "tag": f"printq-{shop_slug}-{token}",
+                "tag": f"varna-{shop_slug}-{token}",
             }),
             vapid_private_key=_b64(_private_number().to_bytes(32, "big")),
             vapid_claims={"sub": _contact()},
@@ -100,9 +108,14 @@ def _send(subscription: str, token: str, shop_name: str, shop_slug: str) -> None
 
 
 def notify_ready(job, shop, old_status: str | None) -> None:
-    """Call after commit. Buzzes only on a real change to ready, without delaying the request."""
-    if job.status != "ready" or old_status == "ready" or not job.push_subscription:
+    """Call after commit. Buzzes only on a real change, without delaying the request.
+
+    A pick-up order buzzes when it is ready to collect. A delivery order is not "ready to collect" when it is printed:
+    it buzzes when it leaves the shop (out for delivery)."""
+    delivery = bool(getattr(job, "is_delivery", False))
+    target_status = "out_for_delivery" if delivery else "ready"
+    if job.status != target_status or old_status == target_status or not job.push_subscription:
         return
     threading.Thread(
-        target=_send, args=(job.push_subscription, job.token, shop.name, shop.slug), daemon=True
+        target=_send, args=(job.push_subscription, job.token, shop.name, shop.slug, delivery), daemon=True
     ).start()

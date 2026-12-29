@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 
-logger = logging.getLogger("printq.alerts")
+logger = logging.getLogger("varna.alerts")
 
 _ALERT_LOCK = threading.Lock()
 _LAST_SENT: dict[str, float] = {}
@@ -42,7 +42,7 @@ def send_admin_alert(
             return False
         _LAST_SENT[alert_key] = now
 
-    text = f"[PrintQ ALERT] {title}\n{detail}"
+    text = f"[Varna ALERT] {title}\n{detail}"
     logger.error("ADMIN_ALERT key=%s title=%s detail=%s", alert_key, title, detail)
 
     if sender is not None:

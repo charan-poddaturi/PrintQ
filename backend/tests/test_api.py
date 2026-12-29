@@ -1,5 +1,5 @@
 """
-Integration tests for PrintQ API.
+Integration tests for Varna API.
 Uses a live uvicorn server started in a background thread.
 Run: pytest tests/test_api.py -v
 """
@@ -19,7 +19,7 @@ import requests
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-os.environ.setdefault("DATABASE_URL", "sqlite:///./test_printq_live.db")
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_varna_live.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 os.environ.setdefault("UPLOAD_DIR", "./test_uploads")
 
@@ -75,7 +75,7 @@ def _seed():
     shop = Shop(
         name="Test Print Shop",
         slug="test-shop",
-        owner_email="admin@printq.local",
+        owner_email="admin@varna.local",
         api_key=TEST_API_KEY,
         webhook_secret=TEST_WEBHOOK_SECRET,
         is_active=True,
@@ -84,7 +84,7 @@ def _seed():
     db.add(shop)
     db.flush()
     db.add(User(
-        email="admin@printq.local",
+        email="admin@varna.local",
         hashed_password=hash_password("admin123"),
         role="admin",
         shop_id=shop.id,
@@ -161,7 +161,7 @@ def live_server():
 
     # Cleanup
     _engine.dispose()
-    for f in ["./test_printq_live.db"]:
+    for f in ["./test_varna_live.db"]:
         if os.path.exists(f):
             try:
                 os.remove(f)
@@ -298,7 +298,7 @@ def test_a_new_order_with_more_files_changes_the_status_etag():
     assert r1.status_code == 200 and r1.headers["ETag"]
     assert requests.get(url, headers={"If-None-Match": r1.headers["ETag"]}).status_code == 304
     # A more urgent order joins: this customer's place in line changes, so the old ETag must stop matching.
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     second = requests.post(f"{BASE}/s/test-shop/jobs", json={
         "customer_name": "Etag Urgent", "customer_phone": "9876543277",
@@ -442,7 +442,7 @@ def test_full_upload_price_job_agent_dashboard_qr_flow():
     # 6. Dashboard staff/admin login -> queue, status update to ready, settings, QR
     login = requests.post(
         f"{BASE}/api/dashboard/auth/login",
-        json={"email": "admin@printq.local", "password": "admin123"},
+        json={"email": "admin@varna.local", "password": "admin123"},
     )
     assert login.status_code == 200
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
@@ -571,12 +571,12 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     assert st["page_count"] == 2
 
     # 2. Admin create_shop auto-seeds default pricing and accepts negotiated commission_pct & plan
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     admin_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     new_shop = requests.post(
         f"{BASE}/api/admin/shops",
         headers=admin_h,
-        json={"name": "Fresh Xerox", "owner_email": "fresh@printq.local", "commission_pct": 3.5, "plan": "pro"},
+        json={"name": "Fresh Xerox", "owner_email": "fresh@varna.local", "commission_pct": 3.5, "plan": "pro"},
     )
     assert new_shop.status_code == 200
     assert new_shop.json()["commission_pct"] == pytest.approx(3.5)
@@ -662,7 +662,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
 
     fresh_login = requests.post(
         f"{BASE}/api/dashboard/auth/login",
-        json={"email": "fresh@printq.local", "password": new_shop.json()["temp_password"]},
+        json={"email": "fresh@varna.local", "password": new_shop.json()["temp_password"]},
     )
     assert fresh_login.status_code == 200
     fresh_data = fresh_login.json()
@@ -719,13 +719,13 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     # .txt upload
     r_txt = requests.post(
         f"{BASE}/s/test-shop/upload-file",
-        files={"file": ("notes.txt", b"Hello PrintQ\nLine 2\nLine 3", "text/plain")},
+        files={"file": ("notes.txt", b"Hello Varna\nLine 2\nLine 3", "text/plain")},
     )
     assert r_txt.status_code == 200
     txt_id, txt_sec = r_txt.json()["job_file_id"], r_txt.json()["upload_secret"]
 
     # Valid .docx built via python-docx (compatible with both LibreOffice and fallback)
-    docx_bytes = _make_minimal_docx_bytes(["PrintQ Sample Word Document", "Second line of sample assignment"])
+    docx_bytes = _make_minimal_docx_bytes(["Varna Sample Word Document", "Second line of sample assignment"])
     r_docx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
         files={"file": ("assignment.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
@@ -734,7 +734,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
     docx_id, docx_sec = r_docx.json()["job_file_id"], r_docx.json()["upload_secret"]
 
     # Valid .pptx built via python-pptx (compatible with both LibreOffice and fallback)
-    pptx_bytes = _make_minimal_pptx_bytes(["PrintQ Slide 1"])
+    pptx_bytes = _make_minimal_pptx_bytes(["Varna Slide 1"])
     r_pptx = requests.post(
         f"{BASE}/s/test-shop/upload-file",
         files={"file": ("deck.pptx", pptx_bytes, "application/vnd.openxmlformats-officedocument.presentationml.presentation")},
@@ -758,7 +758,7 @@ def test_zip_chunked_upload_closed_shop_and_admin_autoseed():
 def test_priority_queue_ordering():
     """Owner sets Urgent (2) / Medium (1) / Normal (0) priority and queue + ETA update immediately."""
     # Login as owner of test-shop (admin user in seed belongs to shop_id=1)
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert login.status_code == 200
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
@@ -838,7 +838,7 @@ def test_priority_queue_ordering():
 
 def test_counter_payment_and_upi_webhook():
     """Owner Paid/Unpaid controls, dynamic UPI QR, pay-intent isolation, and SMS/UPI webhook matching."""
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert login.status_code == 200
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
@@ -905,7 +905,7 @@ def test_counter_payment_and_upi_webhook():
     r_wh = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
         headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
-        json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901 PrintQ-{j_upi['token']}"},
+        json={"raw_text": f"A/C X123 credited by Rs {amt_upi} UTR 412345678901 Varna-{j_upi['token']}"},
     )
     assert r_wh.status_code == 200
     assert r_wh.json()["matched"] is True
@@ -949,7 +949,7 @@ def test_seed_prod_guard_and_worker_claim(tmp_path):
     S2 = sessionmaker(bind=e2)
     with S2() as db2:
         assert db2.query(Shop).filter(Shop.slug == "test-shop").first() is None
-        assert db2.query(User).filter(User.email == "admin@printq.local").first() is None
+        assert db2.query(User).filter(User.email == "admin@varna.local").first() is None
         real_admin = db2.query(User).filter(User.email == "boss@realshop.in").first()
         assert real_admin is not None and real_admin.role == "admin"
 
@@ -973,7 +973,7 @@ def test_seed_prod_guard_and_worker_claim(tmp_path):
 
 def test_agent_hardware_fault_heartbeat_alert():
     """Agent heartbeat paused_reason surfaces on /api/dashboard/queue and clears automatically."""
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     agent_h = {"X-Api-Key": TEST_API_KEY}
 
@@ -1044,7 +1044,7 @@ def test_nup_pdf_imposition_reaper_and_stalled_recovery(tmp_path):
         assert db.query(JobFile).filter(JobFile.id == jf2_id).first().upload_status == "error"
 
     # 3. Dashboard reports stalled job stuck in 'printing' > 10 minutes
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q_data = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h).json()
     assert any(st["token"] == "R-001" for st in q_data.get("stalled_jobs", []))
@@ -1239,7 +1239,7 @@ def test_s5_production_config_guards(tmp_path, monkeypatch):
     e2 = create_engine(f"sqlite:///{clean_db}")
     S2 = sessionmaker(bind=e2)
     with S2() as db2:
-        assert db2.query(User).filter(User.email == "admin@printq.local").first() is None
+        assert db2.query(User).filter(User.email == "admin@varna.local").first() is None
         assert db2.query(Shop).filter(Shop.slug == "test-shop").first() is None
 
     # 2. Production startup guard refuses default SECRET_KEY or default printq_strong_password
@@ -1285,9 +1285,9 @@ def test_s6_upi_webhook_rejects_debit_sms():
     amt = f"{r.json()['total_price']:.2f}"
 
     for msg in (
-        f"Your A/C X123 debited by Rs {amt} via UPI Ref 999888777666 PrintQ-{tok}",
+        f"Your A/C X123 debited by Rs {amt} via UPI Ref 999888777666 Varna-{tok}",
         f"Sent Rs {amt} from A/C X123 UTR 999888777667",
-        f"Balance alert Rs {amt} Ref 999888777668 PrintQ-{tok}",
+        f"Balance alert Rs {amt} Ref 999888777668 Varna-{tok}",
     ):
         res = requests.post(
             f"{BASE}/api/upi-webhook/test-shop",
@@ -1302,7 +1302,7 @@ def test_s6_upi_webhook_rejects_debit_sms():
     res_ok = requests.post(
         f"{BASE}/api/upi-webhook/test-shop",
         headers={"X-Webhook-Secret": TEST_WEBHOOK_SECRET},
-        json={"raw_text": f"A/C X123 credited by Rs {amt} UTR 999888777669 PrintQ-{tok}"},
+        json={"raw_text": f"A/C X123 credited by Rs {amt} UTR 999888777669 Varna-{tok}"},
     )
     assert res_ok.status_code == 200
     assert res_ok.json().get("matched") is True
@@ -1612,7 +1612,7 @@ def test_r6_non_ascii_filename_downloads():
     w.write(buf)
     pdf_bytes = buf.getvalue()
 
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     agent_h = {"X-Api-Key": TEST_API_KEY}
 
@@ -1766,7 +1766,7 @@ def test_r11_docx_and_pptx_conversion(monkeypatch, tmp_path):
     import pypdf
     from app import file_handler
 
-    docx_bytes = _make_minimal_docx_bytes([f"Line {i}: PrintQ OOXML check" for i in range(1, 80)])
+    docx_bytes = _make_minimal_docx_bytes([f"Line {i}: Varna OOXML check" for i in range(1, 80)])
     pptx_bytes = _make_minimal_pptx_bytes(["Slide One Title", "Slide Two Content"])
 
     for fname, raw, mime in (
@@ -1891,7 +1891,7 @@ def test_p3_etag_304_and_static_cache_and_visibility_backoff():
     assert st2.status_code == 304
     assert "private" in st2.headers.get("Cache-Control", "") and "no-store" in st2.headers.get("Cache-Control", "")
 
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q1 = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
     assert q1.status_code == 200
@@ -1953,14 +1953,14 @@ def test_item4_proxy_ip_csrf_cookie_and_unattached_thumbnail(monkeypatch):
 
     # 2. Admin HttpOnly SameSite cookie auth + CSRF header + zero localStorage token
     client = TestClient(fastapi_app)
-    r_login = client.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    r_login = client.post("/api/admin/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert r_login.status_code == 200
     set_cookie = r_login.headers.get("set-cookie", "").lower()
     assert "httponly" in set_cookie and "samesite=lax" in set_cookie
     assert client.get("/api/admin/shops").status_code == 200
     # Cookie mutation without X-Requested-With rejected (403); with X-Requested-With allowed (non-403)
     assert client.post("/api/admin/shops/999999/settle-commission").status_code == 403
-    assert client.post("/api/admin/shops/999999/settle-commission", headers={"X-Requested-With": "PrintQ"}).status_code == 404
+    assert client.post("/api/admin/shops/999999/settle-commission", headers={"X-Requested-With": "Varna"}).status_code == 404
     client.post("/api/admin/logout")
     assert client.get("/api/admin/shops").status_code == 401
 
@@ -1990,7 +1990,7 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
 
     admin_login = requests.post(
         f"{BASE}/api/dashboard/auth/login",
-        json={"email": "admin@printq.local", "password": "admin123"},
+        json={"email": "admin@varna.local", "password": "admin123"},
     )
     assert admin_login.status_code == 200
     admin_h = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
@@ -1999,7 +1999,7 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
     created_shop = requests.post(
         f"{BASE}/api/admin/shops",
         headers=admin_h,
-        json={"name": "Comm Proof Shop", "owner_email": "comm-proof@printq.local", "commission_pct": 10.0},
+        json={"name": "Comm Proof Shop", "owner_email": "comm-proof@varna.local", "commission_pct": 10.0},
     )
     assert created_shop.status_code == 200
     sdata = created_shop.json()
@@ -2008,7 +2008,7 @@ def test_0c_commission_exact_collected_idempotent_and_settled_immutable():
     api_key = _pair(sdata["pairing_code"])
     shop_login = requests.post(
         f"{BASE}/api/dashboard/auth/login",
-        json={"email": "comm-proof@printq.local", "password": sdata["temp_password"]},
+        json={"email": "comm-proof@varna.local", "password": sdata["temp_password"]},
     )
     assert shop_login.status_code == 200
     shop_h = {"Authorization": f"Bearer {shop_login.json()['access_token']}"}
@@ -2188,7 +2188,7 @@ def test_2a_compact_pdf_range_resume_sha256_since_and_pair():
     ).status_code == 416
 
     # Pairing code lookup & exchange (on-demand one-time code)
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     qr_d = requests.get(f"{BASE}/api/dashboard/shop/qr-data", headers=dash_h).json()
     assert "pairing_code" not in qr_d
@@ -2349,7 +2349,7 @@ def test_4_dashboard_offline_queue_link_status_and_pairing():
     """4: Dashboard mutations honor Idempotency-Key replays, UI ships offline action outbox + link status dot + Quick Print/pairing code."""
     import pathlib
 
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     q = requests.get(f"{BASE}/api/dashboard/queue", headers=h)
     assert q.status_code == 200
@@ -2380,7 +2380,7 @@ def test_4_dashboard_offline_queue_link_status_and_pairing():
     assert p2.headers.get("Idempotency-Replayed") == "true"
 
     dash_html = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "dashboard.html").read_text(encoding="utf-8")
-    for marker in ("printq_dash_outbox", "flushDashOutbox", "Internet OK", "Offline, printing continues", "If-None-Match", "visibilitychange"):
+    for marker in ("varna_dash_outbox", "flushDashOutbox", "Internet OK", "Offline, printing continues", "If-None-Match", "visibilitychange"):
         assert marker in dash_html, marker
     admin_js = (pathlib.Path(__file__).resolve().parent.parent.parent / "frontend" / "admin.js").read_text(encoding="utf-8")
     assert "pairing_code" in admin_js
@@ -2519,7 +2519,7 @@ def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
     shop = Shop(
         name="Race Shop",
         slug="race-shop",
-        owner_email="race@printq.local",
+        owner_email="race@varna.local",
         api_key=secrets.token_hex(32),
         is_active=True,
         commission_pct=5.0,
@@ -2527,7 +2527,7 @@ def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
     db.add(shop)
     db.flush()
     shop_id = shop.id
-    db.add(User(email="race@printq.local", hashed_password=hash_password("racepass"), role="shop_owner", shop_id=shop_id, is_active=True))
+    db.add(User(email="race@varna.local", hashed_password=hash_password("racepass"), role="shop_owner", shop_id=shop_id, is_active=True))
     db.add(PricingRule(shop_id=shop_id, color_mode="bw", sides="single", paper_size="A4", price_per_page=1.5, is_active=True))
     db.commit()
     db.close()
@@ -2628,7 +2628,7 @@ def test_1_idempotency_race_multiprocess_12_concurrent(tmp_path):
         # 4. 12 simultaneous dashboard priority PATCH -> 1 AuditLog
         staff_tok = requests.post(
             f"{base_url}/api/dashboard/auth/login",
-            json={"email": "race@printq.local", "password": "racepass"},
+            json={"email": "race@varna.local", "password": "racepass"},
             timeout=10,
         ).json()["access_token"]
         dash_hdrs = {"Authorization": f"Bearer {staff_tok}", "Idempotency-Key": "race-dash-prio-1"}
@@ -2667,7 +2667,7 @@ def test_2_one_time_pairing_code_security():
     from app import ratelimit
 
     client = TestClient(fastapi_app)
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert login.status_code == 200
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
@@ -2759,10 +2759,10 @@ def test_5_pinned_requirements_and_pg_driver_normalization():
                 f"Unpinned dependency in {req_file.name}: {ln}"
             )
 
-    s1 = Settings(DATABASE_URL="postgresql://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
-    s2 = Settings(DATABASE_URL="postgres://user:pass@db:5432/printq", SECRET_KEY="x" * 32)
-    assert s1.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
-    assert s2.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/printq"
+    s1 = Settings(DATABASE_URL="postgresql://user:pass@db:5432/varna", SECRET_KEY="x" * 32)
+    s2 = Settings(DATABASE_URL="postgres://user:pass@db:5432/varna", SECRET_KEY="x" * 32)
+    assert s1.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/varna"
+    assert s2.DATABASE_URL == "postgresql+psycopg2://user:pass@db:5432/varna"
 
 
 def test_6_ops_upgrade_abort_and_offsite_backup():
@@ -2806,12 +2806,12 @@ def test_7_settled_reprint_and_reject_unverified_file_orders():
     assert r_fake.status_code == 422, f"Order with no job_file_id got {r_fake.status_code}: {r_fake.text}"
 
     # 2. Upload a real 2-page PDF, collect + settle, then reprint -> 200 without changing settled commission
-    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"}).json()["access_token"]
     admin_h = {"Authorization": f"Bearer {admin_tok}"}
     slug = f"settle-reprint-{secrets.token_hex(4)}"
-    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Reprint Settled", "slug": slug, "owner_email": f"{slug}@printq.local", "commission_pct": 10.0}).json()
+    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Reprint Settled", "slug": slug, "owner_email": f"{slug}@varna.local", "commission_pct": 10.0}).json()
     sid = sc["id"]
-    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@printq.local", "password": sc["temp_password"]}).json()["access_token"]
+    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@varna.local", "password": sc["temp_password"]}).json()["access_token"]
     shop_h = {"Authorization": f"Bearer {shop_tok}"}
 
     buf = io.BytesIO()
@@ -2866,7 +2866,7 @@ def test_2_pairing_normalization_and_per_ip_lockout():
     from app import ratelimit
 
     ratelimit._BUCKETS.clear()
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert login.status_code == 200
     dash_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
@@ -3054,7 +3054,7 @@ def _new_shop(tag: str) -> dict:
 
     slug = f"mp-{tag}-{secrets.token_hex(3)}"
     key = secrets.token_hex(32)
-    email = f"{slug}@printq.local"
+    email = f"{slug}@varna.local"
     db = _Session()
     try:
         shop = Shop(name=f"MP {tag}", slug=slug, owner_email=email, api_key=key, is_active=True, commission_pct=5.0)
@@ -3582,8 +3582,8 @@ def test_network_info_hides_lan_ip_in_production(monkeypatch):
     assert body["lan_ip"] is None and body["lan_url"] is None
     assert "192.168.1.77" not in prod.text, "private LAN IP leaked in production"
     # behind the proxy the public host is still used
-    fwd = client.get("/api/network-info", headers={"X-Forwarded-Host": "printq.in", "X-Forwarded-Proto": "https"}).json()
-    assert fwd["effective_url"] == "https://printq.in" and fwd["lan_url"] is None
+    fwd = client.get("/api/network-info", headers={"X-Forwarded-Host": "varna.example.com", "X-Forwarded-Proto": "https"}).json()
+    assert fwd["effective_url"] == "https://varna.example.com" and fwd["lan_url"] is None
 
 
 def test_admin_session_check_is_quiet_and_correct():
@@ -3594,18 +3594,46 @@ def test_admin_session_check_is_quiet_and_correct():
     c = TestClient(fastapi_app)
     r = c.get("/api/admin/session")
     assert r.status_code == 200 and r.json() == {"logged_in": False}
-    c.cookies.set("printq_admin_session", "garbage.token.value")
+    c.cookies.set("varna_admin_session", "garbage.token.value")
     r = c.get("/api/admin/session")
     assert r.status_code == 200 and r.json() == {"logged_in": False}
     # real admin login sets the cookie -> logged in
     c2 = TestClient(fastapi_app)
-    lr = c2.post("/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+    lr = c2.post("/api/admin/login", json={"email": "admin@varna.local", "password": "admin123"})
     assert lr.status_code == 200, lr.text
     assert c2.get("/api/admin/session").json() == {"logged_in": True}
-    c2.post("/api/admin/logout", headers={"X-Requested-With": "PrintQ"})
+    c2.post("/api/admin/logout", headers={"X-Requested-With": "Varna"})
     assert c2.get("/api/admin/session").json() == {"logged_in": False}
     # shop staff are not admins
     assert c.get("/api/admin/shops").status_code in (401, 403)
+
+
+def test_a_session_from_before_the_rename_still_works_and_new_ones_use_the_new_names():
+    """The admin cookie and the security header used to carry the old product name. Someone who is still signed in
+    (24 h) or has a tab open from before the upgrade must not be thrown out; nothing new is written under the old names."""
+    from fastapi.testclient import TestClient
+    from app.main import app as fastapi_app
+
+    c = TestClient(fastapi_app)
+    lr = c.post("/api/admin/login", json={"email": "admin@varna.local", "password": "admin123"})
+    assert lr.status_code == 200, lr.text
+    cookies = lr.headers.get_list("set-cookie")
+    assert any(h.startswith("varna_admin_session=") and "Max-Age=86400" in h for h in cookies), cookies
+    assert not any(h.startswith("printq_admin_session=") and "Max-Age=86400" in h for h in cookies), "never set under the old name"
+    token = c.cookies.get("varna_admin_session")
+    assert token
+
+    old = TestClient(fastapi_app)
+    old.cookies.set("printq_admin_session", token)
+    assert old.get("/api/admin/session").json() == {"logged_in": True}, "the old cookie is still read"
+    for header, expected in (("PrintQ", 404), ("Varna", 404), ("Something else", 403), (None, 403)):
+        h = {"X-Requested-With": header} if header else {}
+        got = old.post("/api/admin/shops/999999/settle-commission", headers=h).status_code
+        assert got == expected, (header, got)
+
+    out = old.post("/api/admin/logout")
+    gone = " ".join(out.headers.get_list("set-cookie"))
+    assert "varna_admin_session=" in gone and "printq_admin_session=" in gone, "logging out clears both names"
 
 
 def test_shop_page_gets_its_own_config_before_the_page_scripts():
@@ -3635,11 +3663,11 @@ def test_shop_page_gets_its_own_config_before_the_page_scripts():
 # Change password, forgot password (admin reset), failed-login limit
 # ---------------------------------------------------------------------------
 def _new_admin(tag: str) -> dict:
-    """A separate platform admin, so password tests never touch the shared admin@printq.local login."""
+    """A separate platform admin, so password tests never touch the shared admin@varna.local login."""
     from app.models import User
     from app.auth import hash_password
 
-    email = f"admin-{tag}-{secrets.token_hex(3)}@printq.local"
+    email = f"admin-{tag}-{secrets.token_hex(3)}@varna.local"
     db = _Session()
     try:
         db.add(User(email=email, hashed_password=hash_password("adminpw-1234"), role="admin", shop_id=None, is_active=True))
@@ -3651,7 +3679,7 @@ def _new_admin(tag: str) -> dict:
 
 def _admin_session(admin: dict) -> "requests.Session":
     s = requests.Session()
-    s.headers["X-Requested-With"] = "PrintQ"
+    s.headers["X-Requested-With"] = "Varna"
     r = s.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]})
     assert r.status_code == 200, r.text
     return s
@@ -3723,7 +3751,7 @@ def test_admin_can_reset_an_owner_password_and_owner_is_signed_out():
 
 
 def test_wrong_passwords_are_limited_but_good_ones_never_are():
-    email = f"nobody-{secrets.token_hex(3)}@printq.local"
+    email = f"nobody-{secrets.token_hex(3)}@varna.local"
     statuses = [requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": email, "password": "wrong"}).status_code
                 for _ in range(9)]
     assert statuses[:8] == [401] * 8 and statuses[8] == 429, statuses
@@ -3772,7 +3800,7 @@ def test_admin_command_line_reset_works():
     assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": admin["password"]}).status_code == 401
     assert requests.post(f"{BASE}/api/admin/login", json={"email": admin["email"], "password": new_pw}).status_code == 200
     with pytest.raises(SystemExit):
-        reset_admin_password.reset("no-such-admin@printq.local")
+        reset_admin_password.reset("no-such-admin@varna.local")
 
 
 def test_burst_of_simultaneous_requests_all_succeed():
@@ -4034,7 +4062,7 @@ def _platform_admin() -> "requests.Session":
     return _admin_session(_new_admin("signup"))
 
 
-def _open_signups(admin, upi="printq@okbank", fee=2000):
+def _open_signups(admin, upi="varna@okbank", fee=2000):
     r = admin.put(f"{BASE}/api/admin/platform", json={"upi_id": upi, "onboarding_fee": fee})
     assert r.status_code == 200, r.text
     return r.json()
@@ -4062,7 +4090,7 @@ def test_signup_stays_closed_until_the_admin_sets_a_upi_id():
     assert admin.put(f"{BASE}/api/admin/platform", json={"upi_id": "a@b", "onboarding_fee": 0}).status_code == 422
     _open_signups(admin)
     info = requests.get(f"{BASE}/api/join/info").json()
-    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "printq@okbank", "payee_name": "PrintQ"}
+    assert info == {"open": True, "fee": 2000, "commission_pct": 5.0, "upi_id": "varna@okbank", "payee_name": "Varna"}
     qr = requests.get(f"{BASE}/api/join/qr.svg")
     assert qr.status_code == 200 and qr.headers["content-type"].startswith("image/svg+xml")
     # only a platform admin may change these
@@ -4209,11 +4237,11 @@ def _fake_app_zip(path, version="9.9.9"):
     import zipfile
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         if version:
-            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version={version}\nsha256={'a' * 64}\nbuilt=2026-12-22T10:00:00Z\n")
-        z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ-windowless-app")
-        z.writestr("PrintQ-ShopPC/PrintQ-debug.exe", b"MZ-app-with-window")
-        z.writestr("PrintQ-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
-        z.writestr("PrintQ-ShopPC/README.txt", "double-click PrintQ")
+            z.writestr("Varna-ShopPC/VERSION.txt", f"version={version}\nsha256={'a' * 64}\nbuilt=2026-12-22T10:00:00Z\n")
+        z.writestr("Varna-ShopPC/Varna.exe", b"MZ-windowless-app")
+        z.writestr("Varna-ShopPC/Varna-debug.exe", b"MZ-app-with-window")
+        z.writestr("Varna-ShopPC/SumatraPDF.exe", b"MZ-sumatra")
+        z.writestr("Varna-ShopPC/README.txt", "double-click Varna")
 
 
 @pytest.fixture
@@ -4252,11 +4280,11 @@ def test_shop_pc_app_zip_has_the_shops_address_and_a_pairing_code_inside(app_zip
     assert got.status_code == 200 and got.headers["content-type"] == "application/zip"
     assert "attachment" in got.headers["content-disposition"] and shop["slug"] in got.headers["content-disposition"]
     files = _read_zip(got.content)
-    assert files["PrintQ-ShopPC/PrintQ.exe"] == b"MZ-windowless-app"
-    assert files["PrintQ-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
+    assert files["Varna-ShopPC/Varna.exe"] == b"MZ-windowless-app"
+    assert files["Varna-ShopPC/SumatraPDF.exe"] == b"MZ-sumatra"
     cfg = configparser.ConfigParser()
-    cfg.read_string(files["PrintQ-ShopPC/config.ini"].decode())
-    assert "api_key" not in cfg["server"] and shop["key"] not in files["PrintQ-ShopPC/config.ini"].decode()
+    cfg.read_string(files["Varna-ShopPC/config.ini"].decode())
+    assert "api_key" not in cfg["server"] and shop["key"] not in files["Varna-ShopPC/config.ini"].decode()
     assert cfg["server"]["pairing_code"].startswith(f"PQ-{shop['id']}-")
     assert cfg["server"]["url"] == BASE                       # no BASE_URL set in tests: the address the owner used
     assert cfg["agent"]["auto_collect_seconds"] == "1800" and cfg["agent"]["separator_page"] == "true"
@@ -4287,7 +4315,7 @@ def test_admin_can_make_the_pc_app_for_any_shop_but_owners_cannot(app_zip):
     r = admin.post(f"{BASE}/api/admin/shops/{sid}/agent-download")
     assert r.status_code == 200, r.text
     files = _read_zip(requests.get(BASE + r.json()["url"]).content)
-    ini = files["PrintQ-ShopPC/config.ini"].decode()
+    ini = files["Varna-ShopPC/config.ini"].decode()
     assert shop["key"] not in ini and f"pairing_code = PQ-{sid}-" in ini
     r = requests.post(f"{BASE}/api/admin/shops/{sid}/agent-download", headers=_login(shop))
     assert r.status_code in (401, 403)
@@ -4467,7 +4495,7 @@ def _staff_auth(shop: dict) -> dict:
     from app.models import User
     from app.auth import hash_password
 
-    email = f"staff-{secrets.token_hex(3)}@printq.local"
+    email = f"staff-{secrets.token_hex(3)}@varna.local"
     db = _Session()
     try:
         db.add(User(email=email, hashed_password=hash_password("staff-pw-1234"), role="staff", shop_id=shop["id"], is_active=True))
@@ -4633,7 +4661,7 @@ def test_admin_create_shop_rejects_bad_input():
         {"name": "Fine Name", "owner_email": ok_email, "commission_pct": "nan"},
         {"name": "Fine Name", "owner_email": ok_email, "commission_pct": 99},
         {"name": "!!!", "owner_email": ok_email},                       # no letters or digits: no web address possible
-        {"name": "Fine Name", "owner_email": "admin@printq.local"},      # already used by another account
+        {"name": "Fine Name", "owner_email": "admin@varna.local"},      # already used by another account
     ):
         r = s.post(f"{BASE}/api/admin/shops", json=bad)
         assert r.status_code in (409, 422), (bad, r.status_code, r.text)
@@ -4835,7 +4863,7 @@ def test_owner_sees_fixed_commission_and_the_unpaid_fee_with_the_admins_upi():
     b = _billing(shop)
     assert b["commission_pct"] == 3.5
     assert b["onboarding_fee"] == 1500 and b["fee_due"] == 1500 and b["onboarding_paid"] is False
-    assert b["upi_id"] == "printq@okbank" and b["payee_name"] == "PrintQ"
+    assert b["upi_id"] == "varna@okbank" and b["payee_name"] == "Varna"
 
 
 def test_marking_the_fee_paid_hides_it_and_marking_unpaid_brings_it_back():
@@ -4846,7 +4874,7 @@ def test_marking_the_fee_paid_hides_it_and_marking_unpaid_brings_it_back():
     assert r.status_code == 200 and r.json()["onboarding_paid"] is True, r.text
     b = _billing(shop)
     assert b["fee_due"] == 0 and b["onboarding_paid"] is True and b["onboarding_paid_at"]
-    assert b["commission_pct"] == 3.5 and b["upi_id"] == "printq@okbank"     # commission and UPI stay visible
+    assert b["commission_pct"] == 3.5 and b["upi_id"] == "varna@okbank"     # commission and UPI stay visible
     assert _shop_row(admin, shop["id"])["onboarding_paid"] is True
     assert admin.patch(url, json={"onboarding_paid": False}).status_code == 200
     b = _billing(shop)
@@ -5102,7 +5130,7 @@ def test_pages_use_no_colours_from_other_palettes():
 
 def test_home_page_is_a_clean_start_page_without_dev_logins():
     html = requests.get(f"{BASE}/").text
-    for bad in ("admin123", "staff123", "printq.local", "LAN URL", "192.0.2", "Consumer Dashboard", "SaaS Control"):
+    for bad in ("admin123", "staff123", "printq.local", "varna.local", "LAN URL", "192.0.2", "Consumer Dashboard", "SaaS Control"):
         assert bad not in html, bad
     for good in ('href="/join"', 'href="/dashboard"', 'href="/terms"'):
         assert good in html, good
@@ -5132,7 +5160,7 @@ def test_every_page_scales_to_the_screen_and_the_wide_ones_have_a_pc_layout():
 
 
 def test_home_and_signup_pages_sell_the_real_benefit_and_never_promise_no_queue():
-    """PrintQ's point: no files on WhatsApp and no saving customers' numbers. The queue stays, so never claim it goes away."""
+    """Varna's point: no files on WhatsApp and no saving customers' numbers. The queue stays, so never claim it goes away."""
     front = _front_dir()
     home = requests.get(f"{BASE}/").text
     assert "WhatsApp" in home and "number" in home and "queue" in home.lower()
@@ -5151,11 +5179,11 @@ def test_files_of_a_finished_order_are_deleted_and_a_reprint_says_so():
     from app import cleanup
     from app.models import Job
 
-    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+    admin_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"}).json()["access_token"]
     admin_h = {"Authorization": f"Bearer {admin_tok}"}
     slug = f"finished-{secrets.token_hex(4)}"
-    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Finished Files", "slug": slug, "owner_email": f"{slug}@printq.local", "commission_pct": 5.0}).json()
-    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@printq.local", "password": sc["temp_password"]}).json()["access_token"]
+    sc = requests.post(f"{BASE}/api/admin/shops", headers=admin_h, json={"name": "Finished Files", "slug": slug, "owner_email": f"{slug}@varna.local", "commission_pct": 5.0}).json()
+    shop_tok = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": f"{slug}@varna.local", "password": sc["temp_password"]}).json()["access_token"]
     shop_h = {"Authorization": f"Bearer {shop_tok}"}
 
     buf = io.BytesIO()
@@ -5399,14 +5427,14 @@ def test_h6_owner_dashboard_reports_an_update_for_an_older_shop_pc():
     kept = Path(settings.UPLOAD_DIR) / "_shop_pc_app.zip"
     kept.parent.mkdir(parents=True, exist_ok=True)
     backup = kept.read_bytes() if kept.exists() else None
-    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"})
+    login = requests.post(f"{BASE}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"})
     owner_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
     agent_h = {"X-Api-Key": TEST_API_KEY}
     sha = "cd" * 32
     try:
         with zipfile.ZipFile(kept, "w") as z:
-            z.writestr("PrintQ-ShopPC/PrintQ.exe", b"MZ")
-            z.writestr("PrintQ-ShopPC/VERSION.txt", f"version=9.9.0\r\nsha256={sha}\r\nbuilt=2026-12-22T10:00:00Z\r\n")
+            z.writestr("Varna-ShopPC/Varna.exe", b"MZ")
+            z.writestr("Varna-ShopPC/VERSION.txt", f"version=9.9.0\r\nsha256={sha}\r\nbuilt=2026-12-22T10:00:00Z\r\n")
         beat = lambda v: requests.post(f"{BASE}/api/jobs/heartbeat", headers=agent_h, json={"version": v, "printer_names": ["HP LaserJet"]})
         assert beat("1.3.0").status_code == 200
         q = requests.get(f"{BASE}/api/dashboard/queue", headers=owner_h)
@@ -5556,7 +5584,7 @@ def test_h2_the_zip_carries_a_one_time_code_for_a_day_and_a_new_pc_pairs_with_it
 
     def download_code():
         link = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth).json()["url"]
-        ini = _read_zip(requests.get(BASE + link).content)["PrintQ-ShopPC/config.ini"].decode()
+        ini = _read_zip(requests.get(BASE + link).content)["Varna-ShopPC/config.ini"].decode()
         cfg = configparser.ConfigParser()
         cfg.read_string(ini)
         assert shop["key"] not in ini and "api_key" not in cfg["server"]
@@ -5580,7 +5608,7 @@ def test_h2_the_zip_carries_a_one_time_code_for_a_day_and_a_new_pc_pairs_with_it
 def test_h2_a_shop_made_by_the_admin_has_no_key_until_its_pc_pairs():
     import secrets as _s
     admin = _admin_session(_new_admin("h2"))
-    r = admin.post(f"{BASE}/api/admin/shops", json={"name": "H2 Admin Shop", "owner_email": f"h2-{_s.token_hex(3)}@printq.local", "commission_pct": 5.0})
+    r = admin.post(f"{BASE}/api/admin/shops", json={"name": "H2 Admin Shop", "owner_email": f"h2-{_s.token_hex(3)}@varna.local", "commission_pct": 5.0})
     assert r.status_code == 200, r.text
     made = r.json()
     assert "api_key" not in made and made["pairing_code"].startswith(f"PQ-{made['id']}-")
@@ -5649,7 +5677,7 @@ def test_h2_an_old_kept_copy_is_replaced_at_once_when_a_newer_release_exists(mon
     r = requests.post(f"{BASE}/api/dashboard/shop/agent-download", headers=auth)
     assert r.status_code == 200 and len(fetched) == 1, "the release was rebuilt: no need to wait for the six-hour copy to expire"
     zipped = _read_zip(requests.get(BASE + r.json()["url"]).content)
-    assert b"pairing_code" in zipped["PrintQ-ShopPC/config.ini"] and len(fetched) == 1
+    assert b"pairing_code" in zipped["Varna-ShopPC/config.ini"] and len(fetched) == 1
 
 
 def test_h2_the_first_app_that_can_pair_is_the_one_the_server_asks_for():
@@ -5739,6 +5767,7 @@ _T2_ATTACKS = [
     ("PATCH", "/api/dashboard/jobs/{job_id}/status", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/status", {"status": "cancelled"}), (404,)),
     ("PATCH", "/api/dashboard/jobs/{job_id}/priority", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/priority", {"priority": 2}), (404,)),
     ("PATCH", "/api/dashboard/jobs/{job_id}/payment", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/payment", {"payment_status": "paid"}), (404,)),
+    ("PATCH", "/api/dashboard/jobs/{job_id}/delivery", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/delivery", {"action": "out"}), (404,)),
     ("POST", "/api/dashboard/jobs/{job_id}/print", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/print"), (404,)),
     ("POST", "/api/dashboard/jobs/{job_id}/reprint", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/reprint"), (404,)),
     ("GET", "/api/dashboard/jobs/{job_id}/files/{file_id}/pdf", lambda w: _t2_dash(w, f"/jobs/{w['b']['job_id']}/files/{w['b']['public_id']}/pdf"), (404,)),
@@ -5976,7 +6005,7 @@ def test_t2_a_shops_own_credentials_open_no_admin_route(t2):
         "the owner of shop A": t2["a_auth"],
         "the shop PC of shop A": {"X-API-Key": t2["A"]["key"]},
         # the admin page keeps its login in a cookie: an owner's token put there must not be taken for an admin's
-        "the owner of shop A, as the admin cookie": {"Cookie": f"printq_admin_session={owner_token}", "X-Requested-With": "PrintQ"},
+        "the owner of shop A, as the admin cookie": {"Cookie": f"varna_admin_session={owner_token}", "X-Requested-With": "Varna"},
     }
     problems = []
     for method, path in admin:
@@ -6086,7 +6115,7 @@ def _new_staff(shop: dict) -> dict:
     import secrets
     from app.models import User
     from app.auth import hash_password
-    email = f"staff-{secrets.token_hex(3)}@printq.local"
+    email = f"staff-{secrets.token_hex(3)}@varna.local"
     db = _Session()
     try:
         db.add(User(email=email, hashed_password=hash_password("pw12345678"), role="staff", shop_id=shop["id"], is_active=True))
@@ -6584,3 +6613,317 @@ def test_the_customer_and_owner_pages_know_about_delivery_and_say_it_in_telugu_a
         assert f"'{text}':" in words, text
     for el in ("Payment received", "Waiting for payment", "delivery_place", "delivery_room", "amount_due", "awaiting_payment"):
         assert el in dash, el
+
+
+# ===========================================================================
+# Delivery stage 1c: handover code, out for delivery -> delivered, safety nets, expiry, privacy, closing report
+# ===========================================================================
+
+def _dlv_paid_ready(d, *, room="Block C 12", phone="9876500222", name="Rita"):
+    """A delivery order that is paid and printed (status ready): the shop is about to take it out."""
+    out = _dlv_order(d["shop"], {"place_id": d["places"]["Boys Hostel"], "room": room}, name=name, phone=phone).json()
+    jid = out["job_id"]
+    pay = requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/payment", headers=d["auth"], json={"payment_status": "paid", "payment_method": "upi"}, timeout=15)
+    assert pay.status_code == 200, pay.text
+    ready = requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/status", headers=d["auth"], json={"status": "ready"}, timeout=15)
+    assert ready.status_code == 200, ready.text
+    return {"id": jid, "token": out["token"], "phone": phone}
+
+
+def _deliver(d, jid, **body):
+    return requests.patch(f"{BASE}/api/dashboard/jobs/{jid}/delivery", headers=d["auth"], json=body, timeout=15)
+
+
+def _my_order(shop: dict, token: str, phone: str) -> list:
+    r = requests.post(f"{BASE}/s/{shop['slug']}/my-orders", json={"orders": [{"token": token, "phone": phone}]}, timeout=15)
+    assert r.status_code == 200, r.text
+    return r.json()["orders"]
+
+
+def _ledger_rows(job_id: int) -> list:
+    from app.models import CommissionLedger
+    db = _Session()
+    try:
+        return [(r.gross_amount, r.commission_amount, r.status) for r in db.query(CommissionLedger).filter(CommissionLedger.job_id == job_id).all()]
+    finally:
+        db.close()
+
+
+def _db_update_job(job_id: int, **changes):
+    from app.models import Job
+    db = _Session()
+    try:
+        db.query(Job).filter(Job.id == job_id).update(changes)
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_a_delivery_order_has_a_handover_code_that_only_its_customer_can_see():
+    d = _delivery_shop("hcode")
+    shop = d["shop"]
+    o = _dlv_paid_ready(d)
+    code = _db_job(o["id"])["delivery_code"]
+    assert code and len(code) == 4 and code.isdigit(), code
+    # the customer, who knows the phone number of the order
+    mine = _my_order(shop, o["token"], o["phone"])
+    assert len(mine) == 1 and mine[0]["delivery_code"] == code
+    assert _my_order(shop, o["token"], "9000000000") == [], "someone who only guessed the token gets nothing"
+    # nobody else ever sees it: the public tracker, the owner's lists and details, the shop PC app
+    pub = requests.get(f"{BASE}/s/{shop['slug']}/jobs/{o['token']}/status", timeout=15).json()
+    assert "delivery_code" not in pub and "delivery_room" not in pub
+    q = requests.get(f"{BASE}/api/dashboard/queue", headers=d["auth"], timeout=15).json()["jobs"]
+    assert all("delivery_code" not in j for j in q)
+    det = requests.get(f"{BASE}/api/dashboard/queue/{o['id']}", headers=d["auth"], timeout=15).json()
+    assert "delivery_code" not in det
+    agent_view = requests.get(f"{BASE}/api/jobs/{o['id']}", headers={"X-API-Key": shop["key"]}, timeout=15).json()
+    assert "delivery_code" not in agent_view and "delivery_room" not in agent_view
+    # a pick-up order has no code at all
+    pickup = _dlv_order(shop, None, phone="9876500333").json()
+    assert _db_job(pickup["job_id"])["delivery_code"] is None
+    assert _my_order(shop, pickup["token"], "9876500333")[0]["delivery_code"] is None
+
+
+def test_the_owner_takes_a_printed_delivery_out_and_marks_it_delivered_with_the_customers_code():
+    d = _delivery_shop("hflow")
+    o = _dlv_paid_ready(d)
+    code = _db_job(o["id"])["delivery_code"]
+    wrong = "0000" if code != "0000" else "1111"
+
+    out = _deliver(d, o["id"], action="out")
+    assert out.status_code == 200 and out.json()["status"] == "out_for_delivery", out.text
+    assert "delivery_code" not in out.json(), "the owner must not be able to read the code, only to type what the customer says"
+    assert _deliver(d, o["id"], action="out").json()["status"] == "out_for_delivery", "tapping twice does no harm"
+
+    for body in ({"action": "delivered", "code": wrong}, {"action": "delivered"}, {"action": "delivered", "code": "12"}, {"action": "delivered", "code": 1234}):
+        r = _deliver(d, o["id"], **body)
+        assert r.status_code == 422, (body, r.text)
+        assert _db_job(o["id"])["status"] == "out_for_delivery", "a wrong code changes nothing"
+    assert _ledger_rows(o["id"]) == [], "no commission before it is really delivered"
+
+    done = _deliver(d, o["id"], action="delivered", code=code)
+    assert done.status_code == 200 and done.json()["status"] == "collected", done.text
+    assert _ledger_rows(o["id"]) == [(1.5, round(1.5 * 5.0 / 100, 2), "pending")], "commission on the print amount only, once"
+    again = _deliver(d, o["id"], action="delivered", code=code)
+    assert again.status_code == 200 and again.json()["status"] == "collected"
+    assert len(_ledger_rows(o["id"])) == 1, "delivering twice must not earn commission twice"
+    # the customer's page says delivered
+    assert _my_order(d["shop"], o["token"], o["phone"])[0]["status"] == "collected"
+
+
+def test_the_delivery_buttons_refuse_what_makes_no_sense():
+    d = _delivery_shop("hrules")
+    shop = d["shop"]
+    boys = d["places"]["Boys Hostel"]
+    # waiting for payment: nothing to take out
+    waiting = _dlv_order(shop, {"place_id": boys, "room": "Block A 1"}).json()
+    assert _deliver(d, waiting["job_id"], action="out").status_code == 409
+    assert _deliver(d, waiting["job_id"], action="delivered", skip_code=True).status_code == 409
+    assert _db_job(waiting["job_id"])["status"] == "awaiting_payment"
+    # paid but not printed yet
+    queued = _dlv_order(shop, {"place_id": boys, "room": "Block A 2"}).json()
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{queued['job_id']}/payment", headers=d["auth"], json={"payment_status": "paid"}, timeout=15).status_code == 200
+    refused = _deliver(d, queued["job_id"], action="out")
+    assert refused.status_code == 409 and "print" in refused.json()["detail"].lower()
+    # a pick-up order is not a delivery
+    pickup = _dlv_order(shop, None, phone="9876500444").json()
+    assert _deliver(d, pickup["job_id"], action="out").status_code == 409
+    # an order the shop forced through without payment can never be marked delivered
+    forced = _dlv_order(shop, {"place_id": boys, "room": "Block A 3"}).json()
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{forced['job_id']}/status", headers=d["auth"], json={"status": "ready"}, timeout=15).status_code == 200
+    unpaid = _deliver(d, forced["job_id"], action="delivered", skip_code=True)
+    assert unpaid.status_code == 409 and "payment" in unpaid.json()["detail"].lower()
+    # a cancelled order cannot be delivered
+    o = _dlv_paid_ready(d, room="Block A 4", phone="9876500555")
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{o['id']}/status", headers=d["auth"], json={"status": "cancelled"}, timeout=15).status_code == 200
+    assert _deliver(d, o["id"], action="out").status_code == 409
+    # junk
+    ok = _dlv_paid_ready(d, room="Block A 5", phone="9876500666")
+    assert _deliver(d, ok["id"], action="fly").status_code == 422
+    assert _deliver(d, ok["id"]).status_code == 422
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{ok['id']}/delivery", json={"action": "out"}, timeout=15).status_code == 401
+    # when the customer cannot find the code the owner can still hand over, straight from "ready"
+    done = _deliver(d, ok["id"], action="delivered", skip_code=True)
+    assert done.status_code == 200 and done.json()["status"] == "collected"
+    # taking it back out of "out for delivery" (a wrong tap) works through the normal status buttons
+    back = _dlv_paid_ready(d, room="Block A 6", phone="9876500777")
+    assert _deliver(d, back["id"], action="out").status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{back['id']}/status", headers=d["auth"], json={"status": "ready"}, timeout=15).json()["status"] == "ready"
+    assert requests.patch(f"{BASE}/api/dashboard/queue/{back['id']}/status", headers=d["auth"], json={"status": "out_for_delivery"}, timeout=15).status_code == 200
+
+
+def test_the_shop_pc_app_can_never_mark_a_delivery_order_collected():
+    d = _delivery_shop("hagent")
+    shop = d["shop"]
+    o = _dlv_paid_ready(d)
+    key = {"X-API-Key": shop["key"]}
+    seen = requests.get(f"{BASE}/api/jobs/{o['id']}", headers=key, timeout=15).json()
+    assert seen["is_delivery"] is True and "delivery_room" not in seen
+    auto = requests.patch(f"{BASE}/api/jobs/{o['id']}/status", headers=key, json={"status": "collected", "agent_note": "Auto-collected by Varna Agent"}, timeout=15)
+    assert auto.status_code == 200 and auto.json()["status"] == "ready", "old shop PC apps still try this: it is ignored, not an error"
+    assert _db_job(o["id"])["status"] == "ready"
+    assert _ledger_rows(o["id"]) == []
+    # a pick-up order is collected by the shop PC as always
+    pickup = _dlv_order(shop, None, phone="9876500888").json()
+    plain = requests.patch(f"{BASE}/api/jobs/{pickup['job_id']}/status", headers=key, json={"status": "collected"}, timeout=15)
+    assert plain.status_code == 200 and plain.json()["status"] == "collected"
+
+
+def test_the_customer_is_buzzed_when_the_delivery_leaves_and_never_told_to_collect(monkeypatch):
+    import json as _json
+    from types import SimpleNamespace
+    from app import push
+    sent = []
+    monkeypatch.setattr(push, "webpush", lambda **kw: sent.append(_json.loads(kw["data"])))
+
+    class _Inline:
+        def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
+            self.target, self.args = target, args
+        def start(self):
+            self.target(*self.args)
+    monkeypatch.setattr(push.threading, "Thread", _Inline)
+    shop = SimpleNamespace(name="Campus Print", slug="campus")
+    sub = lambda lang: _json.dumps({"endpoint": "https://fcm.googleapis.com/fcm/send/x", "keys": {"p256dh": "a", "auth": "b"}, "lang": lang})
+    job = lambda status, delivery, lang="en": SimpleNamespace(status=status, is_delivery=delivery, push_subscription=sub(lang), token="A-007")
+
+    push.notify_ready(job("ready", False), shop, "printed")
+    assert len(sent) == 1 and "collect" in sent[0]["body"].lower(), "pick-up orders: buzz when ready, as before"
+    sent.clear()
+    push.notify_ready(job("ready", True), shop, "printed")
+    assert sent == [], "a printed delivery is not 'ready to collect': nothing to tell the customer yet"
+    push.notify_ready(job("out_for_delivery", True), shop, "ready")
+    assert len(sent) == 1
+    assert "collect" not in sent[0]["body"].lower() and "A-007" in sent[0]["body"] and "way" in sent[0]["title"].lower(), sent
+    sent.clear()
+    push.notify_ready(job("out_for_delivery", True), shop, "out_for_delivery")
+    assert sent == [], "no second buzz for the same change"
+    for lang in ("te", "hi"):
+        push.notify_ready(job("out_for_delivery", True, lang), shop, "ready")
+    assert len(sent) == 2 and all(m["title"] and m["title"] != push._MESSAGES["en"][0] for m in sent)
+    assert not any("way" in m["title"].lower() for m in sent), "the Telugu and Hindi buzz are really translated"
+
+
+def test_delivery_orders_nobody_pays_for_are_cancelled_after_two_hours_and_their_files_go():
+    from datetime import datetime, timedelta
+    from app import cleanup
+    from app.models import AuditLog
+    d = _delivery_shop("hexp")
+    shop, boys = d["shop"], d["places"]["Boys Hostel"]
+    old = datetime.utcnow() - timedelta(hours=3)
+
+    def order(room, phone):
+        return _dlv_order(shop, {"place_id": boys, "room": room}, phone=phone).json()
+
+    fresh = order("Block B 1", "9876501001")
+    stale = order("Block B 2", "9876501002")
+    claimed = order("Block B 3", "9876501003")
+    paid = order("Block B 4", "9876501004")
+    pickup = _dlv_order(shop, None, phone="9876501005").json()
+    assert requests.post(f"{BASE}/s/{shop['slug']}/jobs/{claimed['token']}/pay-intent", json={"method": "upi", "phone": "9876501003", "utr": "123456789012"}, timeout=15).status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{paid['job_id']}/payment", headers=d["auth"], json={"payment_status": "paid"}, timeout=15).status_code == 200
+    _db_update_job(fresh["job_id"], created_at=datetime.utcnow() - timedelta(minutes=100))
+    for o in (stale, claimed, paid, pickup):
+        _db_update_job(o["job_id"], created_at=old)
+
+    assert cleanup.expire_unpaid_delivery_orders() >= 1
+    status = lambda o: _db_job(o["job_id"])["status"]
+    assert status(stale) == "cancelled"
+    assert status(fresh) == "awaiting_payment", "still inside the two hours"
+    assert status(claimed) == "awaiting_payment", "the customer says they paid: the owner decides, we never cancel that"
+    assert status(paid) == "queued"
+    assert status(pickup) != "cancelled", "pick-up orders are never touched"
+    assert cleanup.expire_unpaid_delivery_orders() == 0, "nothing left to cancel"
+
+    db = _Session()
+    try:
+        notes = [r.detail for r in db.query(AuditLog).filter(AuditLog.job_id == stale["job_id"], AuditLog.action == "status_change")]
+    finally:
+        db.close()
+    assert any("not paid in time" in (n or "") for n in notes), notes
+    # the customer's page says why
+    assert requests.get(f"{BASE}/s/{shop['slug']}/jobs/{stale['token']}/status", timeout=15).json()["status"] == "cancelled"
+    # its files do not wait for the 24-hour sweep: the normal finished-order sweep takes them
+    _db_update_job(stale["job_id"], updated_at=datetime.utcnow() - timedelta(minutes=11))
+    cleanup.cleanup_finished_files()
+    from app.cleanup import files_deleted
+    db = _Session()
+    try:
+        assert files_deleted(db, stale["job_id"]) is True
+        assert files_deleted(db, fresh["job_id"]) is False
+    finally:
+        db.close()
+
+
+def test_the_room_and_code_are_wiped_a_day_after_the_delivery_is_over():
+    from datetime import datetime, timedelta
+    from app import cleanup
+    d = _delivery_shop("hpurge")
+    longago = datetime.utcnow() - timedelta(hours=25)
+    delivered = _dlv_paid_ready(d, room="Block P 1", phone="9876502001")
+    recent = _dlv_paid_ready(d, room="Block P 2", phone="9876502002")
+    on_way = _dlv_paid_ready(d, room="Block P 3", phone="9876502003")
+    cancelled = _dlv_paid_ready(d, room="Block P 4", phone="9876502004")
+    assert _deliver(d, delivered["id"], action="delivered", skip_code=True).status_code == 200
+    assert _deliver(d, recent["id"], action="delivered", skip_code=True).status_code == 200
+    assert _deliver(d, on_way["id"], action="out").status_code == 200
+    assert requests.patch(f"{BASE}/api/dashboard/jobs/{cancelled['id']}/status", headers=d["auth"], json={"status": "cancelled"}, timeout=15).status_code == 200
+    for o in (delivered, on_way, cancelled):
+        _db_update_job(o["id"], updated_at=longago)
+
+    assert cleanup.purge_delivery_details() >= 2
+    gone = lambda o: (_db_job(o["id"])["delivery_room"], _db_job(o["id"])["delivery_code"])
+    assert gone(delivered) == (None, None) and gone(cancelled) == (None, None)
+    assert gone(recent)[0] == "Block P 2" and gone(recent)[1], "the customer may still need it today"
+    assert gone(on_way)[0] == "Block P 3" and gone(on_way)[1], "still on its way: the address is still needed, however old"
+    row = _db_job(delivered["id"])
+    assert row["delivery_place"] == "Boys Hostel" and row["delivery_fee"] == 15.0, "the place and fee are not personal and the books need them"
+    assert cleanup.purge_delivery_details() == 0
+    # the customer's order list still works and still says delivered
+    assert _my_order(d["shop"], delivered["token"], delivered["phone"])[0]["status"] == "collected"
+    assert _my_order(d["shop"], delivered["token"], delivered["phone"])[0]["delivery_code"] is None
+
+
+def test_the_background_sweep_runs_the_delivery_clean_up():
+    import inspect
+    from app import main
+    src = inspect.getsource(main._start_cleanup_scheduler)
+    assert "expire_unpaid_delivery_orders" in src and "purge_delivery_details" in src
+
+
+def test_the_closing_report_counts_what_the_customer_really_paid_and_shows_the_delivery_fees():
+    d = _delivery_shop("hrep")
+    shop, auth, boys = d["shop"], d["auth"], d["places"]["Boys Hostel"]
+    o = _dlv_paid_ready(d)                                        # print 1.50 + delivery 15.00, paid by UPI
+    waiting = _dlv_order(shop, {"place_id": boys, "room": "Block R 9"}, phone="9876503001").json()   # 16.50 still to come
+    pickup = _dlv_order(shop, None, phone="9876503002").json()                                       # 1.50, unpaid, as before
+    today = requests.get(f"{BASE}/api/dashboard/reports/today", headers=auth, timeout=15).json()
+    assert today["upi"] == {"count": 1, "amount": 16.5}, today
+    assert today["delivery_fees"] == {"count": 1, "amount": 15.0}, today
+    assert today["unpaid"]["count"] == 2 and today["unpaid"]["amount"] == 18.0, today
+    by_token = {x["token"]: x for x in today["unpaid"]["orders"]}
+    assert by_token[waiting["token"]]["amount_due"] == 16.5 and by_token[pickup["token"]]["amount_due"] == 1.5
+    daily = requests.get(f"{BASE}/api/dashboard/reports/daily?days=1", headers=auth, timeout=15).json()
+    row = daily[-1]
+    assert row["upi"] == 16.5 and row["delivery_fees"] == 15.0 and row["unpaid"] == 18.0 and row["revenue"] == 34.5, row
+
+
+def test_the_owner_and_customer_pages_have_the_delivery_steps_and_say_them_in_telugu_and_hindi():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "frontend"
+    page = (root / "index.html").read_text(encoding="utf-8")
+    words = (root / "i18n.js").read_text(encoding="utf-8")
+    dash = (root / "dashboard.html").read_text(encoding="utf-8")
+    for el in ("delivery_code", "out_for_delivery", "On its way to you", "Your handover code"):
+        assert el in page, el
+    for text in (
+        "On its way to you",
+        "Your handover code",
+        "Tell this code to the delivery person when you get your prints.",
+        "This order was cancelled. If you already paid, please talk to the shop.",
+    ):
+        assert f"'{text}':" in words, text
+        assert text in page, text
+    for el in ('id="delivery-board"', "out_for_delivery", "Out for delivery", "Delivered", "skip_code", "/delivery", "delivery_fees", "amount_due"):
+        assert el in dash, el
+    # delivery orders are never answered with the pick-up WhatsApp text ("ready for pickup")
+    assert "j.is_delivery" in dash[dash.index("function buildWaUrl"):dash.index("function maybeOpenOwnerWhatsapp")]

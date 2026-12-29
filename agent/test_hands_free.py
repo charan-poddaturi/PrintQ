@@ -39,6 +39,15 @@ def test_unpaid_order_is_collected_without_any_tap(monkeypatch):
     shop.finish()
 
 
+def test_a_delivery_order_is_never_auto_collected_and_is_forgotten_by_this_list(monkeypatch):
+    shop = _ready_order(monkeypatch, "paid")
+    monkeypatch.setattr(ag, "api_get", lambda path, **k: _Res({"status": "ready", "payment_status": "paid", "is_delivery": True}))
+    ag.process_auto_collect(shop.conn)
+    assert _collected(shop) == [], "only the owner can hand over a delivery, with the customer's code"
+    assert shop.conn.execute("SELECT collected FROM ready_queue WHERE job_id = 7").fetchone()[0] == 1, "not asked about again every cycle"
+    shop.finish()
+
+
 def test_shop_can_keep_unpaid_orders_waiting(monkeypatch):
     shop = _ready_order(monkeypatch, "unpaid")
     monkeypatch.setattr(ag, "AUTO_COLLECT_UNPAID", False)

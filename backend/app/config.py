@@ -1,11 +1,25 @@
+import os
+
 from pydantic_settings import BaseSettings
 from pydantic import ConfigDict, field_validator
+
+DEFAULT_SQLITE_URL = "sqlite:///./varna.db"
+LEGACY_SQLITE_URL = "sqlite:///./printq.db"
+
+
+def pick_default_sqlite_url(cwd: str | None = None) -> str:
+    """The default dev database is varna.db. A laptop that already has a printq.db (from before the rename) and no
+    varna.db keeps using it, so renaming the product never makes local demo data disappear."""
+    base = cwd or os.getcwd()
+    if os.path.exists(os.path.join(base, "printq.db")) and not os.path.exists(os.path.join(base, "varna.db")):
+        return LEGACY_SQLITE_URL
+    return DEFAULT_SQLITE_URL
 
 
 class Settings(BaseSettings):
     model_config = ConfigDict(env_file=".env", extra="ignore")
 
-    DATABASE_URL: str = "sqlite:///./printq.db"
+    DATABASE_URL: str = pick_default_sqlite_url()
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -42,9 +56,15 @@ class Settings(BaseSettings):
     # Files of a collected or cancelled order are deleted this many minutes after it finishes (0 = right away).
     # The wait lets the shop undo a wrong tap. Orders that never finish keep their files AUTO_DELETE_HOURS.
     FINISHED_DELETE_MINUTES: int = 10
+    # A delivery order is paid before it prints. If nobody pays (or says they paid) within this many minutes it is cancelled.
+    DELIVERY_UNPAID_EXPIRY_MINUTES: int = 120
+    # The room and handover code of a finished delivery are wiped this many hours after the order ends.
+    DELIVERY_DETAILS_KEEP_HOURS: int = 24
     BASE_URL: str = "http://localhost:8000"
     # The Windows app a shop PC runs (built by the "Build shop PC app" GitHub workflow). Each shop gets this zip with its own settings added.
-    AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"
+    AGENT_APP_ZIP_URL: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/Varna-ShopPC.zip"
+    # The same release as it was named before the rename: used while the new one has not been built yet.
+    AGENT_APP_ZIP_URL_LEGACY: str = "https://github.com/charan-poddaturi/PrintQ/releases/latest/download/PrintQ-ShopPC.zip"
     PLATFORM_COMMISSION_PCT: float = 5.0
     APP_ENV: str = "development"
     TRUST_PROXY_HEADERS: bool = True

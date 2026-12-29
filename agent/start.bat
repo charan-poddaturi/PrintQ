@@ -1,8 +1,8 @@
 @echo off
-REM PrintQ shop PC - start the agent (setup.bat also makes it start by itself when Windows starts).
+REM Varna shop PC - start the agent (setup.bat also makes it start by itself when Windows starts).
 cd /d "%~dp0"
-if exist PrintQAgent.exe (
-  PrintQAgent.exe
+if exist VarnaAgent.exe (
+  VarnaAgent.exe
 ) else (
   python agent.py
 )

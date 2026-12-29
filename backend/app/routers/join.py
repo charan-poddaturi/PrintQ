@@ -53,7 +53,7 @@ def join_qr(db: Session = Depends(get_db)):
     import qrcode
     import qrcode.image.svg
     uri = (f"upi://pay?pa={urllib.parse.quote(terms['upi_id'])}&pn={urllib.parse.quote(terms['payee_name'])}"
-           f"&am={float(terms['fee']):.2f}&cu=INR&tn=PrintQ-signup")
+           f"&am={float(terms['fee']):.2f}&cu=INR&tn=Varna-signup")
     buf = io.BytesIO()
     qrcode.make(uri, image_factory=qrcode.image.svg.SvgPathImage, border=2).save(buf)
     return Response(content=buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})

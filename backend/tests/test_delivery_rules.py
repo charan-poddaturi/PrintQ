@@ -35,7 +35,7 @@ def test_the_upi_qr_asks_for_the_full_amount_with_the_order_number_as_the_note()
     shop = SimpleNamespace(upi_id="campus@okaxis", name="Campus Print")
     job = SimpleNamespace(token="A-007", total_price=1.5, delivery_fee=15.0)
     q = parse_qs(urlparse(job_upi_uri(shop, job)).query)
-    assert q["pa"] == ["campus@okaxis"] and q["am"] == ["16.50"] and q["cu"] == ["INR"] and q["tn"] == ["PrintQ-A-007"]
+    assert q["pa"] == ["campus@okaxis"] and q["am"] == ["16.50"] and q["cu"] == ["INR"] and q["tn"] == ["Varna-A-007"]
     pickup = SimpleNamespace(token="A-008", total_price=20.0, delivery_fee=0.0)
     assert parse_qs(urlparse(job_upi_uri(shop, pickup)).query)["am"] == ["20.00"]
 

@@ -156,7 +156,7 @@ def main() -> int:
             """))
             wrapper = t / "run_agent.py"
             wrapper.write_text(WRAPPER.format(agent_dir=str(AGENT_DIR), state=str(state), printlog=str(printlog)))
-            aenv = dict(os.environ, PRINTQ_CONFIG=str(t / "config.ini"))
+            aenv = dict(os.environ, VARNA_CONFIG=str(t / "config.ini"))
             alog = open(t / "agent.out", "w")
             agent = subprocess.Popen([PY, str(wrapper)], cwd=t, env=aenv, stdout=alog, stderr=subprocess.STDOUT)
 

@@ -1071,6 +1071,7 @@ def create_job(
         delivery_place=place.name if place is not None else None,
         delivery_room=room,
         delivery_fee=round(float(place.fee or 0.0), 2) if place is not None else 0.0,
+        delivery_code=delivery_rules.new_handover_code() if place is not None else None,
     )
     db.add(job)
     db.flush()
@@ -1203,9 +1204,9 @@ def job_upi_uri(shop, job) -> str:
     """The UPI payment link for one order: the shop's UPI id, the FULL amount (print price + delivery fee) and the order number."""
     return (
         f"upi://pay?pa={urllib.parse.quote(shop.upi_id)}"
-        f"&pn={urllib.parse.quote(shop.name or 'PrintQ Shop')}"
+        f"&pn={urllib.parse.quote(shop.name or 'Varna Shop')}"
         f"&am={delivery_rules.amount_due(job):.2f}&cu=INR"
-        f"&tn={urllib.parse.quote(f'PrintQ-{job.token}')}"
+        f"&tn={urllib.parse.quote(f'Varna-{job.token}')}"
     )
 
 
@@ -1422,6 +1423,8 @@ def get_consumer_orders(
             "delivery_place": job.delivery_place,
             "delivery_fee": float(job.delivery_fee or 0.0),
             "amount_due": delivery_rules.amount_due(job),
+            # only here, where the customer proved the phone number of the order: the public tracker never shows it
+            "delivery_code": job.delivery_code if job.is_delivery else None,
             "files_count": files_count,
             "queue_position": q_pos,
             "estimated_minutes": q_pos * 5,

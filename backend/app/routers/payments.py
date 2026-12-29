@@ -1,7 +1,7 @@
 """
 Payments router — Direct pay-at-counter & shop-UPI notification bridge.
 
-PrintQ never processes or holds customer money: customers pay the print shop
+Varna never processes or holds customer money: customers pay the print shop
 directly at the counter or via the shop's own UPI ID/QR. This router keeps only
 the optional zero-KYC Android SMS/notification forwarder webhook used in shop
 dashboard settings (`/api/upi-webhook/{shop_slug}`).

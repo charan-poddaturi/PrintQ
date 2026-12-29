@@ -1,4 +1,4 @@
-# PrintQ 1-Shop, 1-Week Production Pilot Plan
+# Varna 1-Shop, 1-Week Production Pilot Plan
 
 ## Scope
 - **Duration:** 7 consecutive days (Mon–Sun)
@@ -11,10 +11,10 @@
 - [ ] Complete `./docs/PAIRING_CHECKLIST.md` on the shop PC (< 5 minutes, unattended observer confirms zero config-file editing)
 - [ ] Print shop QR poster via `/admin` or `/dashboard` QR tab and tape it at the counter
 - [ ] Run `./scripts/backup.sh` and `./scripts/restore_test.sh` once to confirm backup restore passes
-- [ ] Give each pilot owner the one-page "Run anyway" guide (`/run-anyway` on the PrintQ address) before they install the shop PC app
+- [ ] Give each pilot owner the one-page "Run anyway" guide (`/run-anyway` on the Varna address) before they install the shop PC app
 
 ## Adding a second printer (3 steps, 2 minutes)
-1. Plug in / install the new printer on the shop PC in Windows like any printer. Restart **PrintQ Agent** (or wait ~1 minute).
+1. Plug in / install the new printer on the shop PC in Windows like any printer. Restart **Varna Agent** (or wait ~1 minute).
 2. Open the dashboard → **Settings → Printers**. The new printer is listed. Switch it **on** and tick what it can do (B&W / Colour / Double-sided / A3).
 3. Send a test order. It prints on the right printer by itself. If a printer runs out of paper the others keep printing, and the dashboard says which one needs attention.
 

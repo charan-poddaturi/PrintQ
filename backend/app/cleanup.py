@@ -5,6 +5,7 @@ Call cleanup_old_files() from a scheduler or background thread.
 """
 
 import glob
+import json
 import logging
 import os
 import shutil
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_
 
 from app.database import SessionLocal
-from app.models import Job, JobFile, IdempotencyKey, UploadUsage
+from app.models import AuditLog, Job, JobFile, IdempotencyKey, UploadUsage
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,79 @@ def cleanup_finished_files() -> int:
     finally:
         db.close()
     return deleted_files
+
+
+def expire_unpaid_delivery_orders() -> int:
+    """Cancel delivery orders that nobody paid for within DELIVERY_UNPAID_EXPIRY_MINUTES.
+
+    A delivery order is paid before it prints, so an abandoned one would otherwise sit in the owner's list (and keep the
+    customer's files) for a day. Orders where the customer says they paid ("verifying") are never touched: the owner decides.
+    The files of a cancelled order are removed by the normal finished-order sweep. Returns how many orders were cancelled."""
+    db = SessionLocal()
+    now = datetime.utcnow()
+    cutoff = now - timedelta(minutes=settings.DELIVERY_UNPAID_EXPIRY_MINUTES)
+    try:
+        jobs = (
+            db.query(Job)
+            .filter(
+                Job.is_delivery == True,  # noqa: E712
+                Job.status == "awaiting_payment",
+                Job.payment_status == "unpaid",
+                Job.created_at < cutoff,
+            )
+            .limit(200)
+            .all()
+        )
+        for job in jobs:
+            job.status = "cancelled"
+            job.updated_at = now
+            db.add(AuditLog(
+                shop_id=job.shop_id, job_id=job.id, action="status_change",
+                detail=json.dumps({"from": "awaiting_payment", "to": "cancelled", "reason": "not paid in time"}),
+            ))
+        db.commit()
+        if jobs:
+            logger.info(f"Cleanup: cancelled {len(jobs)} unpaid delivery orders")
+        return len(jobs)
+    except Exception as e:
+        logger.error(f"Unpaid delivery cleanup error: {e}", exc_info=True)
+        db.rollback()
+        return 0
+    finally:
+        db.close()
+
+
+def purge_delivery_details() -> int:
+    """Wipe the room and handover code of delivery orders that ended (delivered, cancelled or failed)
+    DELIVERY_DETAILS_KEEP_HOURS ago. The place and fee stay: they are not personal and the shop's books need them.
+    An order still on its way keeps its address however old it is. Returns how many orders were wiped."""
+    db = SessionLocal()
+    cutoff = datetime.utcnow() - timedelta(hours=settings.DELIVERY_DETAILS_KEEP_HOURS)
+    try:
+        jobs = (
+            db.query(Job)
+            .filter(
+                Job.is_delivery == True,  # noqa: E712
+                Job.status.in_(TERMINAL_STATUSES),
+                Job.updated_at < cutoff,
+                or_(Job.delivery_room.isnot(None), Job.delivery_code.isnot(None)),
+            )
+            .limit(500)
+            .all()
+        )
+        for job in jobs:
+            job.delivery_room = None
+            job.delivery_code = None
+        db.commit()
+        if jobs:
+            logger.info(f"Cleanup: wiped the delivery address of {len(jobs)} finished orders")
+        return len(jobs)
+    except Exception as e:
+        logger.error(f"Delivery details cleanup error: {e}", exc_info=True)
+        db.rollback()
+        return 0
+    finally:
+        db.close()
 
 
 def cleanup_abandoned_uploads() -> int:

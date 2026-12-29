@@ -4,11 +4,13 @@ A delivery order is paid by UPI BEFORE it prints, so a print is never made for m
 It waits in the status "awaiting_payment", which the shop PC never picks up, until the money is confirmed
 (the shop owner taps "Payment received", or the bank SMS forwarder matches it).
 """
+import secrets
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
 from app.models import AgentHeartbeat, DeliveryPlace
+from app.safecmp import safe_equal
 from app.textclean import clean_text
 
 AGENT_ONLINE_SECONDS = 30          # the same time the owner's dashboard uses to say "shop PC online"
@@ -25,6 +27,17 @@ CASH_REFUSED_MESSAGE = "Delivery orders are paid by UPI before printing."
 def amount_due(job) -> float:
     """What the customer pays in total: the print price plus the delivery fee (0 for a pick-up order)."""
     return round(float(getattr(job, "total_price", 0.0) or 0.0) + float(getattr(job, "delivery_fee", 0.0) or 0.0), 2)
+
+
+def new_handover_code() -> str:
+    """Four random digits (leading zeros allowed) the customer tells the delivery person."""
+    return f"{secrets.randbelow(10000):04d}"
+
+
+def code_matches(job, given) -> bool:
+    """True when `given` is exactly the order's code. Never true for an order without a code."""
+    expected = getattr(job, "delivery_code", None)
+    return bool(expected) and isinstance(given, str) and safe_equal(given.strip(), expected)
 
 
 def clean_room(value) -> str | None:

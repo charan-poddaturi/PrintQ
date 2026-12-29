@@ -1,4 +1,4 @@
-# PrintQ Slow-Network Baseline & Design Plan
+# Varna Slow-Network Baseline & Design Plan
 
 > **Measurement Environment Note:** Docker Desktop daemon was not running on the Windows measurement host (`docker_compose_postgres: false`). Baseline measurements below were collected using `tools/netsim/measure_baseline.py` against a local seeded Uvicorn backend behind two TCP/HTTP throttling proxies (`tools/netsim/netsim_proxy.py`):
 > - **`customer` profile:** 10 Mbps bandwidth cap, 100 ms RTT, 2% packet loss jitter, 10 s drop + mid-stream socket cut at 1.5 MB.

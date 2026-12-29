@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.auth import (
-    ADMIN_COOKIE_NAME,
+    admin_cookie_token,
     create_access_token,
     get_current_user,
     hash_password,
@@ -52,6 +52,6 @@ def change_password(
         "sub": user.email, "role": user.role, "shop_id": user.shop_id,
         "pwv": password_fingerprint(user.hashed_password),
     })
-    if request.cookies.get(ADMIN_COOKIE_NAME) and not request.headers.get("authorization"):
+    if admin_cookie_token(request) and not request.headers.get("authorization"):
         set_admin_cookie(response, request, token)
     return {"ok": True, "access_token": token}

@@ -91,6 +91,11 @@
     'We will bring it to you soon.': ['త్వరలో మీ దగ్గరకు తీసుకొస్తాం.', 'जल्द ही आपके पास पहुँचाएँगे।'],
     'Keep this token. We will bring your prints to you.': ['ఈ టోకెన్ దాచుకోండి. మీ ప్రింట్లు మీ దగ్గరకు తీసుకొస్తాం.', 'यह टोकन संभालकर रखें। हम आपके प्रिंट आपके पास पहुँचाएँगे।'],
     'Delivered': ['డెలివరీ అయింది', 'डिलीवर हो गया'],
+    'On its way to you': ['మీ దగ్గరకు వస్తోంది', 'आपके पास आ रहा है'],
+    'Have your handover code ready.': ['మీ హ్యాండోవర్ కోడ్ సిద్ధంగా ఉంచండి.', 'अपना हैंडओवर कोड तैयार रखें।'],
+    'Your handover code': ['మీ హ్యాండోవర్ కోడ్', 'आपका हैंडओवर कोड'],
+    'Tell this code to the delivery person when you get your prints.': ['మీ ప్రింట్లు అందుకునేటప్పుడు ఈ కోడ్‌ను డెలివరీ చేసేవారికి చెప్పండి.', 'प्रिंट मिलते समय यह कोड डिलीवरी करने वाले को बताइए।'],
+    'This order was cancelled. If you already paid, please talk to the shop.': ['ఈ ఆర్డర్ రద్దు అయింది. మీరు ఇప్పటికే చెల్లించి ఉంటే, దయచేసి షాప్‌తో మాట్లాడండి.', 'यह ऑर्डर रद्द हो गया है। अगर आप पहले ही भुगतान कर चुके हैं, तो कृपया दुकान से बात करें।'],
     '— Your print is being prepared for delivery.': ['— మీ ప్రింట్ డెలివరీకి సిద్ధం చేస్తున్నాం.', '— आपका प्रिंट डिलीवरी के लिए तैयार किया जा रहा है।'],
     '⚠️ Please choose where to deliver and type your room, block or landmark.': ['⚠️ ఎక్కడికి డెలివరీ చేయాలో ఎంచుకుని, మీ గది, బ్లాక్ లేదా గుర్తు రాయండి.', '⚠️ कहाँ डिलीवर करना है चुनें और अपना कमरा, ब्लॉक या पहचान की जगह लिखें।'],
     'Delivery is not available right now. You can still order for pick-up.': ['ప్రస్తుతం డెలివరీ అందుబాటులో లేదు. షాప్‌లో తీసుకునేలా ఆర్డర్ ఇవ్వవచ్చు.', 'अभी डिलीवरी उपलब्ध नहीं है। आप दुकान से लेने के लिए ऑर्डर कर सकते हैं।'],
@@ -235,7 +240,7 @@
   const SKIP = '#lang-bar, script, style, .file-name, .token, #shop-name-header, #shop-logo-wrap, [data-no-i18n]';
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   let lang = 'en';
-  try { lang = localStorage.getItem('pq_lang') || (navigator.language || 'en').slice(0, 2); } catch (_) {}
+  try { lang = localStorage.getItem('varna_lang') || (navigator.language || 'en').slice(0, 2); } catch (_) {}
   if (lang !== 'te' && lang !== 'hi') lang = 'en';
 
   function lookup(text) {
@@ -282,7 +287,7 @@
   function setLanguage(next) {
     lang = next;
     document.documentElement.lang = next;
-    try { localStorage.setItem('pq_lang', next); } catch (_) {}
+    try { localStorage.setItem('varna_lang', next); } catch (_) {}
     walk(document.body);
     document.querySelectorAll('#lang-bar button').forEach(b => {
       b.className = 'btn btn-sm ' + (b.dataset.lang === next ? 'btn-primary' : 'btn-secondary');

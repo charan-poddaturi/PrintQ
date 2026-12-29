@@ -1,17 +1,17 @@
-# PrintQ — Free Cloud Deployment & System Design Guide
+# Varna — Free Cloud Deployment & System Design Guide
 
 ## 1. Best $0/Month (Free) Deployment Options
 
 ### Option A: Render Free Tier (Easiest — GitHub Push -> Live HTTPS URL)
-1. Push the `printq/` repository to GitHub.
+1. Push the repository to GitHub.
 2. Go to [render.com](https://render.com) → **New → Blueprint** → select your repo (uses `render.yaml`).
-3. Click **Apply** — Render builds `backend/Dockerfile` (includes LibreOffice + Poppler), creates a free PostgreSQL DB, seeds `test-shop`, and gives you a permanent `https://printq.onrender.com` URL.
+3. Click **Apply** — Render builds `backend/Dockerfile` (includes LibreOffice + Poppler), creates a free PostgreSQL DB, seeds `test-shop`, and gives you a permanent `https://varna.onrender.com` URL.
 - **Pros:** $0/mo, auto-HTTPS, custom domain supported, PostgreSQL included.
 - **Free-tier trade-offs:** Spins down after 15 min idle (~30–50s cold wake-up on first scan) and Render Free PostgreSQL expires after 30 days unless switched to **Neon.tech Free** (`0.5 GB` permanent free PostgreSQL — just paste Neon's `DATABASE_URL` into Render env vars).
 
 ### Option B: Koyeb Free + Neon Free (Zero DB Expiry, Fast Global Edge)
 1. Create a free PostgreSQL DB at [neon.tech](https://neon.tech) and copy its `DATABASE_URL`.
-2. Deploy `backend/Dockerfile` on [koyeb.com](https://www.koyeb.com) (Free Web Service, 512 MB RAM) setting `DATABASE_URL`, `SECRET_KEY`, and `UPLOAD_DIR=/tmp/printq_uploads`.
+2. Deploy `backend/Dockerfile` on [koyeb.com](https://www.koyeb.com) (Free Web Service, 512 MB RAM) setting `DATABASE_URL`, `SECRET_KEY`, and `UPLOAD_DIR=/tmp/varna_uploads`.
 
 ### Option C: VPS (DigitalOcean Bangalore / AWS Lightsail Mumbai) + Docker + Caddy — Recommended Production Setup
 1. Spin up an Ubuntu 22.04/24.04 VPS in **Bangalore (`blr1`)** or **Mumbai (`ap-south-1`)** (1 GB+ RAM recommended; open ports `22`, `80`, `443`).
@@ -23,7 +23,7 @@ chmod +x vps_setup.sh
 ./vps_setup.sh
 ```
 3. `vps_setup.sh` installs Docker, generates strong secrets in `.env`, starts **PostgreSQL 16 + FastAPI (with LibreOffice) + Caddy**, runs `alembic upgrade head`, and seeds the initial shop.
-   - Enter your domain (e.g. `printq.in` pointed via A-record to your VPS IP) for automatic Let's Encrypt HTTPS, **or** press Enter to test over HTTP on `http://<VPS_IP>/`.
+   - Enter your domain (e.g. `your-domain.in` pointed via A-record to your VPS IP) for automatic Let's Encrypt HTTPS, **or** press Enter to test over HTTP on `http://<VPS_IP>/`.
 
 ---
 

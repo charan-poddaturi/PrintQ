@@ -1,3 +1,19 @@
+/* One-time move of saved settings from the old product name to Varna (keeps people signed in, keeps drafts). */
+(function () {
+  try {
+    var ls = window.localStorage, keys = [], i;
+    for (i = 0; i < ls.length; i++) keys.push(ls.key(i));
+    keys.forEach(function (k) {
+      var nk = k.indexOf('printq_') === 0 ? 'varna_' + k.slice(7) : (k === 'pq_lang' ? 'varna_lang' : null);
+      if (!nk) return;
+      try {
+        if (ls.getItem(nk) === null) ls.setItem(nk, ls.getItem(k));
+        ls.removeItem(k);
+      } catch (_) {}
+    });
+  } catch (_) {}
+})();
+
 const API = '';
 
 function esc(s) {
@@ -11,7 +27,7 @@ function esc(s) {
 
 function apiFetch(url, opts = {}) {
   const headers = Object.assign(
-    { 'Content-Type': 'application/json', 'X-Requested-With': 'PrintQ' },
+    { 'Content-Type': 'application/json', 'X-Requested-With': 'Varna' },
     opts.headers || {},
   );
   return fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
@@ -58,7 +74,7 @@ async function doLogin() {
       const err = await r.json().catch(() => ({}));
       throw new Error(err.detail || 'Invalid credentials');
     }
-    localStorage.removeItem('printq_admin_token');
+    localStorage.removeItem('varna_admin_token');
     showApp();
   } catch (e) {
     const el = document.getElementById('loginErr');
@@ -68,7 +84,7 @@ async function doLogin() {
 }
 
 async function logout() {
-  localStorage.removeItem('printq_admin_token');
+  localStorage.removeItem('varna_admin_token');
   try { await apiFetch(`${API}/api/admin/logout`, { method: 'POST' }); } catch (_) {}
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'flex';
@@ -137,7 +153,7 @@ async function createShop() {
     const feeLine = !d.onboarding_fee ? 'No setup fee.'
       : d.onboarding_paid ? `Setup fee ${rupees(d.onboarding_fee)}: received.`
       : `Setup fee: ${rupees(d.onboarding_fee)}${upi ? ' (pay to UPI ' + upi + ')' : ''}.`;
-    const waText = 'Hi! Your PrintQ shop "' + d.name + '" is ready.\n'
+    const waText = 'Hi! Your Varna shop "' + d.name + '" is ready.\n'
       + 'Sign in: ' + location.origin + '/dashboard\nEmail: ' + email + '\nTemporary password: ' + d.temp_password + '\n'
       + '(Change it under Settings after you sign in.)\n'
       + 'Please read and agree to the Terms: ' + location.origin + '/terms (you will see an I agree button on your dashboard).\n'
@@ -439,7 +455,7 @@ async function newPairingCode(shopId, shopName) {
   }
 }
 
-// Download the shop PC app with this shop's settings inside (open /admin on the shop PC, tap this, unzip, double-click PrintQ).
+// Download the shop PC app with this shop's settings inside (open /admin on the shop PC, tap this, unzip, double-click Varna).
 async function downloadPcApp(shopId, shopName) {
   try {
     const r = await apiFetch(`${API}/api/admin/shops/${shopId}/agent-download`, { method: 'POST' });
@@ -528,7 +544,7 @@ async function approveSignup(shopId, shopName) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Could not approve');
     const url = location.origin;
-    const msg = `Hi ${d.owner_name || ''}! Your PrintQ shop "${d.name}" is approved.\n`
+    const msg = `Hi ${d.owner_name || ''}! Your Varna shop "${d.name}" is approved.\n`
       + `Sign in with your email and the password you chose: ${url}/dashboard\n`
       + `Your customers scan your QR or open: ${url}/s/${d.slug}\n`
       + `To connect your shop PC, open Settings after you sign in.`;
@@ -576,7 +592,7 @@ async function loadPlatform() {
     if (!r.ok) return;
     const d = await r.json();
     document.getElementById('platUpi').value = d.upi_id || '';
-    document.getElementById('platPayee').value = d.payee_name || 'PrintQ';
+    document.getElementById('platPayee').value = d.payee_name || 'Varna';
     document.getElementById('platFee').value = d.fee;
     // new shops start with the usual fee, unless you are in the middle of typing a different one
     const feeBox = document.getElementById('shopFee');
@@ -585,7 +601,7 @@ async function loadPlatform() {
     syncSliderFromFee();
     const link = `${location.origin}/join`;
     document.getElementById('joinLink').textContent = link;
-    document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on PrintQ: ${link}`);
+    document.getElementById('btnShareJoin').href = waLink('', `Open your print shop on Varna: ${link}`);
   } catch (e) {
     console.error(e);
   }

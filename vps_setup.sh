@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PrintQ - one-command setup for a fresh Ubuntu/Debian VPS (Docker + Postgres + Caddy).
+# Varna - one-command setup for a fresh Ubuntu/Debian VPS (Docker + Postgres + Caddy).
 #
 #   sudo ./vps_setup.sh
 #
@@ -20,7 +20,7 @@ ask() { # ask VAR "prompt" [default]  - skips when VAR is already set in the env
 }
 
 say "=================================================="
-say "  PrintQ - server setup (Docker + Postgres + Caddy)"
+say "  Varna - server setup (Docker + Postgres + Caddy)"
 say "=================================================="
 
 # 1. Docker
@@ -112,7 +112,7 @@ if ./scripts/backup_key.sh; then :; else say "WARNING: backup encryption is not 
 # 7. Alerts
 ALERTS="OFF"
 if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || [ -n "${ALERT_WEBHOOK_URL:-}" ]; then
-  if docker compose exec -T api python -c "from app.alerts import send_admin_alert as s; import sys; sys.exit(0 if s('deploy_test','PrintQ setup','Alerts are working') else 1)" >/dev/null 2>&1; then
+  if docker compose exec -T api python -c "from app.alerts import send_admin_alert as s; import sys; sys.exit(0 if s('deploy_test','Varna setup','Alerts are working') else 1)" >/dev/null 2>&1; then
     ALERTS="ON - a test message was sent, please confirm it arrived on your phone"
   else
     ALERTS="FAILED - check TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in .env, then run: docker compose up -d"
@@ -121,7 +121,7 @@ fi
 
 say ""
 say "=================================================="
-say "  PrintQ is running"
+say "  Varna is running"
 say "  Admin page : ${BASE_URL}/admin"
 say "  Admin email: ${ADMIN_EMAIL:-see .env}"
 if [ "${NEW_ENV}" = "1" ]; then

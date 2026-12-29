@@ -1,7 +1,7 @@
 """
-PrintQ Shop Agent
+Varna Shop Agent
 =================
-Polls the PrintQ cloud server for queued print jobs, downloads PDFs,
+Polls the Varna cloud server for queued print jobs, downloads PDFs,
 prints them with the correct settings, and reports status back.
 
 Features
@@ -44,7 +44,9 @@ import requests
 # ── Load config ──────────────────────────────────────────────────────────────
 
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-CONFIG_FILE = Path(os.environ["PRINTQ_CONFIG"]) if os.environ.get("PRINTQ_CONFIG") else (BASE_DIR / "config.ini")
+# VARNA_CONFIG points the app at another settings file. PRINTQ_CONFIG is the name from before the rename and still works.
+_CONFIG_ENV = os.environ.get("VARNA_CONFIG") or os.environ.get("PRINTQ_CONFIG")
+CONFIG_FILE = Path(_CONFIG_ENV) if _CONFIG_ENV else (BASE_DIR / "config.ini")
 
 def _native_message(title: str, text: str) -> None:
     """A Windows pop-up box. It waits until closed, so show_message() runs it on its own thread."""
@@ -66,9 +68,9 @@ def load_config() -> configparser.ConfigParser:
         return cfg
     logging.critical("config.ini not found next to agent. Run with --setup first. Exiting.")
     if getattr(sys, "frozen", False) and platform.system() == "Windows":      # no black window: say it in a box
-        _native_message("PrintQ has no shop settings",
-                        "This copy of PrintQ does not know which shop it belongs to.\n\n"
-                        "Open your PrintQ page, tap Download for the shop PC, and use that app instead.")
+        _native_message("Varna has no shop settings",
+                        "This copy of Varna does not know which shop it belongs to.\n\n"
+                        "Open your Varna page, tap Download for the shop PC, and use that app instead.")
     sys.exit(1)
 
 CFG = load_config()
@@ -125,7 +127,7 @@ logging.basicConfig(
         logging.StreamHandler(sys.stdout),
     ],
 )
-log = logging.getLogger("printq-agent")
+log = logging.getLogger("varna-agent")
 
 # ── Local state DB ────────────────────────────────────────────────────────────
 
@@ -320,7 +322,8 @@ def process_auto_collect(conn: sqlite3.Connection):
             continue
         job_data = res.json() or {}
         cur_status = job_data.get("status")
-        if cur_status in ("collected", "cancelled", "failed"):
+        if cur_status in ("collected", "cancelled", "failed") or job_data.get("is_delivery"):
+            # A delivery is handed over by the shop owner with the customer's code, never by this app. Stop tracking it.
             with _DB_LOCK:
                 conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
                 conn.commit()
@@ -331,7 +334,7 @@ def process_auto_collect(conn: sqlite3.Connection):
         if cur_status in ("ready", "printed"):
             if api_patch(f"/api/jobs/{job_id}/status", {
                 "status": "collected",
-                "agent_note": "Auto-collected by PrintQ Agent",
+                "agent_note": "Auto-collected by Varna Agent",
             }):
                 with _DB_LOCK:
                     conn.execute("UPDATE ready_queue SET collected = 1 WHERE job_id = ?", (job_id,))
@@ -403,7 +406,7 @@ def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.4.0"
+AGENT_VERSION = "1.4.1"
 _last_heartbeat = 0.0
 _cached_printer_info: list[dict] = []
 _last_printer_scan = 0.0
@@ -834,10 +837,10 @@ def on_first_connect() -> None:
             cfg.write(f)
     except OSError as e:
         log.warning("Could not save the welcome flag: %s", e)
-    show_message("PrintQ is connected",
-                 "PrintQ is connected to your shop.\n\nOrders will now print by themselves. "
+    show_message("Varna is connected",
+                 "Varna is connected to your shop.\n\nOrders will now print by themselves. "
                  "You can close this message.\n\nKeep this PC switched on during shop hours. "
-                 "PrintQ starts by itself whenever Windows starts.")
+                 "Varna starts by itself whenever Windows starts.")
 
 
 def on_bad_key() -> None:
@@ -845,9 +848,9 @@ def on_bad_key() -> None:
     if _bad_key_warned:
         return
     _bad_key_warned = True
-    show_message("PrintQ cannot sign in",
-                 "This PrintQ app was disconnected from the shop (its key was reset), is out of date, or the shop has been switched off.\n\n"
-                 "Open your PrintQ page, tap Download for the shop PC again, and use the new app instead of this one.")
+    show_message("Varna cannot sign in",
+                 "This Varna app was disconnected from the shop (its key was reset), is out of date, or the shop has been switched off.\n\n"
+                 "Open your Varna page, tap Download for the shop PC again, and use the new app instead of this one.")
 
 
 def maybe_heartbeat(
@@ -1172,7 +1175,7 @@ def build_lp_args(file_opts: dict, printer: str, pdf_path: Path, copies: int) ->
 
 def page_range_for_sumatra(page_range: Optional[str], total_pages: int) -> Optional[str]:
     """
-    Convert PrintQ page-range string "1-5,8" → SumatraPDF pages=1-5,8
+    Convert Varna page-range string "1-5,8" → SumatraPDF pages=1-5,8
     Returns None if all pages.
     """
     if not page_range or page_range.strip().lower() in ("", "all"):
@@ -1514,7 +1517,7 @@ def print_job_ticket(job: dict):
 
     ticket_text = (
         "=" * 48 + "\n"
-        f"  PRINTQ JOB TICKET   Token: {token}\n"
+        f"  VARNA JOB TICKET    Token: {token}\n"
         "=" * 48 + "\n"
         f"  Customer : {customer}\n"
         f"  Phone    : {phone}\n"
@@ -1989,7 +1992,7 @@ QUICK_PRINT_MAX_COPIES = 500
 
 _QUICK_PRINT_HTML = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="qp-token" content="__QP_TOKEN__">
-<title>PrintQ Quick Print</title>
+<title>Varna Quick Print</title>
 <style>body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:460px;margin:2rem auto;padding:0 1rem;background:#FAFAFA;color:#18181B;-webkit-font-smoothing:antialiased}
 .card{background:#fff;border:1px solid #E4E4E7;border-radius:14px;padding:1.5rem;box-shadow:0 1px 2px rgba(24,24,27,.04)}
 h2{margin:0 0 .15rem;font-size:1.3rem;letter-spacing:-.02em}.sub{margin:0 0 .5rem;color:#52525B;font-size:.9rem}
@@ -2248,9 +2251,9 @@ def ensure_paired() -> bool:
     code = cfg.get("server", "pairing_code", fallback="").strip()
     if not code:
         return _stop_with_message(
-            "PrintQ is not linked to a shop",
-            "This copy of PrintQ does not know which shop it belongs to.\n\n"
-            "Open your PrintQ page, tap Download for the shop PC, and use that app instead.")
+            "Varna is not linked to a shop",
+            "This copy of Varna does not know which shop it belongs to.\n\n"
+            "Open your Varna page, tap Download for the shop PC, and use that app instead.")
     probe = CONFIG_FILE.with_name(CONFIG_FILE.name + ".tmp")
     try:                                    # check first: the code works once, so it must not be spent if the key cannot be kept
         with open(probe, "w", encoding="utf-8") as f:
@@ -2258,10 +2261,10 @@ def ensure_paired() -> bool:
         probe.unlink()
     except OSError:
         return _stop_with_message(
-            "PrintQ cannot save its settings",
-            "PrintQ cannot save its settings in this folder.\n\n"
-            "If you opened PrintQ from inside the zip file, right-click the zip, choose Extract All, "
-            "and open PrintQ from the new folder. Or move the PrintQ folder to your Desktop.")
+            "Varna cannot save its settings",
+            "Varna cannot save its settings in this folder.\n\n"
+            "If you opened Varna from inside the zip file, right-click the zip, choose Extract All, "
+            "and open Varna from the new folder. Or move the Varna-ShopPC folder to your Desktop.")
     server = SERVER_URL
     for attempt in range(1, PAIR_TRIES + 1):
         try:
@@ -2270,13 +2273,13 @@ def ensure_paired() -> bool:
         except PairingRefused as e:
             if e.status == 401:
                 return _stop_with_message(
-                    "PrintQ needs a fresh download",
-                    "This copy of PrintQ was set up more than a day ago, or it was already used.\n\n"
-                    "Open your PrintQ page, tap Download for the shop PC again, and use the new app.")
+                    "Varna needs a fresh download",
+                    "This copy of Varna was set up more than a day ago, or it was already used.\n\n"
+                    "Open your Varna page, tap Download for the shop PC again, and use the new app.")
             if e.status == 429:
                 return _stop_with_message(
-                    "PrintQ is waiting",
-                    "There were too many tries. Please wait 15 minutes, then open PrintQ again.")
+                    "Varna is waiting",
+                    "There were too many tries. Please wait 15 minutes, then open Varna again.")
             err = e
         except requests.RequestException as e:
             err = e
@@ -2286,12 +2289,12 @@ def ensure_paired() -> bool:
     else:
         if isinstance(err, PairingRefused):
             return _stop_with_message(
-                "PrintQ could not finish setting up",
-                "The PrintQ server did not answer properly. Please try again in a few minutes.")
+                "Varna could not finish setting up",
+                "The Varna server did not answer properly. Please try again in a few minutes.")
         return _stop_with_message(
-            "PrintQ could not finish setting up",
-            "PrintQ could not reach the internet to finish setting up.\n\n"
-            "Check this PC's internet connection, then open PrintQ again.")
+            "Varna could not finish setting up",
+            "Varna could not reach the internet to finish setting up.\n\n"
+            "Check this PC's internet connection, then open Varna again.")
     API_KEY = key
     HEADERS["X-API-Key"] = key
     try:
@@ -2464,7 +2467,7 @@ def run_cycle(conn: sqlite3.Connection, engine: PrintEngine, st: _LoopState) -> 
 
 
 def run():
-    log.info("PrintQ Agent starting — server=%s (spooler_monitor=%s, parallel_printers=%s)",
+    log.info("Varna Agent starting — server=%s (spooler_monitor=%s, parallel_printers=%s)",
              SERVER_URL, HAS_WIN32PRINT, PARALLEL_PRINTERS)
     if not ensure_paired():
         sys.exit(1)
@@ -2506,14 +2509,42 @@ def run():
 
 # ── Windows auto-start ────────────────────────────────────────────────────────
 
+AUTOSTART_NAME = "VarnaAgent"
+# The names the app was registered under before the rename to Varna. A PC that had it must not start two copies at log-on.
+LEGACY_AUTOSTART_NAMES = ("PrintQAgent",)
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _forget_autostart(name: str):
+    """Remove one start-up entry (Task Scheduler and the registry Run list). Best effort: a PC that never had it is fine."""
+    try:
+        subprocess.run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True, timeout=10)
+    except Exception:
+        pass
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        try:
+            winreg.DeleteValue(key, name)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        pass
+
+
+def _forget_old_autostart():
+    for old in LEGACY_AUTOSTART_NAMES:
+        _forget_autostart(old)
+
+
 def install_autostart():
-    """Register PrintQAgent in Windows Task Scheduler (with HKCU Run fallback)."""
+    """Register VarnaAgent in Windows Task Scheduler (with HKCU Run fallback)."""
     if not IS_WINDOWS:
         print("Auto-start only implemented for Windows.")
         return
     exe_path = Path(sys.executable).resolve()
     if getattr(sys, "frozen", False):
-        windowless = exe_path.with_name("PrintQ.exe")     # the one without a black window to close by mistake
+        windowless = exe_path.with_name("Varna.exe")     # the one without a black window to close by mistake
         cmd = f'"{windowless if windowless.exists() else exe_path}"'
     else:
         script_path = Path(__file__).resolve()
@@ -2524,47 +2555,32 @@ def install_autostart():
 
     try:
         res = subprocess.run(
-            ["schtasks", "/Create", "/F", "/TN", "PrintQAgent", "/SC", "ONLOGON", "/TR", cmd],
+            ["schtasks", "/Create", "/F", "/TN", AUTOSTART_NAME, "/SC", "ONLOGON", "/TR", cmd],
             capture_output=True, text=True, timeout=10,
         )
         if res.returncode == 0:
-            print(f"Task Scheduler auto-start registered: PrintQAgent -> {cmd}")
+            print(f"Task Scheduler auto-start registered: {AUTOSTART_NAME} -> {cmd}")
+            _forget_old_autostart()
             return
     except Exception:
         pass
 
     try:
         import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            0, winreg.KEY_SET_VALUE
-        )
-        winreg.SetValueEx(key, "PrintQAgent", 0, winreg.REG_SZ, cmd)
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, cmd)
         winreg.CloseKey(key)
         print(f"Registry auto-start registered: {cmd}")
+        _forget_old_autostart()
     except Exception as e:
         print(f"Could not register auto-start: {e}")
 
 def uninstall_autostart():
     if not IS_WINDOWS:
         return
-    try:
-        subprocess.run(["schtasks", "/Delete", "/F", "/TN", "PrintQAgent"], capture_output=True, timeout=10)
-    except Exception:
-        pass
-    try:
-        import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            0, winreg.KEY_SET_VALUE
-        )
-        winreg.DeleteValue(key, "PrintQAgent")
-        winreg.CloseKey(key)
-        print("Auto-start removed.")
-    except Exception as e:
-        print(f"Could not remove auto-start: {e}")
+    for name in (AUTOSTART_NAME, *LEGACY_AUTOSTART_NAMES):
+        _forget_autostart(name)
+    print("Auto-start removed.")
 
 # ── Interactive Shop PC Setup Wizard ──────────────────────────────────────────
 
@@ -2581,7 +2597,7 @@ def run_setup_wizard() -> int:
     """Interactive setup. With `--server URL --code CODE` it asks nothing (the dashboard shows that line to copy).
     Returns 0 when the config was saved, 1 when it could not be."""
     print("\n====================================================")
-    print("  PrintQ Shop Agent - 2-Minute Printer Setup Wizard")
+    print("  Varna Shop Agent - 2-Minute Printer Setup Wizard")
     print("====================================================\n")
 
     quick_code = _argv_value("--code")
@@ -2593,7 +2609,7 @@ def run_setup_wizard() -> int:
     if quick and not _argv_value("--server"):
         print("Add the shop address too, for example:  --server https://your-site.example.com --code " + quick_code)
         return 1
-    default_url = (_argv_value("--server") or SERVER_URL or "https://printq.in").rstrip("/")
+    default_url = (_argv_value("--server") or SERVER_URL or "https://varna.duckdns.org").rstrip("/")
     url = (ask(f"Cloud Server URL [{default_url}]: ") or default_url).rstrip("/")
     pair_in = quick_code or ask("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ")
     if pair_in:
@@ -2604,7 +2620,7 @@ def run_setup_wizard() -> int:
             return 1
         except RuntimeError as e:
             print(f"\nThe code was not accepted ({e}).")
-            print("Codes work once and expire after 15 minutes. Get a new code from your PrintQ dashboard and try again.")
+            print("Codes work once and expire after 15 minutes. Get a new code from your Varna dashboard and try again.")
             return 1
         print("Paired successfully ✓")
     else:
@@ -2615,7 +2631,7 @@ def run_setup_wizard() -> int:
         print(f"\nFound {len(info)} printer(s) on this PC:")
         for i in info:
             print(f"  - {i['name']}" + ("  (virtual / PDF - will be switched off)" if i["virtual"] else ""))
-        print("\nNothing to choose here. PrintQ shows these printers in your dashboard")
+        print("\nNothing to choose here. Varna shows these printers in your dashboard")
         print("(Settings > Printers) - tick which ones to use and what each can print.")
     else:
         print("\nNo printers found on this PC. Install your printer, then run the agent again.")
@@ -2663,7 +2679,7 @@ def run_setup_wizard() -> int:
     print(f"\nSaved config to {CONFIG_FILE}")
 
     if IS_WINDOWS:
-        auto_ans = ask("Start PrintQ Agent automatically when Windows boots? [Y/n]: ").lower()
+        auto_ans = ask("Start Varna Agent automatically when Windows boots? [Y/n]: ").lower()
         if auto_ans not in ("n", "no"):
             install_autostart()
     print("\nSetup complete! Run the agent now (no arguments needed).")
@@ -2680,8 +2696,8 @@ def make_test_pdf(printer: str, when: Optional[datetime] = None) -> bytes:
         t = str(t).encode("latin-1", "replace").decode("latin-1")
         return t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
-    lines = [("PrintQ test page", 28), (f"Printer: {printer}", 14), (f"Sent: {when:%Y-%m-%d %H:%M:%S}", 14),
-             ("If you can read this, the printer works with PrintQ.", 12)]
+    lines = [("Varna test page", 28), (f"Printer: {printer}", 14), (f"Sent: {when:%Y-%m-%d %H:%M:%S}", 14),
+             ("If you can read this, the printer works with Varna.", 12)]
     ops = ["BT"]
     y = 770
     for text, size in lines:

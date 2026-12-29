@@ -198,18 +198,18 @@ def main() -> int:
                 page.wait_for_timeout(500)
                 page.click(f"button.pay-mini[onclick*=\"patchPayment({job1},'paid','cash')\"]")
                 page.wait_for_selector("#outbox-banner:has-text('offline action')", timeout=5000)
-                queued = page.evaluate("() => JSON.parse(localStorage.getItem('printq_dash_outbox') || '[]').length")
+                queued = page.evaluate("() => JSON.parse(localStorage.getItem('varna_dash_outbox') || '[]').length")
                 check("2a offline Cash click is queued (banner + 1 item)", queued == 1, f"queued={queued}")
                 check("2b nothing reached the server while offline", not payment_calls, str(payment_calls))
                 ctx.set_offline(False)
                 page.evaluate("() => window.dispatchEvent(new Event('online'))")
                 t0 = time.time()
                 while time.time() - t0 < 20:
-                    if page.evaluate("() => JSON.parse(localStorage.getItem('printq_dash_outbox') || '[]').length") == 0:
+                    if page.evaluate("() => JSON.parse(localStorage.getItem('varna_dash_outbox') || '[]').length") == 0:
                         break
                     page.wait_for_timeout(300)
                 page.wait_for_timeout(2000)   # let any (wrong) duplicate replay show up
-                left = page.evaluate("() => JSON.parse(localStorage.getItem('printq_dash_outbox') || '[]').length")
+                left = page.evaluate("() => JSON.parse(localStorage.getItem('varna_dash_outbox') || '[]').length")
                 check("2c queue empties after reconnect", left == 0, f"left={left}")
                 ok_calls = [c for c in payment_calls if c[1] == 200]
                 check("2d replayed exactly once", len(payment_calls) == 1 and len(ok_calls) == 1, str(payment_calls))
@@ -233,7 +233,7 @@ def main() -> int:
                 login_dashboard(page, "staff@test-shop.local", "staff123")
                 page.wait_for_timeout(3000)
                 page.goto(f"{BASE}/admin", wait_until="networkidle")
-                page.fill("#loginEmail", "admin@printq.local"); page.fill("#loginPwd", "admin123"); page.click("#btnSignIn")
+                page.fill("#loginEmail", "admin@varna.local"); page.fill("#loginPwd", "admin123"); page.click("#btnSignIn")
                 page.wait_for_selector("#app", state="visible", timeout=15000)
                 page.wait_for_timeout(3000)
                 ctx.close()
@@ -241,8 +241,8 @@ def main() -> int:
                 check("3b no console errors on customer, dashboard, admin pages", not console_errors, str(console_errors[:3]) + " 401s=" + str(bad401_pages[:4]))
 
                 # ── 3c. a second shop's page must use ITS OWN config (not the built-in test shop) ──
-                adm = requests.Session(); adm.headers.update({"X-Requested-With": "PrintQ"})
-                lr = adm.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"})
+                adm = requests.Session(); adm.headers.update({"X-Requested-With": "Varna"})
+                lr = adm.post(f"{BASE}/api/admin/login", json={"email": "admin@varna.local", "password": "admin123"})
                 cr = adm.post(f"{BASE}/api/admin/shops", json={"name": "Second Shop", "owner_email": "owner2@example.com", "commission_pct": 5, "plan": "trial"})
                 check("3c second shop created", lr.ok and cr.ok, f"{lr.status_code} {cr.status_code} {cr.text[:100]}")
                 if cr.ok:
@@ -269,7 +269,7 @@ def main() -> int:
                     dialogs: list[str] = []
                     page.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
                     page.goto(f"{BASE}/admin", wait_until="networkidle")
-                    page.fill("#loginEmail", "admin@printq.local"); page.fill("#loginPwd", "admin123"); page.click("#btnSignIn")
+                    page.fill("#loginEmail", "admin@varna.local"); page.fill("#loginPwd", "admin123"); page.click("#btnSignIn")
                     page.wait_for_selector("#app", state="visible", timeout=15000)
                     page.locator(f'button[data-action="reset-pw"][data-shop-id="{shop2_id}"]').click()
                     page.wait_for_timeout(1500)
@@ -285,12 +285,12 @@ def main() -> int:
                         page.click("#btnChangePw"); page.wait_for_timeout(1200)
                     admin_change("admin123", "Admin-temp-77")
                     check("3h admin page: change password shows success", page.locator("#pwMsg").is_visible(), page.locator("#pwErr").inner_text() if page.locator("#pwErr").is_visible() else "")
-                    now_ok = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "Admin-temp-77"}).status_code == 200
+                    now_ok = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@varna.local", "password": "Admin-temp-77"}).status_code == 200
                     check("3i new admin password works and the page stays signed in", now_ok and page.evaluate("() => fetch('/api/admin/session').then(r => r.json()).then(j => j.logged_in)"))
                     admin_change("wrong-one", "Another-pw-88")
                     check("3j wrong current password is explained, nothing changes", "current password" in page.locator("#pwErr").inner_text().lower())
                     admin_change("Admin-temp-77", "admin123")
-                    back = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@printq.local", "password": "admin123"}).status_code == 200
+                    back = requests.post(f"{BASE}/api/admin/login", json={"email": "admin@varna.local", "password": "admin123"}).status_code == 200
                     check("3k admin password restored through the page", back)
                     ctx.close()
 

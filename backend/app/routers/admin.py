@@ -10,7 +10,7 @@ from slugify import slugify
 from app.database import get_db
 from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule, Settlement
 from app.auth import (
-    ADMIN_COOKIE_NAME,
+    clear_admin_cookies,
     get_current_user,
     require_admin,
     hash_password,
@@ -70,7 +70,7 @@ def _new_temp_password() -> str:
 
 @router.post("/logout")
 def admin_logout(response: Response):
-    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    clear_admin_cookies(response)
     return {"ok": True}
 
 
@@ -625,7 +625,7 @@ def put_platform(body: dict, _: User = Depends(require_admin), db: Session = Dep
         set_setting(db, "upi_id", upi)
     if "payee_name" in body:
         name = str(body["payee_name"] or "").strip()[:40]
-        set_setting(db, "payee_name", name or "PrintQ")
+        set_setting(db, "payee_name", name or "Varna")
     if "onboarding_fee" in body:
         try:
             fee = float(body["onboarding_fee"])

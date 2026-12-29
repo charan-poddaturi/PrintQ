@@ -1,4 +1,4 @@
-# PrintQ security notes
+# Varna security notes
 
 Short, plain-language list of what protects the site and what to do yourself. Last audit: December 2026.
 
@@ -15,7 +15,7 @@ Short, plain-language list of what protects the site and what to do yourself. La
 
 ## Do these yourself
 1. After you change your admin password, remove the old `ADMIN_PASSWORD=` line from `.env` on the server (`sed -i '/^ADMIN_PASSWORD=/d' .env`), then `docker compose up -d`.
-2. Keep the server updated: `apt update && apt upgrade` monthly, and run `./scripts/upgrade.sh` for new PrintQ versions.
+2. Keep the server updated: `apt update && apt upgrade` monthly, and run `./scripts/upgrade.sh` for new Varna versions.
 3. Run `pip-audit -r backend/requirements.txt` now and then (or after each upgrade) and fix what it reports.
 4. Keep the backup key (shown once by `vps_setup.sh` / `scripts/backup_key.sh`) in a password manager plus one more place, and set up an off-server backup copy (`OFFSITE_TELEGRAM=1`, `OFFSITE_RCLONE_TARGET` or `OFFSITE_SSH_TARGET` in `.env`).
 5. Turn on two-step login (2FA) on MilesWeb, GitHub and DuckDNS/your domain registrar.

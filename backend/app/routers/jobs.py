@@ -195,6 +195,7 @@ def _serialize_jobs_batch(jobs: list[Job], shop_id: int, db: Session) -> list[di
             "notes": job.notes,
             "priority": job.priority or 0,
             "print_attempt": job.print_attempt or 1,
+            "is_delivery": bool(job.is_delivery),     # so the shop PC app never collects a delivery by itself
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "updated_at": job.updated_at.isoformat() if job.updated_at else None,
             "files": files_list,
@@ -295,6 +296,12 @@ def update_job_status(
             status_code=422,
             detail=f"Invalid status. Must be one of: {sorted(VALID_STATUSES)}",
         )
+
+    if job.is_delivery and new_status == "collected":
+        # Only the shop owner hands a delivery over (with the customer's code). Shop PC apps older than this rule
+        # still mark finished orders collected by themselves after a while: answer "fine" and change nothing,
+        # so they stop asking and the order stays ready for the delivery.
+        return _job_to_dict(job, db)
 
     from app.commission import sync_job_commission_on_status_change
     sync_job_commission_on_status_change(job, new_status, db)

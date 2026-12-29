@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Open your print shop on PrintQ</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>P</text></svg>" />
+<title>Open your print shop on Varna</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>V</text></svg>" />
 <link rel="stylesheet" href="/static/theme.css">
 <style>
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -61,7 +61,7 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="brand"><span class="mark">P</span> PrintQ</div>
+  <div class="brand"><span class="mark">V</span> Varna</div>
 
   <div id="closed" class="card step">
     <h1>Signups are not open yet</h1>
@@ -71,7 +71,7 @@
   <!-- Step 1: details -->
   <div id="s1" class="step">
     <div class="pitch">
-    <h1>Open your print shop on PrintQ</h1>
+    <h1>Open your print shop on Varna</h1>
     <p class="lead">Customers scan your QR, send files from their phone, and your printer prints them by itself.</p>
     <ul class="card perks">
       <li>No more files on WhatsApp or pen drives</li>
@@ -110,7 +110,7 @@
     <p class="lead">Pay once with any UPI app, then enter the payment ID.</p>
     <div class="card">
       <div class="amount" id="amt">₹2,000</div>
-      <div class="hint">to <span id="payee">PrintQ</span></div>
+      <div class="hint">to <span id="payee">Varna</span></div>
       <a id="payapp" class="btn" href="#">Pay with UPI app</a>
       <div class="hint" style="text-align:center;margin-top:6px">Opens GPay, PhonePe, Paytm or any UPI app on this phone.</div>
       <div class="upi"><span id="upiid"></span><button id="copy" type="button">Copy</button></div>
@@ -152,11 +152,11 @@
   function fail(id, msg) { const e = $(id); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
   function rupees(n) { return '₹' + Number(n).toLocaleString('en-IN'); }
   function keep() {
-    try { sessionStorage.setItem('pq_join', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch (_) {}
+    try { sessionStorage.setItem('varna_join', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch (_) {}
   }
   function restore() {
     try {
-      const saved = JSON.parse(sessionStorage.getItem('pq_join') || '{}');
+      const saved = JSON.parse(sessionStorage.getItem('varna_join') || '{}');
       FIELDS.forEach(f => { if (saved[f]) $(f).value = saved[f]; });
     } catch (_) {}
   }
@@ -174,7 +174,7 @@
     $('upiid').textContent = info.upi_id;
     $('qr').src = '/api/join/qr.svg';
     $('payapp').href = 'upi://pay?pa=' + encodeURIComponent(info.upi_id) + '&pn=' + encodeURIComponent(info.payee_name)
-      + '&am=' + Number(info.fee).toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('PrintQ-signup');
+      + '&am=' + Number(info.fee).toFixed(2) + '&cu=INR&tn=' + encodeURIComponent('Varna-signup');
     restore();
     show('s1');
   }
@@ -214,7 +214,7 @@
         else fail('e2', msg);
         return;
       }
-      try { sessionStorage.removeItem('pq_join'); } catch (_) {}
+      try { sessionStorage.removeItem('varna_join'); } catch (_) {}
       show('s3');
     } catch (_) {
       fail('e2', 'No internet connection. Check your network and tap submit again.');

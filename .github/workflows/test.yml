@@ -1,4 +1,4 @@
-name: PrintQ CI
+name: Varna CI
 
 # Two checks, because they find different mistakes:
 #   test    runs the migrations and the whole backend suite twice: once on SQLite (fast) and once on PostgreSQL 16,
@@ -28,20 +28,20 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: printq
-          POSTGRES_PASSWORD: printq-ci
+          POSTGRES_USER: varna
+          POSTGRES_PASSWORD: varna-ci
           POSTGRES_DB: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U printq"
+          --health-cmd "pg_isready -U varna"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
     env:
       SECRET_KEY: ci-test-secret-key-not-for-production
-      PG_BASE: postgresql+psycopg2://printq:printq-ci@localhost:5432
+      PG_BASE: postgresql+psycopg2://varna:varna-ci@localhost:5432
 
     steps:
       - uses: actions/checkout@v4
@@ -76,12 +76,12 @@ jobs:
         run: |
           python - <<'PY'
           import psycopg2
-          conn = psycopg2.connect(host="localhost", user="printq", password="printq-ci", dbname="postgres")
+          conn = psycopg2.connect(host="localhost", user="varna", password="varna-ci", dbname="postgres")
           conn.autocommit = True
           cur = conn.cursor()
-          # printq_migrate: the migration check. printq_test: the test suite (it rebuilds its tables itself).
-          # printq_race: the multi-process idempotency test, which runs the migrations on its own empty database.
-          for name in ("printq_migrate", "printq_test", "printq_race"):
+          # varna_migrate: the migration check. varna_test: the test suite (it rebuilds its tables itself).
+          # varna_race: the multi-process idempotency test, which runs the migrations on its own empty database.
+          for name in ("varna_migrate", "varna_test", "varna_race"):
               cur.execute("CREATE DATABASE " + name)
           conn.close()
           PY
@@ -89,7 +89,7 @@ jobs:
       - name: Verify Alembic migrations and check
         working-directory: backend
         env:
-          DATABASE_URL: ${{ matrix.db == 'postgres' && format('{0}/printq_migrate', env.PG_BASE) || 'sqlite:///./ci_alembic_check.db' }}
+          DATABASE_URL: ${{ matrix.db == 'postgres' && format('{0}/varna_migrate', env.PG_BASE) || 'sqlite:///./ci_alembic_check.db' }}
         run: |
           python -m alembic upgrade head
           python -m alembic check
@@ -104,8 +104,8 @@ jobs:
       - name: Run backend tests
         working-directory: backend
         env:
-          DATABASE_URL: ${{ matrix.db == 'postgres' && format('{0}/printq_test', env.PG_BASE) || 'sqlite:///./test_printq_live.db' }}
-          TEST_POSTGRES_URL: ${{ matrix.db == 'postgres' && format('{0}/printq_race', env.PG_BASE) || '' }}
+          DATABASE_URL: ${{ matrix.db == 'postgres' && format('{0}/varna_test', env.PG_BASE) || 'sqlite:///./test_varna_live.db' }}
+          TEST_POSTGRES_URL: ${{ matrix.db == 'postgres' && format('{0}/varna_race', env.PG_BASE) || '' }}
         run: pytest tests/ -v --tb=short
 
       - name: Run agent tests

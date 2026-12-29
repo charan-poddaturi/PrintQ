@@ -1,5 +1,5 @@
 """
-PrintQ Dedicated Document Conversion & Cleanup Worker
+Varna Dedicated Document Conversion & Cleanup Worker
 =====================================================
 Runs outside the FastAPI web server so heavy LibreOffice headless
 conversions (.docx, .pptx, .xlsx, .zip) never block API requests or
@@ -29,7 +29,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [worker] [%(levelname)s] %(message)s",
 )
-logger = logging.getLogger("printq-worker")
+logger = logging.getLogger("varna-worker")
 
 _STOP = False
 
@@ -177,7 +177,7 @@ def run_worker(poll_seconds: float = 1.0, max_poll_seconds: float = 5.0):
     signal.signal(signal.SIGTERM, _handle_signal)
 
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-    logger.info("PrintQ Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
+    logger.info("Varna Worker started (upload_dir=%s)", settings.UPLOAD_DIR)
 
     last_cleanup = 0.0
     last_finished_cleanup = 0.0

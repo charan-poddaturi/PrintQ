@@ -12,7 +12,8 @@
 
 # Set SITE_ADDRESS in .env:
 #   - Before pointing DNS: SITE_ADDRESS=:80       (serves HTTP on VPS IP directly)
-#   - With a real domain: SITE_ADDRESS=printq.in (automatic Let's Encrypt HTTPS + HTTP/3)
+#   - With a real domain: SITE_ADDRESS=print.yourdomain.in (automatic Let's Encrypt HTTPS + HTTP/3)
+#   - Two names at once (while moving to a new domain): SITE_ADDRESS="new.example.in, old.example.in"
 {$SITE_ADDRESS::80} {
     encode zstd gzip
 

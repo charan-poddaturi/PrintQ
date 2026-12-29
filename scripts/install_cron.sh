@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MARK="# printq-managed"
-LOG="${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}"
+LOG="${VARNA_CRON_LOG:-${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}}"   # PRINTQ_CRON_LOG = the name before the rename
 MODE="${1:-install}"
 
 CRON_LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}
@@ -38,7 +38,7 @@ if [ "${MODE}" != "--remove" ]; then
 fi
 crontab "${TMP}"
 if [ "${MODE}" = "--remove" ]; then
-  echo "[cron] PrintQ backup schedule removed."
+  echo "[cron] Varna backup schedule removed."
 else
   echo "[cron] Installed: daily backup 03:15, daily backup check 04:00, monthly restore drill on the 1st at 03:45 (server time). Log: ${LOG}"
 fi

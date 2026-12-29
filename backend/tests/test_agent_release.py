@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-os.environ.setdefault("DATABASE_URL", "sqlite:///./test_printq_live.db")
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_varna_live.db")
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 os.environ.setdefault("UPLOAD_DIR", "./test_uploads")
 
@@ -21,11 +21,11 @@ REPO = Path(__file__).resolve().parents[2]
 SHA = "ab" * 32
 
 
-def _make_zip(path: Path, version="1.4.0", sha=SHA, folder="PrintQ-ShopPC/", text=None):
+def _make_zip(path: Path, version="1.4.0", sha=SHA, folder="Varna-ShopPC/", exe="Varna.exe", text=None):
     if text is None:   # the Windows build writes CRLF line ends
         text = "\r\n".join([f"version={version}", f"sha256={sha}", "built=2026-12-22T10:00:00Z"]) + "\r\n"
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr(f"{folder}PrintQ.exe", b"MZ")
+        z.writestr(f"{folder}{exe}", b"MZ")
         if text is not False:
             z.writestr(f"{folder}VERSION.txt", text)
     return path
@@ -126,7 +126,7 @@ def test_the_run_anyway_guide_is_served_and_plain(client):
     r = client.get("/run-anyway")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
     html = r.text
-    for needle in ("Windows protected your PC", "More info", "Run anyway", "certutil -hashfile PrintQ.exe SHA256",
+    for needle in ("Windows protected your PC", "More info", "Run anyway", "certutil -hashfile Varna.exe SHA256",
                    "/api/agent/release", "Ctrl+Shift+Esc", "End task"):
         assert needle in html, needle
     assert "/static/theme.css" in html
@@ -151,3 +151,80 @@ def test_the_build_workflow_puts_the_version_and_checksums_in_the_release():
     assert agent_release.parse_version(m.group(1)) is not None
     # VERSION.txt must be written before the zip is made, or it would not be inside
     assert steps.index("VERSION.txt") < steps.index("Compress-Archive")
+
+
+# ---------------------------------------------------------------------------
+# The app is called Varna now. A release built before the rename (PrintQ.exe) must keep working until the new one is built.
+# ---------------------------------------------------------------------------
+
+def test_the_app_is_found_under_the_new_name_and_the_old_one():
+    find = agent_bundle._find_app_folder
+    assert find(["Varna-ShopPC/Varna.exe", "Varna-ShopPC/VERSION.txt"]) == "Varna-ShopPC/"
+    assert find(["PrintQ-ShopPC/PrintQ.exe", "PrintQ-ShopPC/VERSION.txt"]) == "PrintQ-ShopPC/"
+    assert find(["Varna.exe"]) == ""
+    assert find(["varna-shoppc/VARNA.EXE"]) == "varna-shoppc/"
+    assert find(["Old/PrintQ.exe", "New/Varna.exe"]) == "New/", "when both are in the zip the new one wins"
+    assert find(["Varna-ShopPC/SumatraPDF.exe", "Varna-ShopPC/Varna-debug.exe"]) is None, "the window version alone is not the app"
+
+
+def test_a_release_built_before_the_rename_still_gets_the_shops_config(tmp_path, monkeypatch):
+    """The config.ini must land next to the exe the owner double-clicks, whichever folder name the release uses."""
+    old = _make_zip(tmp_path / "old.zip", folder="PrintQ-ShopPC/", exe="PrintQ.exe")
+    new = _make_zip(tmp_path / "new.zip", folder="Varna-ShopPC/", exe="Varna.exe")
+    for zip_path, folder in ((old, "PrintQ-ShopPC/"), (new, "Varna-ShopPC/")):
+        with zipfile.ZipFile(zip_path) as z:
+            assert agent_bundle._find_app_folder(z.namelist()) == folder
+
+
+def test_the_new_release_is_fetched_first_and_the_old_asset_name_is_the_fallback(kept_zip, monkeypatch):
+    assert settings.AGENT_APP_ZIP_URL.endswith("/Varna-ShopPC.zip")
+    assert settings.AGENT_APP_ZIP_URL_LEGACY.endswith("/PrintQ-ShopPC.zip")
+    asked = []
+
+    def only_the_old_one_exists(url, dest):
+        asked.append(url)
+        if url == settings.AGENT_APP_ZIP_URL:
+            raise OSError("404 Not Found")
+        _make_zip(dest, folder="PrintQ-ShopPC/", exe="PrintQ.exe")
+
+    monkeypatch.setattr(agent_bundle, "_download", only_the_old_one_exists)
+    path = agent_bundle.base_zip(force=True)
+    assert asked == [settings.AGENT_APP_ZIP_URL, settings.AGENT_APP_ZIP_URL_LEGACY]
+    assert path.exists() and agent_bundle._can_pair(path)
+
+
+def test_when_the_new_release_exists_the_old_one_is_not_even_asked_for(kept_zip, monkeypatch):
+    asked = []
+
+    def both_exist(url, dest):
+        asked.append(url)
+        _make_zip(dest)
+
+    monkeypatch.setattr(agent_bundle, "_download", both_exist)
+    agent_bundle.base_zip(force=True)
+    assert asked == [settings.AGENT_APP_ZIP_URL]
+
+
+def test_a_page_instead_of_the_new_zip_falls_back_instead_of_being_kept(kept_zip, monkeypatch):
+    """GitHub answers a missing asset with an HTML page; that must never be stored as the app."""
+    def html_for_new_zip_for_old(url, dest):
+        if url == settings.AGENT_APP_ZIP_URL:
+            dest.write_bytes(b"<html>Not Found</html>")
+        else:
+            _make_zip(dest, folder="PrintQ-ShopPC/", exe="PrintQ.exe")
+
+    monkeypatch.setattr(agent_bundle, "_download", html_for_new_zip_for_old)
+    path = agent_bundle.base_zip(force=True)
+    with zipfile.ZipFile(path) as z:
+        assert "PrintQ-ShopPC/PrintQ.exe" in z.namelist()
+
+
+def test_when_neither_release_can_be_fetched_the_kept_copy_is_used_or_the_app_is_not_ready(kept_zip, monkeypatch):
+    def nothing(url, dest):
+        raise OSError("offline")
+
+    monkeypatch.setattr(agent_bundle, "_download", nothing)
+    with pytest.raises(agent_bundle.AppNotReady):
+        agent_bundle.base_zip(force=True)
+    _make_zip(kept_zip)
+    assert agent_bundle.base_zip(force=True) == kept_zip

@@ -1,6 +1,6 @@
 """Which version of the shop PC app is the newest, and which shops still run an older one (audit H6).
 
-The "Build shop PC app" workflow puts VERSION.txt (version, SHA-256 of PrintQ.exe, build time) inside the zip it
+The "Build shop PC app" workflow puts VERSION.txt (version, SHA-256 of Varna.exe, build time) inside the zip it
 publishes. The server already keeps that zip (agent_bundle), so it reads the newest version from there: nothing to
 configure, nothing to keep in step by hand, and no network call while a dashboard is open.
 

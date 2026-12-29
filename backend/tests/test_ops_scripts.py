@@ -345,7 +345,7 @@ def test_vps_setup_first_run_creates_working_env_and_prints_login_once(sandbox):
     assert len(kv["SECRET_KEY"]) == 64 and len(kv["POSTGRES_PASSWORD"]) == 32 and len(kv["ADMIN_PASSWORD"]) >= 16
     assert oct((root / ".env").stat().st_mode & 0o777) == "0o600"
     assert f"Password   : {kv['ADMIN_PASSWORD']}" in r.stdout
-    assert "admin@printq.local" not in r.stdout and "admin123" not in r.stdout, "stale demo credentials"
+    assert "admin@printq.local" not in r.stdout and "admin@varna.local" not in r.stdout and "admin123" not in r.stdout, "stale demo credentials"
     assert "docker compose up -d --build" in log.read_text()
     assert cron.read_text().count("printq-managed") == 3
     assert "Phone alerts: ON" in r.stdout

@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MARK="# printq-managed"
-LOG="${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}"
+LOG="${VARNA_CRON_LOG:-${PRINTQ_CRON_LOG:-${ROOT}/backups/cron.log}}"   # PRINTQ_CRON_LOG = the name before the rename
 MODE="${1:-install}"
 
 CRON_LINES="15 3 * * * cd \"${ROOT}\" && bash ./scripts/backup.sh >> \"${LOG}\" 2>&1 ${MARK}

@@ -61,7 +61,7 @@ pip install -r requirements.txt
 | `http://localhost:8000/` | Portal Directory | — |
 | `http://localhost:8000/s/test-shop` | Customer Order & My Orders | Public |
 | `http://localhost:8000/dashboard` | Shop Owner / Staff Dashboard | `staff@test-shop.local` / `staff123` *(dev only)* |
-| `http://localhost:8000/admin` | Platform Admin Console | `admin@printq.local` / `admin123` *(dev only)* |
+| `http://localhost:8000/admin` | Platform Admin Console | `admin@varna.local` / `admin123` *(dev only)* |
 | `http://localhost:8000/docs` | OpenAPI / Swagger Docs | — |
 
 ---
@@ -131,7 +131,7 @@ cd ..\agent
 ## Project Structure
 
 ```
-printq/
+varna/
 ├── backend/
 │   ├── alembic/                 # Alembic schema migrations
 │   ├── app/

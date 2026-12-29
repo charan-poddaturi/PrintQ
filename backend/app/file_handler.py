@@ -292,7 +292,7 @@ def _convert_zip_to_pdf(zip_path: pathlib.Path, upload_dir: str) -> str:
     """Safely extract supported files from a ZIP archive and merge into one PDF."""
     max_files = 100
     max_total_bytes = 1024 * 1024 * 1024  # 1 GB
-    extract_dir = pathlib.Path(tempfile.mkdtemp(prefix="printq_zip_", dir=str(zip_path.parent)))
+    extract_dir = pathlib.Path(tempfile.mkdtemp(prefix="varna_zip_", dir=str(zip_path.parent)))
     pdf_parts: list[str] = []
 
     try:

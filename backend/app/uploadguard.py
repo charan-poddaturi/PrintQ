@@ -23,7 +23,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import SessionLocal
 
-logger = logging.getLogger("printq.uploadguard")
+logger = logging.getLogger("varna.uploadguard")
 
 MiB = 1024 * 1024
 DEFAULT_SHOP_FILE_MB = 100

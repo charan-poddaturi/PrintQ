@@ -1,3 +1,19 @@
+/* One-time move of saved settings from the old product name to Varna (keeps people signed in, keeps drafts). */
+(function () {
+  try {
+    var ls = window.localStorage, keys = [], i;
+    for (i = 0; i < ls.length; i++) keys.push(ls.key(i));
+    keys.forEach(function (k) {
+      var nk = k.indexOf('printq_') === 0 ? 'varna_' + k.slice(7) : (k === 'pq_lang' ? 'varna_lang' : null);
+      if (!nk) return;
+      try {
+        if (ls.getItem(nk) === null) ls.setItem(nk, ls.getItem(k));
+        ls.removeItem(k);
+      } catch (_) {}
+    });
+  } catch (_) {}
+})();
+
 const API = '';
 
 function esc(s) {
@@ -11,7 +27,7 @@ function esc(s) {
 
 function apiFetch(url, opts = {}) {
   const headers = Object.assign(
-    { 'Content-Type': 'application/json', 'X-Requested-With': 'PrintQ' },
+    { 'Content-Type': 'application/json', 'X-Requested-With': 'Varna' },
     opts.headers || {},
   );
   return fetch(url, Object.assign({ credentials: 'same-origin' }, opts, { headers }));
@@ -58,7 +74,7 @@ async function doLogin() {
       const err = await r.json().catch(() => ({}));
       throw new Error(err.detail || 'Invalid credentials');
     }
-    localStorage.removeItem('printq_admin_token');
+    localStorage.removeItem('varna_admin_token');
     showApp();
   } catch (e) {
     const el = document.getElementById('loginErr');
@@ -68,7 +84,7 @@ async function doLogin() {
 }
 
 async function logout() {
-  localStorage.removeItem('printq_admin_token');
+  localStorage.removeItem('varna_admin_token');
   try { await apiFetch(`${API}/api/admin/logout`, { method: 'POST' }); } catch (_) {}
   document.getElementById('app').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'flex';

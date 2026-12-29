@@ -23,7 +23,7 @@ load_dotenv ./.env
 
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 MAX_AGE_HOURS="${BACKUP_MAX_AGE_HOURS:-36}"
-RESTORE_DB="printq_restore_verify"
+RESTORE_DB="varna_restore_verify"   # throwaway: dropped and re-created on every drill
 PGUSER="${POSTGRES_USER:-printq}"
 RESULT_LOG="${BACKUP_DIR}/restore_drill.log"
 CRITICAL_TABLES="shops jobs commission_ledger"
@@ -58,7 +58,7 @@ fail() {
   log_result FAIL "$1"
   local title="Restore test FAILED"
   [ "${KIND}" = check ] && title="Backup check FAILED"
-  printq_alert "${title}" "$1 (see backups/cron.log on the server)"
+  varna_alert "${title}" "$1 (see backups/cron.log on the server)"
   exit 1
 }
 
@@ -77,7 +77,7 @@ on_exit() {
   if [ "${rc}" -ne 0 ] && [ "${REPORTED}" = 0 ]; then
     REPORTED=1
     log_result FAIL "unexpected error (exit ${rc})"
-    printq_alert "Restore test FAILED" "unexpected error (exit ${rc}); see backups/cron.log on the server"
+    varna_alert "Restore test FAILED" "unexpected error (exit ${rc}); see backups/cron.log on the server"
   fi
   exit "${rc}"
 }
@@ -230,4 +230,4 @@ NOTE=""
 if [ "${MODE}" = pipeline ]; then
   NOTE=" - proves dump and restore work on a fresh dump of the live data; to test the stored encrypted file itself run ./scripts/restore_test.sh --key -"
 fi
-printq_notice "Restore drill PASSED" "${DETAIL}${NOTE}"
+varna_notice "Restore drill PASSED" "${DETAIL}${NOTE}"

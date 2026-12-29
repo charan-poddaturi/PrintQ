@@ -11,7 +11,7 @@
 | **Portal Directory** | `/` | Quick directory showing all 3 portals + LAN/tunnel QR URL | Public |
 | **Consumer Storefront** | `/s/{shop_slug}` | Upload files, customize print options, view price, pay UPI/Cash, track live queue & **My Orders** | e.g. `/s/test-shop` |
 | **Shop Owner / Staff Dashboard** | `/dashboard` | Live print queue, Priority selector, Paid/Unpaid toggle, Auto-Print, Auto-WhatsApp, Pricing & Settings, Reports, QR poster | `staff@test-shop.local` / `staff123` |
-| **Platform Admin Console** | `/admin` | Onboard new shops (or approve owners who signed up and paid at `/join`), set the setup-fee UPI ID, adjust per-shop commission %, collect/settle monthly platform commissions | `admin@printq.local` / `admin123` |
+| **Platform Admin Console** | `/admin` | Onboard new shops (or approve owners who signed up and paid at `/join`), set the setup-fee UPI ID, adjust per-shop commission %, collect/settle monthly platform commissions | `admin@varna.local` / `admin123` |
 
 ---
 

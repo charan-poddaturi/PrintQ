@@ -1,5 +1,5 @@
 """
-Unit tests for the PrintQ pricing engine.
+Unit tests for the Varna pricing engine.
 No DB, no FastAPI — pure function tests.
 Run: pytest tests/test_pricing.py -v
 """

@@ -38,7 +38,7 @@ fi
 
 SCRATCH_BASE=/dev/shm
 { [ -d "${SCRATCH_BASE}" ] && [ -w "${SCRATCH_BASE}" ]; } || SCRATCH_BASE="${TMPDIR:-/tmp}"
-SCRATCH="$(mktemp -d "${SCRATCH_BASE}/printq-key.XXXXXX")"
+SCRATCH="$(mktemp -d "${SCRATCH_BASE}/varna-key.XXXXXX")"
 trap 'rm -rf "${SCRATCH}"' EXIT
 
 age-keygen -o "${SCRATCH}/key.txt" 2>/dev/null

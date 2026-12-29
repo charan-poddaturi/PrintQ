@@ -753,27 +753,42 @@
 </div><!-- /app-screen -->
 
 <script>
+/* One-time move of saved settings from the old product name to Varna (keeps people signed in, keeps drafts). */
+(function () {
+  try {
+    var ls = window.localStorage, keys = [], i;
+    for (i = 0; i < ls.length; i++) keys.push(ls.key(i));
+    keys.forEach(function (k) {
+      var nk = k.indexOf('printq_') === 0 ? 'varna_' + k.slice(7) : (k === 'pq_lang' ? 'varna_lang' : null);
+      if (!nk) return;
+      try {
+        if (ls.getItem(nk) === null) ls.setItem(nk, ls.getItem(k));
+        ls.removeItem(k);
+      } catch (_) {}
+    });
+  } catch (_) {}
+})();
 (function () {
   'use strict';
 
   /* ── State ── */
-  let jwt = localStorage.getItem('printq_jwt') || '';
+  let jwt = localStorage.getItem('varna_jwt') || '';
   let shopName    = '';
   let queueData   = [];
   let printersData = [];   // from the queue poll / Printers card
   let knownIds    = new Set();
   const prevStatuses = new Map();
-  let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('printq_wa_sent') || '[]'));
+  let waNotifiedIds = new Set(JSON.parse(localStorage.getItem('varna_wa_sent') || '[]'));
   let queueTimer  = null;
   const pcState = { owner: false, online: null, ever: false, update: null };   // is the shop PC connected? (drives the big connect prompt)
   let autoPrint   = false;
   let enableOfflineQueue = true;
-  let autoWhatsApp = localStorage.getItem('printq_auto_wa') === '1';
+  let autoWhatsApp = localStorage.getItem('varna_auto_wa') === '1';
   let unpaidOnly  = false;
   let lastPausedReason = '';
 
   /* ── Link Status & Offline Action Outbox ── */
-  const OUTBOX_KEY = 'printq_dash_outbox';
+  const OUTBOX_KEY = 'varna_dash_outbox';
   function getOutbox() {
     try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(_) { return []; }
   }
@@ -890,7 +905,7 @@
     const url = buildWaUrl(j);
     if (!url) return;
     waNotifiedIds.add(j.id);
-    localStorage.setItem('printq_wa_sent', JSON.stringify([...waNotifiedIds].slice(-100)));
+    localStorage.setItem('varna_wa_sent', JSON.stringify([...waNotifiedIds].slice(-100)));
     window.open(url, '_blank', 'noopener');
     showAlert('queue-alert', `📲 Opened WhatsApp for Token ${j.token || j.id}`, 'info');
   }
@@ -974,11 +989,11 @@
         throw new Error('This is a Platform Admin account. Please sign in at /admin.');
       }
       jwt = data.access_token || data.token;
-      localStorage.setItem('printq_jwt', jwt);
+      localStorage.setItem('varna_jwt', jwt);
       shopName = data.shop_name || email;
-      if (data.shop_slug) localStorage.setItem('printq_shop_slug', data.shop_slug);
-      localStorage.setItem('printq_shop_name', shopName);
-      localStorage.setItem('printq_shop_role', data.role || 'staff');
+      if (data.shop_slug) localStorage.setItem('varna_shop_slug', data.shop_slug);
+      localStorage.setItem('varna_shop_name', shopName);
+      localStorage.setItem('varna_shop_role', data.role || 'staff');
       bootApp();
     } catch(e) {
       showAlert('login-error', e.message, 'error');
@@ -994,9 +1009,9 @@
   function bootApp() {
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app-screen').style.display   = 'block';
-    const savedName = shopName || localStorage.getItem('printq_shop_name') || 'Shop Dashboard';
-    const savedSlug = localStorage.getItem('printq_shop_slug');
-    const savedRole = localStorage.getItem('printq_shop_role') || 'staff';
+    const savedName = shopName || localStorage.getItem('varna_shop_name') || 'Shop Dashboard';
+    const savedSlug = localStorage.getItem('varna_shop_slug');
+    const savedRole = localStorage.getItem('varna_shop_role') || 'staff';
     document.getElementById('header-shop-name').textContent = savedSlug ? `${savedName} (/s/${savedSlug})` : savedName;
     const roleBadge = document.getElementById('header-role-badge');
     if (roleBadge) roleBadge.textContent = savedRole === 'owner' ? 'Shop Owner Dashboard' : 'Shop Staff Dashboard';
@@ -1054,7 +1069,7 @@
       waToggle.checked = autoWhatsApp;
       waToggle.addEventListener('change', e => {
         autoWhatsApp = e.target.checked;
-        localStorage.setItem('printq_auto_wa', autoWhatsApp ? '1' : '0');
+        localStorage.setItem('varna_auto_wa', autoWhatsApp ? '1' : '0');
       });
     }
 
@@ -1069,7 +1084,7 @@
     // Logout
     document.getElementById('btn-logout').addEventListener('click', () => {
       jwt = '';
-      localStorage.removeItem('printq_jwt');
+      localStorage.removeItem('varna_jwt');
       clearInterval(queueTimer);
       document.getElementById('login-screen').style.display = 'flex';
       document.getElementById('app-screen').style.display   = 'none';
@@ -2060,7 +2075,7 @@
       }
       if (data.access_token) {          // this screen stays signed in with the new password
         jwt = data.access_token;
-        localStorage.setItem('printq_jwt', jwt);
+        localStorage.setItem('varna_jwt', jwt);
       }
       ['pw-current', 'pw-new', 'pw-new2'].forEach(id => { document.getElementById(id).value = ''; });
       showAlert('password-alert', '✅ Password changed. Other devices must sign in again with the new password.', 'success');
@@ -2626,7 +2641,7 @@
   /* ── Unauth handler ── */
   function handleUnauth() {
     jwt = '';
-    localStorage.removeItem('printq_jwt');
+    localStorage.removeItem('varna_jwt');
     clearInterval(queueTimer);
     document.getElementById('login-screen').style.display = 'flex';
     document.getElementById('app-screen').style.display   = 'none';

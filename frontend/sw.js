@@ -7,7 +7,7 @@ self.addEventListener('push', event => {
   try { data = event.data.json(); } catch (_) {}
   event.waitUntil(self.registration.showNotification(data.title || 'Varna', {
     body: data.body || '',
-    tag: data.tag || 'printq',
+    tag: data.tag || 'varna',
     renotify: true,
     requireInteraction: true,
     vibrate: [300, 150, 300, 150, 600],

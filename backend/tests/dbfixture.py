@@ -23,7 +23,7 @@ def make_engine(kind: str, tmp_path):
         Base.metadata.create_all(bind=engine)
         return engine, engine.dispose
     server = make_url(os.environ["TEST_POSTGRES_URL"].strip())
-    name = f"printq_t3_{secrets.token_hex(5)}"
+    name = f"varna_t3_{secrets.token_hex(5)}"
     admin = create_engine(server.set(database="postgres"), isolation_level="AUTOCOMMIT")
     with admin.connect() as c:
         c.execute(text(f'CREATE DATABASE "{name}"'))

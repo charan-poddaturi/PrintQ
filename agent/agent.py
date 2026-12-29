@@ -44,7 +44,9 @@ import requests
 # ── Load config ──────────────────────────────────────────────────────────────
 
 BASE_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).parent
-CONFIG_FILE = Path(os.environ["PRINTQ_CONFIG"]) if os.environ.get("PRINTQ_CONFIG") else (BASE_DIR / "config.ini")
+# VARNA_CONFIG points the app at another settings file. PRINTQ_CONFIG is the name from before the rename and still works.
+_CONFIG_ENV = os.environ.get("VARNA_CONFIG") or os.environ.get("PRINTQ_CONFIG")
+CONFIG_FILE = Path(_CONFIG_ENV) if _CONFIG_ENV else (BASE_DIR / "config.ini")
 
 def _native_message(title: str, text: str) -> None:
     """A Windows pop-up box. It waits until closed, so show_message() runs it on its own thread."""
@@ -125,7 +127,7 @@ logging.basicConfig(
         logging.StreamHandler(sys.stdout),
     ],
 )
-log = logging.getLogger("printq-agent")
+log = logging.getLogger("varna-agent")
 
 # ── Local state DB ────────────────────────────────────────────────────────────
 
@@ -2607,7 +2609,7 @@ def run_setup_wizard() -> int:
     if quick and not _argv_value("--server"):
         print("Add the shop address too, for example:  --server https://your-site.example.com --code " + quick_code)
         return 1
-    default_url = (_argv_value("--server") or SERVER_URL or "https://printq.in").rstrip("/")
+    default_url = (_argv_value("--server") or SERVER_URL or "https://varna.duckdns.org").rstrip("/")
     url = (ask(f"Cloud Server URL [{default_url}]: ") or default_url).rstrip("/")
     pair_in = quick_code or ask("Shop Pairing Code (recommended, e.g. PQ-1-A1B2C3 — or press Enter for API Key): ")
     if pair_in:

@@ -192,7 +192,7 @@ app.include_router(qr_router.router)
 # Uploaded files are intentionally NOT mounted publicly; served only via
 # authenticated shop/agent endpoints or short-lived HMAC-signed thumbnail URLs.
 
-# Frontend directory (three levels up from app/main.py -> backend/app -> backend -> printq -> frontend)
+# Frontend directory (three levels up from app/main.py -> backend/app -> backend -> repo root -> frontend)
 FRONTEND_DIR = pathlib.Path(__file__).parent.parent.parent / "frontend"
 
 

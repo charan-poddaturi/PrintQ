@@ -5,7 +5,7 @@ The work is going to **real print shops in production**. The owner wants **no er
 
 ## Name
 
-The product is called **Varna** (decided 2026-12-25; it was PrintQ). Everything says Varna: pages, alerts, messages, the shop PC app and its files (`Varna.exe`, `Varna-debug.exe`, folder and zip `Varna-ShopPC`, start-up entry `VarnaAgent`), the build workflow, the docs. These names keep the old spelling **on purpose**, because they are invisible and renaming them would lose data or log people out: the database name and user `printq`, docker project, volume and container names, the server folder `~/PrintQ`, the GitHub repository `charan-poddaturi/PrintQ` (rename it on GitHub yourself, then fix `git remote set-url` and the default zip URL in `config.py`; GitHub redirects the old address), the cookie `printq_admin_session`, saved-login and offline-queue keys (`printq_jwt`, `printq_dash_outbox`, `printq_shop_slug`), the `X-Requested-With: PrintQ` header value, and test data such as `printq@okbank`. Old installs are tolerated on purpose: the server accepts a release zip holding `PrintQ.exe` and falls back to the `PrintQ-ShopPC.zip` release asset; the new app deletes the old `PrintQAgent` start-up entry. The web address is only configuration (`SITE_ADDRESS`, `BASE_URL` in `.env`; see docs/RUNBOOK.md 5d). `backend/tests/test_brand.py` checks both sides; run it after touching any text.
+The product is called **Varna** (decided 2026-12-25; it was PrintQ). Everything says Varna: pages, alerts, messages, the shop PC app and its files (`Varna.exe`, `Varna-debug.exe`, folder and zip `Varna-ShopPC`, start-up entry `VarnaAgent`), the build workflow, the docs. These names keep the old spelling **on purpose**, because they are invisible and renaming them would lose data or log people out: the database name and user `printq`, docker project, volume and container names, the server folder `~/PrintQ`, the GitHub repository `charan-poddaturi/PrintQ` (rename it on GitHub yourself, then fix `git remote set-url` and the default zip URL in `config.py`; GitHub redirects the old address), the cookie `printq_admin_session`, saved-login and offline-queue keys (`printq_jwt`, `printq_dash_outbox`, `printq_shop_slug`), the `X-Requested-With: PrintQ` header value, and test data such as `varna@okbank`. Old installs are tolerated on purpose: the server accepts a release zip holding `PrintQ.exe` and falls back to the `PrintQ-ShopPC.zip` release asset; the new app deletes the old `PrintQAgent` start-up entry. The web address is only configuration (`SITE_ADDRESS`, `BASE_URL` in `.env`; see docs/RUNBOOK.md 5d). `backend/tests/test_brand.py` checks both sides; run it after touching any text.
 
 ## Project
 
@@ -33,8 +33,8 @@ cd agent && python -m pytest -q               # uses a temp config, no config.in
 CI (`.github/workflows/test.yml`) runs the backend suite twice, on SQLite and on PostgreSQL 16 (the production database), plus a Docker build and start-up check. To run it on PostgreSQL yourself, with two empty databases:
 ```bash
 cd backend
-DATABASE_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_test \
-TEST_POSTGRES_URL=postgresql+psycopg2://user:pass@localhost:5432/printq_race \
+DATABASE_URL=postgresql+psycopg2://user:pass@localhost:5432/varna_test \
+TEST_POSTGRES_URL=postgresql+psycopg2://user:pass@localhost:5432/varna_race \
 python -m pytest tests -q
 ```
 Adding an API route? `test_t2_every_route_is_part_of_the_isolation_net` (in `backend/tests/test_api.py`) fails until the route is put in one of its lists (attack / list / own action / public) and, if it takes a shop's ids, given an attack with another shop's ids. Tests that need a database of their own (`test_idempotency.py`, `test_worker.py`) use `tests/dbfixture.py`, which gives SQLite always and a fresh PostgreSQL database when `TEST_POSTGRES_URL` is set. The converter tests use a stand-in for LibreOffice, so they need no LibreOffice.

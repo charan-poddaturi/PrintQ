@@ -10,7 +10,7 @@ from slugify import slugify
 from app.database import get_db
 from app.models import Shop, User, Job, CommissionLedger, PaperOption, BindingOption, PricingRule, Settlement
 from app.auth import (
-    ADMIN_COOKIE_NAME,
+    clear_admin_cookies,
     get_current_user,
     require_admin,
     hash_password,
@@ -70,7 +70,7 @@ def _new_temp_password() -> str:
 
 @router.post("/logout")
 def admin_logout(response: Response):
-    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    clear_admin_cookies(response)
     return {"ok": True}
 
 

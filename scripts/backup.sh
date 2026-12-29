@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Daily automated PostgreSQL backup: encrypted with age, copied off the server, failure alert, 14-day retention.
 # Cron example (03:15 daily):
-#   15 3 * * * cd /opt/printq && ./scripts/backup.sh >> /var/log/printq-backup.log 2>&1
+#   15 3 * * * cd ~/PrintQ && ./scripts/backup.sh >> /var/log/varna-backup.log 2>&1
 #
 # Encryption: set up once with ./scripts/backup_key.sh (puts BACKUP_AGE_RECIPIENT=age1... in .env; the matching
 # private key is shown to the owner once and is NOT kept on the server). Backups are then written as
@@ -28,7 +28,7 @@ chmod 700 "${BACKUP_DIR}"
 chmod 600 "${BACKUP_DIR}"/printq_* 2>/dev/null || true   # tighten backups made by older versions
 
 alert_failure() {
-  printq_alert "Daily DB backup FAILED at ${STAMP}" "$1"
+  varna_alert "Daily DB backup FAILED at ${STAMP}" "$1"
 }
 
 # Encryption must never silently turn into plain text: a bad key setting or a missing tool is a failure.
@@ -77,7 +77,7 @@ mv "${OUT_FILE}.tmp" "${OUT_FILE}"
 ( cd "${BACKUP_DIR}" && sha256sum "${OUT_NAME}" > "${OUT_NAME}.sha256" )
 
 if [ -z "${RECIPIENT}" ]; then
-  printq_alert "Backups are NOT encrypted" "run ./scripts/backup_key.sh once (one minute). Until then backups stay on this server only"
+  varna_alert "Backups are NOT encrypted" "run ./scripts/backup_key.sh once (one minute). Until then backups stay on this server only"
 fi
 
 # Encrypt backups made by older versions (plain .sql.gz) once a key exists, then remove the plain copy.
@@ -98,8 +98,8 @@ if [ -n "${RECIPIENT}" ]; then
 fi
 
 # Off-server copies (recommended for production): every configured target gets the ENCRYPTED file only.
-#   OFFSITE_RCLONE_TARGET=r2:printq-backups/prod
-#   OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/
+#   OFFSITE_RCLONE_TARGET=r2:varna-backups/prod
+#   OFFSITE_SSH_TARGET=backup@offsite.example:/srv/varna-backups/
 #   OFFSITE_TELEGRAM=1        (free: sends the encrypted file to your Telegram chat, up to ~50 MB)
 if [ -n "${OFFSITE_RCLONE_TARGET:-}" ] || [ -n "${OFFSITE_SSH_TARGET:-}" ] || [ "${OFFSITE_TELEGRAM:-}" = "1" ]; then
   if [ -z "${RECIPIENT}" ]; then

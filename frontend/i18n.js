@@ -240,7 +240,7 @@
   const SKIP = '#lang-bar, script, style, .file-name, .token, #shop-name-header, #shop-logo-wrap, [data-no-i18n]';
   const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
   let lang = 'en';
-  try { lang = localStorage.getItem('pq_lang') || (navigator.language || 'en').slice(0, 2); } catch (_) {}
+  try { lang = localStorage.getItem('varna_lang') || (navigator.language || 'en').slice(0, 2); } catch (_) {}
   if (lang !== 'te' && lang !== 'hi') lang = 'en';
 
   function lookup(text) {
@@ -287,7 +287,7 @@
   function setLanguage(next) {
     lang = next;
     document.documentElement.lang = next;
-    try { localStorage.setItem('pq_lang', next); } catch (_) {}
+    try { localStorage.setItem('varna_lang', next); } catch (_) {}
     walk(document.body);
     document.querySelectorAll('#lang-bar button').forEach(b => {
       b.className = 'btn btn-sm ' + (b.dataset.lang === next ? 'btn-primary' : 'btn-secondary');

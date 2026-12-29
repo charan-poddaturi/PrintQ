@@ -152,11 +152,11 @@
   function fail(id, msg) { const e = $(id); e.textContent = msg; e.style.display = msg ? 'block' : 'none'; }
   function rupees(n) { return '₹' + Number(n).toLocaleString('en-IN'); }
   function keep() {
-    try { sessionStorage.setItem('pq_join', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch (_) {}
+    try { sessionStorage.setItem('varna_join', JSON.stringify(Object.fromEntries(FIELDS.map(f => [f, $(f).value])))); } catch (_) {}
   }
   function restore() {
     try {
-      const saved = JSON.parse(sessionStorage.getItem('pq_join') || '{}');
+      const saved = JSON.parse(sessionStorage.getItem('varna_join') || '{}');
       FIELDS.forEach(f => { if (saved[f]) $(f).value = saved[f]; });
     } catch (_) {}
   }
@@ -214,7 +214,7 @@
         else fail('e2', msg);
         return;
       }
-      try { sessionStorage.removeItem('pq_join'); } catch (_) {}
+      try { sessionStorage.removeItem('varna_join'); } catch (_) {}
       show('s3');
     } catch (_) {
       fail('e2', 'No internet connection. Check your network and tap submit again.');

@@ -4,7 +4,7 @@
 1. Rent an Ubuntu VPS in an Indian region (2 GB RAM or more) and point your domain's **A record** at its IP.
 2. On the server:
    ```bash
-   git clone https://github.com/charan-poddaturi/PrintQ.git /opt/printq && cd /opt/printq
+   git clone https://github.com/charan-poddaturi/PrintQ.git ~/PrintQ && cd ~/PrintQ
    sudo ./vps_setup.sh
    ```
    It asks for: your **domain**, your **email** (your admin login) and, optionally, a **Telegram bot token + chat id** for phone alerts.
@@ -56,7 +56,7 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 - Never use screenshots blindly. Owner checks their UPI app (PhonePe/GPay/Paytm bank SMS) and taps **Cash** or **UPI** on the order row once money arrives.
 
 ## 4. If the Server / Website Is Down or Throws 500s
-1. SSH to VPS: `cd /opt/printq`
+1. SSH to VPS: `cd ~/PrintQ`
 2. Check status: `docker compose ps`
 3. Check last errors with Request ID: `docker compose logs --tail=100 api worker`
 4. Restart cleanly: `docker compose restart api worker`
@@ -69,8 +69,8 @@ Three jobs are scheduled by `vps_setup.sh` (and refreshed by every `./scripts/up
 - **Off-Server Backup Copy (required before taking real shop payments):**
   - Never rely only on `./backups` on the same VPS disk. Only the **encrypted** file (plus its `.sha256`) is ever sent off the server; with no key set up, nothing is sent and `backup.sh` alerts. Set one or more of these in `.env`:
     - **Telegram (free, nothing to install):** `OFFSITE_TELEGRAM=1` (needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`; `backup_key.sh` switches it on by itself when Telegram alerts are already set up). Works while the encrypted backup is under about 45 MB; bigger ones alert and need one of the options below.
-    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:printq-backups/prod`.
-    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/printq-backups/` with key-based auth.
+    - **Object storage (Cloudflare R2 / S3 via `rclone`):** install `rclone`, configure remote `r2`, set `OFFSITE_RCLONE_TARGET=r2:varna-backups/prod`.
+    - **Second VPS / Storage Box (SSH `rsync`):** set `OFFSITE_SSH_TARGET=backup@offsite.example:/srv/varna-backups/` with key-based auth.
   - Note: `./scripts/backup.sh` alerts and exits non-zero if off-server replication fails. The daily check downloads the newest copy from the `rclone` / `rsync` target and compares it with the local file; a Telegram copy cannot be fetched back by a script, so it is not compared.
 - **Restore drill (monthly, automatic):** restores into an empty scratch database and compares the row count of **every table** with the dump itself; `shops`, `jobs` and `commission_ledger` must be present. The private key is deliberately not on the server, so by default the drill restores a fresh dump of the live database (`mode=pipeline`: proves dump and restore work). To test the stored encrypted file itself (`mode=full`), run `./scripts/restore_test.sh --key -` and paste the private key (or `--key /path/to/key.txt`); nothing is kept on the server. Do this after any key change and now and then.
 - **Rollback a bad schema migration (written rollback procedure):**

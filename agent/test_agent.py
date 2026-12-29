@@ -26,7 +26,7 @@ if str(AGENT_DIR) not in sys.path:
 CONFIG_FILE = AGENT_DIR / "config.ini"
 _TEST_TMP_DIR = None
 if "pytest" in sys.modules or not CONFIG_FILE.exists():
-    _TEST_TMP_DIR = tempfile.mkdtemp(prefix="printq_agent_test_")
+    _TEST_TMP_DIR = tempfile.mkdtemp(prefix="varna_agent_test_")
     atexit.register(lambda d=_TEST_TMP_DIR: shutil.rmtree(d, ignore_errors=True))
     _temp_cfg = Path(_TEST_TMP_DIR) / "config.ini"
     _temp_cfg.write_text(
@@ -39,7 +39,7 @@ if "pytest" in sys.modules or not CONFIG_FILE.exists():
         encoding="utf-8",
     )
     CONFIG_FILE = _temp_cfg
-    os.environ["PRINTQ_CONFIG"] = str(_temp_cfg)
+    os.environ["VARNA_CONFIG"] = str(_temp_cfg)
 
 cfg = configparser.ConfigParser()
 cfg.read(CONFIG_FILE)
@@ -440,6 +440,7 @@ def test_1_agent_tests_run_without_repo_config_ini(tmp_path):
     assert not (tmp_path / "config.ini").exists()
 
     env = dict(os.environ)
+    env.pop("VARNA_CONFIG", None)
     env.pop("PRINTQ_CONFIG", None)
     r = subprocess.run(
         [sys.executable, "-m", "pytest", str(tmp_path / "test_agent.py"), "-k", "test_r7_sumatra_copies_cli_args", "-q"],

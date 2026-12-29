@@ -29,7 +29,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [worker] [%(levelname)s] %(message)s",
 )
-logger = logging.getLogger("printq-worker")
+logger = logging.getLogger("varna-worker")
 
 _STOP = False
 

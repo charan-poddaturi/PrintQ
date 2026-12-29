@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 
-logger = logging.getLogger("printq.alerts")
+logger = logging.getLogger("varna.alerts")
 
 _ALERT_LOCK = threading.Lock()
 _LAST_SENT: dict[str, float] = {}

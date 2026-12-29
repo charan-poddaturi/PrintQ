@@ -109,7 +109,7 @@ def main() -> int:
             c_url = f"http://127.0.0.1:{cust_proxy.start()}"
             s_url = f"http://127.0.0.1:{shop_proxy.start()}"
 
-            admin_tok = requests.post(f"{direct}/api/dashboard/auth/login", json={"email": "admin@printq.local", "password": "admin123"}).json()["access_token"]
+            admin_tok = requests.post(f"{direct}/api/dashboard/auth/login", json={"email": "admin@varna.local", "password": "admin123"}).json()["access_token"]
             staff_tok = requests.post(f"{direct}/api/dashboard/auth/login", json={"email": "staff@test-shop.local", "password": "staff123"}).json()["access_token"]
             admin_h = {"Authorization": f"Bearer {admin_tok}"}
             dash_h = {"Authorization": f"Bearer {staff_tok}", "Accept-Encoding": "gzip"}
@@ -329,7 +329,7 @@ def main() -> int:
                 r_s = requests.post(
                     f"{direct}/api/admin/shops",
                     headers=admin_h,
-                    json={"name": f"Load Shop {s_idx}", "owner_email": f"load{s_idx}@printq.local"},
+                    json={"name": f"Load Shop {s_idx}", "owner_email": f"load{s_idx}@varna.local"},
                     timeout=10,
                 )
                 assert r_s.status_code == 200

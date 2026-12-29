@@ -4,7 +4,7 @@
 # DATABASE_URL in Render env vars (or Render's free PostgreSQL below).
 services:
   - type: web
-    name: printq
+    name: varna
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
@@ -18,7 +18,7 @@ services:
         value: "false"
       - key: DATABASE_URL
         fromDatabase:
-          name: printq-db
+          name: varna-db
           property: connectionString
       - key: SECRET_KEY
         generateValue: true
@@ -27,8 +27,8 @@ services:
       - key: AUTO_DELETE_HOURS
         value: "24"
       - key: UPLOAD_DIR
-        value: "/tmp/printq_uploads"
+        value: "/tmp/varna_uploads"
 
 databases:
-  - name: printq-db
+  - name: varna-db
     plan: free

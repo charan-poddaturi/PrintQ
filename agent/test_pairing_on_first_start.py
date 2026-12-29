@@ -184,10 +184,29 @@ def test_the_app_starts_up_from_a_config_that_has_a_code_and_no_key(tmp_path):
     _write(cfg, f"pairing_code = {CODE}\n")
     out = subprocess.run(
         [sys.executable, "-c", "import agent; print(repr(agent.API_KEY), agent.HEADERS)"],
-        cwd=str(AGENT_DIR), env=dict(os.environ, PRINTQ_CONFIG=str(cfg)), capture_output=True, text=True, timeout=60,
+        cwd=str(AGENT_DIR), env=dict(os.environ, VARNA_CONFIG=str(cfg)), capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().startswith("'' {'X-API-Key': ''}")
+
+
+def _config_file_the_app_picks(tmp_path, **env):
+    base = {k: v for k, v in os.environ.items() if k not in ("VARNA_CONFIG", "PRINTQ_CONFIG")}
+    out = subprocess.run(
+        [sys.executable, "-c", "import agent; print(agent.CONFIG_FILE)"],
+        cwd=str(AGENT_DIR), env=dict(base, **env), capture_output=True, text=True, timeout=60,
+    )
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip().splitlines()[-1]
+
+
+def test_the_settings_file_can_be_pointed_to_by_the_new_name_and_the_old_name_still_works(tmp_path):
+    new_cfg, old_cfg = tmp_path / "new.ini", tmp_path / "old.ini"
+    _write(new_cfg, f"pairing_code = {CODE}\n")
+    _write(old_cfg, f"pairing_code = {CODE}\n")
+    assert _config_file_the_app_picks(tmp_path, VARNA_CONFIG=str(new_cfg)) == str(new_cfg)
+    assert _config_file_the_app_picks(tmp_path, PRINTQ_CONFIG=str(old_cfg)) == str(old_cfg), "a shop PC set up before the rename keeps working"
+    assert _config_file_the_app_picks(tmp_path, VARNA_CONFIG=str(new_cfg), PRINTQ_CONFIG=str(old_cfg)) == str(new_cfg), "the new name wins"
 
 
 def test_the_bad_key_notice_covers_a_reset_key(pc, monkeypatch):

@@ -9,5 +9,5 @@
 **/uploads
 **/test_uploads
 agent/
-printq_agent.db
+agent_state.db
 agent.log

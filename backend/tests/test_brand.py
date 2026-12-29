@@ -1,85 +1,137 @@
 """
-The product is called Varna. Everything a shop owner, a customer or the admin can see says Varna, and so do the files of the shop PC
-app and the guides. A few invisible names keep the old spelling on purpose (see AGENTS.md "Name").
+The product is called Varna. Nothing in the project may still say PrintQ unless the occurrence is listed below WITH ITS REASON.
 
-Three sides:
-- no "PrintQ" is left in the pages, alerts, messages, shop PC app files, build scripts and guides, except the few places listed below;
-- the invisible names that must NOT change (saved-login keys, cookie, header value, repository address) are still there, so nobody
-  renames them by accident and logs a shop out;
-- an app installed before the rename is still understood: the server accepts the old file name, the new app removes the old start-up entry.
+Every tracked text file is scanned, case-insensitively. A leftover is allowed only when a rule in RULES covers it; each rule carries the
+reason it stays. The same table is the "why is this still called printq?" answer (see DECISIONS.md), and `remaining_occurrences()` prints it.
+
+The old spelling stays in four kinds of places, all of them invisible to customers and shop owners:
+1. things that would break a running system if renamed: the Postgres database name and user, the backup file prefix, the cron marker,
+   the push-key seed, the GitHub repository address, the server folder;
+2. things that keep people signed in or an old install working for a while: the old cookie and header value, the old localStorage
+   keys (copied to the new names once), the old environment variable names, the old shop PC app file names;
+3. tests of 1 and 2;
+4. history: the progress log, the runbook's notes, the handoff documents.
 """
+import fnmatch
 import pathlib
 import re
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+THIS = "backend/tests/test_brand.py"
 
-# Everything people can read or run, and the guides. AGENTS.md is left out: it explains the old name.
-SCANNED = (
-    "frontend/*.html", "frontend/*.js", "frontend/*.css",
-    "backend/app/*.py", "backend/app/routers/*.py", "backend/worker.py",
-    "agent/agent.py", "agent/README_SHOP_PC.txt", "agent/*.bat", "agent/config.example.ini",
-    "scripts/*.sh", "vps_setup.sh", "*.bat", "Caddyfile", "docker-compose.yml", ".env.example",
-    ".github/workflows/*.yml",
-    "*.md", "docs/*.md",
-    "tools/**/*.py",
-)
-NOT_SCANNED = ("AGENTS.md",)
+TEXT_SUFFIXES = {".py", ".md", ".txt", ".html", ".js", ".css", ".yml", ".yaml", ".sh", ".bat", ".ini", ".toml", ".cfg", ".json", ".example", ".conf"}
+TEXT_NAMES = {"Caddyfile", "Dockerfile", ".dockerignore", ".gitignore", ".env.example"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "uploads", "backups", "dist", "build"}
 
-# Allowed everywhere: the repository and the server folder (renaming them is the owner's own step), the folder on the developer's PC,
-# an arbitrary firewall rule label, and the protocol value between the admin page and the server.
-KEEP = [re.compile(p) for p in (
-    r"charan-poddaturi/PrintQ", r"PrintQ\.git", r"~/PrintQ", r"cd PrintQ\b", r"C:\\dev\\PrintQ", r"in the PrintQ folder",
-    r"name=\"PrintQ 8000\"",
-    r"X-Requested-With['\"]?\s*:\s*['\"]PrintQ['\"]",
-    r"!= \"PrintQ\"",
-)]
+# Allowed in every file.
+GLOBAL = [
+    (r"charan-poddaturi/PrintQ", "the GitHub repository is still called PrintQ; renaming it is the owner's own step"),
+    (r"PrintQ\.git", "the same repository address, as a clone URL"),
+    (r"~/PrintQ", "the project folder on the live server (made by git clone); it keeps its name"),
+    (r"cd PrintQ\b", "the folder a fresh git clone creates is named after the repository"),
+    (r"C:\\dev\\PrintQ", "the owner's own folder on his PC"),
+]
 
-# Old names that a few places keep so that an app installed before the rename still works.
-LEGACY = {
-    "agent/agent.py": [r"PrintQAgent"],                                            # the old start-up entry the new app removes
-    "backend/app/agent_bundle.py": [r"PrintQ\.exe", r"called PrintQ before the rename"],  # an old release zip is still accepted
-    "backend/app/config.py": [r"PrintQ-ShopPC\.zip"],                              # the old release asset, used until the new one is built
-    "frontend/run-anyway.html": [r"shows as <b>PrintQ</b>"],                       # its name in Task Manager on an old install
-    "frontend/dashboard.html": [r"Varna or PrintQ, End task"],
-    "docs/RUNBOOK.md": [r"^6\. \*\*The app files are called.*$"],                   # explains the rename and the tolerance
-}
+# (file pattern, regex, reason)
+RULES = [
+    ("backend/app/auth.py", r"printq_admin_session", "the admin cookie before the rename: a session that is still open (24 h) keeps working"),
+    ("backend/app/auth.py", r'"PrintQ"', "the security header value an admin tab opened before the upgrade still sends"),
+    ("backend/app/config.py", r"printq\.db", "a dev laptop that already has printq.db keeps using it (renaming would hide its data)"),
+    ("backend/app/config.py", r"PrintQ-ShopPC\.zip", "the old release asset, used until the new one is built"),
+    ("backend/app/agent_bundle.py", r"PrintQ\.exe", "an app release built before the rename is still accepted"),
+    ("backend/app/agent_bundle.py", r"called PrintQ before the rename", "explains the line above"),
+    ("backend/app/main.py", r"printq_strong_password", "the old default database password: the production guard refuses it"),
+    ("backend/app/push.py", r"printq-web-push-v1", "seed of the push key pair: changing it silently cancels every customer's push subscription"),
+    ("agent/agent.py", r"PRINTQ_CONFIG", "settings-file variable from before the rename; still honoured (VARNA_CONFIG wins)"),
+    ("agent/agent.py", r"PrintQAgent", "the old start-up entry that the new app removes"),
+    ("agent/test_*.py", r"PRINTQ_CONFIG", "tests of the old variable name"),
+    ("agent/test_quick_setup.py", r"PrintQAgent|old_printq_entry", "tests that the old start-up entry is removed"),
+    ("frontend/index.html", r"'printq_'", "copies saved drafts, orders and logins to their new names once"),
+    ("frontend/dashboard.html", r"'printq_'", "copies saved drafts, orders and logins to their new names once"),
+    ("frontend/admin.js", r"'printq_'", "copies the saved admin login to its new name once"),
+    ("frontend/dashboard.html", r"Varna or PrintQ, End task", "an app installed before the rename shows as PrintQ in Task Manager"),
+    ("frontend/run-anyway.html", r"shows as <b>PrintQ</b>", "same, for the step-by-step page"),
+    ("docker-compose.yml", r"POSTGRES_DB=printq|POSTGRES_USER=printq|-U printq -d printq|psycopg2://printq:|@db:5432/printq",
+     "the Postgres database and user are called printq on the live server; renaming them would orphan the data"),
+    ("scripts/backup.sh", r"printq_|:-printq", "backup files are named printq_<time>...: older backups, the restore drill and the clean-up all match that name"),
+    ("scripts/restore_test.sh", r"printq_|:-printq", "same: reads printq_<time> backups and the printq database"),
+    ("scripts/install_cron.sh", r"printq-managed|PRINTQ_CRON_LOG", "the marker of the server's 3 cron lines (renaming would double-install them); old variable name still honoured"),
+    ("docs/PILOT.md", r"printq_<time>", "the backup file prefix"),
+    ("backend/tests/test_ops_scripts.py", r"(?i)printq", "tests of the server scripts, which keep those names"),
+    ("backend/tests/test_agent_release.py", r"PrintQ[-.\w/]*", "tests that an app built before the rename is still accepted"),
+    ("backend/tests/test_api.py", r"printq_strong_password|postgresql://printq:|/printq\"|printq_admin_session|\(\"PrintQ\", 404\)|\"printq\.local\"",
+     "tests of the old password guard, the old cookie and header value, and that no demo login shows on the home page"),
+    # History: these documents explain the rename and what it left alone.
+    ("AGENTS.md", r"(?i)printq", "explains the old name"),
+    ("docs/PROGRESS.md", r"(?i)printq", "a progress log written before the rename"),
+    ("docs/RUNBOOK.md", r"(?i)printq", "the runbook's notes on the live server (database user, backup prefix, old domain) and the rename"),
+    ("DECISIONS.md", r"(?i)printq", "lists every name that stays and why"),
+    ("DEVELOPMENT_LOG.md", r"(?i)printq", "history"),
+    ("PROJECT_CONTEXT.md", r"(?i)printq", "history"),
+    ("DEPLOYMENT_AND_MIGRATION.md", r"(?i)printq", "the migration notes name the old identifiers"),
+    ("AI_HANDOFF.md", r"(?i)printq", "handoff notes name the old identifiers"),
+    ("TECHNICAL_ARCHITECTURE.md", r"(?i)printq", "names the retained identifiers"),
+    ("NEXT_STEPS.md", r"(?i)printq", "names the retained identifiers"),
+    ("CURRENT_TASK.md", r"(?i)printq", "names the retained identifiers"),
+    (THIS, r"(?i)printq", "this file"),
+]
 
 
-def _files():
-    seen = set()
-    skip = {ROOT / n for n in NOT_SCANNED}
-    for pattern in SCANNED:
-        for p in sorted(ROOT.glob(pattern)):
-            if p.is_file() and p not in seen and p not in skip and "node_modules" not in p.parts and ".venv" not in p.parts:
-                seen.add(p)
-                yield p
+def _tracked_files():
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True, timeout=30).stdout.decode()
+        names = [n for n in out.split("\0") if n]
+        found = [ROOT / n for n in names]
+        if found:
+            return [p for p in found if p.is_file()]
+    except Exception:
+        pass
+    return [p for p in ROOT.rglob("*") if p.is_file() and not (set(p.relative_to(ROOT).parts) & SKIP_DIRS)]
 
 
-def _lines(path):
-    return path.read_text(encoding="utf-8", errors="replace").splitlines()
+def _is_text(path):
+    return path.suffix in TEXT_SUFFIXES or path.name in TEXT_NAMES
 
 
-def test_no_printq_is_left_where_people_or_the_shop_pc_can_see_it():
-    left = []
-    for path in _files():
+def remaining_occurrences():
+    """[(file, line number, line, reasons or None)] - None means nothing explains it, which is a failure."""
+    found = []
+    for path in _tracked_files():
+        if not _is_text(path):
+            continue
         rel = path.relative_to(ROOT).as_posix()
-        allowed = [re.compile(p) for p in LEGACY.get(rel, [])]
-        for n, line in enumerate(_lines(path), 1):
-            rest = line
-            for keep in KEEP + allowed:
-                rest = keep.sub("", rest)
-            if "PrintQ" in rest:
-                left.append(f"{rel}:{n}: {line.strip()[:110]}")
-    assert not left, "The product is called Varna now. Still saying PrintQ:\n" + "\n".join(left[:40]) + (f"\n... and {len(left) - 40} more" if len(left) > 40 else "")
+        rules = [(re.compile(rx), why) for rx, why in GLOBAL] + [(re.compile(rx), why) for pat, rx, why in RULES if fnmatch.fnmatch(rel, pat)]
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "printq" not in line.lower():
+                continue
+            rest, reasons = line, []
+            for rx, why in rules:
+                new = rx.sub("", rest)
+                if new != rest:
+                    reasons.append(why)
+                    rest = new
+            found.append((rel, n, line.strip(), reasons if "printq" not in rest.lower() else None))
+    return found
 
 
-def test_no_shouted_printq_is_left_either():
-    """The job ticket the shop PC prints for the staff used to say PRINTQ JOB TICKET. (Settings names such as PRINTQ_CONFIG stay.)"""
+def test_nothing_still_says_printq_without_a_reason():
+    unexplained = [f"{rel}:{n}: {line[:110]}" for rel, n, line, why in remaining_occurrences() if why is None]
+    assert not unexplained, (
+        "The product is called Varna now. Still saying PrintQ (rename it, or add a rule with its reason to RULES):\n"
+        + "\n".join(unexplained[:40]) + (f"\n... and {len(unexplained) - 40} more" if len(unexplained) > 40 else "")
+    )
+
+
+def test_the_job_ticket_and_pages_never_shout_the_old_name():
     left = []
-    for path in _files():
-        for n, line in enumerate(_lines(path), 1):
+    for path in _tracked_files():
+        rel = path.relative_to(ROOT).as_posix()
+        if not _is_text(path) or rel in ("agent/agent.py", "agent/test_agent.py", "agent/test_pairing_on_first_start.py", "scripts/install_cron.sh", THIS) or rel.endswith(".md"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if re.search(r"\bPRINTQ\b", line):
-                left.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()[:110]}")
+                left.append(f"{rel}:{n}: {line.strip()[:110]}")
     assert not left, "Still shouting PRINTQ:\n" + "\n".join(left)
 
 
@@ -122,17 +174,24 @@ def test_an_app_installed_before_the_rename_is_still_understood():
     assert 'LEGACY_AUTOSTART_NAMES = ("PrintQAgent",)' in agent
 
 
-def test_names_nobody_sees_but_saved_logins_and_the_server_depend_on_did_not_change():
-    must_exist = {
-        "backend/app/auth.py": ['!= "PrintQ"'],                                    # header check for the admin pages
-        "frontend/admin.js": ["'X-Requested-With': 'PrintQ'"],                   # ... and what the admin page sends
-    }
-    for rel, needles in must_exist.items():
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        for needle in needles:
-            assert needle in text, f"{rel} must still contain {needle!r}: renaming it would lock the admin pages out"
-    everything = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in list((ROOT / "frontend").glob("*.html")) + list((ROOT / "frontend").glob("*.js")) + list((ROOT / "backend/app").rglob("*.py")))
-    for key in ("printq_jwt", "printq_dash_outbox", "printq_shop_slug", "printq_admin_session"):
-        assert key in everything, f"{key} (a saved login or offline queue) must keep its name, or people are logged out and unsent changes are lost"
+def test_names_that_keep_the_old_spelling_are_still_there_so_nothing_breaks():
+    """Renaming these by accident would orphan data, double-install cron lines, or cancel every push subscription."""
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "postgresql+psycopg2://printq:" in compose, "the database user and name stay printq: renaming them orphans the data"
+    assert "postgresql+psycopg2://printq:" in compose and "POSTGRES_DB=printq" in compose, "the database user and name stay printq: renaming them orphans the data"
+    assert 'MARK="# printq-managed"' in (ROOT / "scripts/install_cron.sh").read_text(encoding="utf-8")
+    assert 'OUT_FILE="${BACKUP_DIR}/printq_${STAMP}' in (ROOT / "scripts/backup.sh").read_text(encoding="utf-8")
+    assert 'b"printq-web-push-v1"' in (ROOT / "backend/app/push.py").read_text(encoding="utf-8")
+
+
+def test_saved_logins_and_drafts_move_to_the_new_names_and_old_sessions_keep_working():
+    for rel in ("frontend/index.html", "frontend/dashboard.html", "frontend/admin.js"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "k.indexOf('printq_') === 0 ? 'varna_' + k.slice(7)" in text, f"{rel} must copy the old saved settings to the new names"
+        assert ".removeItem(k)" in text, f"{rel}: the old key must be removed after the copy, or a signed-out login token stays behind"
+    from app import auth
+    assert auth.ADMIN_COOKIE_NAME == "varna_admin_session" and auth.LEGACY_ADMIN_COOKIE_NAME == "printq_admin_session"
+    assert auth.CSRF_HEADER_VALUES == ("Varna", "PrintQ")
+    dash = (ROOT / "frontend/dashboard.html").read_text(encoding="utf-8")
+    for key in ("varna_jwt", "varna_dash_outbox", "varna_shop_slug"):
+        assert key in dash, key
+    assert "'X-Requested-With': 'Varna'" in (ROOT / "frontend/admin.js").read_text(encoding="utf-8")

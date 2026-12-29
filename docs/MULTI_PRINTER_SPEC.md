@@ -67,7 +67,7 @@ Also add to `JobFile`: `printer_id` (nullable FK → `shop_printers.id`, **owner
 - One-printer shops: show a single calm line ("1 printer connected: HP LaserJet ✓"), chips tucked under "Advanced". No new decisions.
 - Order cards: when ≥ 2 printers are enabled show a small **"Print on: Auto ▾"** dropdown (Auto + enabled printers); after printing show "Printed on: X".
 - Top status: "2 printers ready" or "Printer 2: out of paper — Printer 1 still printing".
-- Escape all printer names with the existing `esc()` helper. Don't break the offline outbox (`printq_dash_outbox`); if a printer-settings change can't be sent offline, show a friendly "You're offline, try again" message instead of failing silently.
+- Escape all printer names with the existing `esc()` helper. Don't break the offline outbox (`varna_dash_outbox`); if a printer-settings change can't be sent offline, show a friendly "You're offline, try again" message instead of failing silently.
 
 ### A4. Tests that must exist
 

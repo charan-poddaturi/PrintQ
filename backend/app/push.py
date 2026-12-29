@@ -20,7 +20,7 @@ from pywebpush import webpush
 
 from app.config import settings
 
-log = logging.getLogger("printq.push")
+log = logging.getLogger("varna.push")
 
 # Only real browser push services. The address comes from the customer's phone, so without this list
 # anyone could make our server call any address.
@@ -95,7 +95,7 @@ def _send(subscription: str, token: str, shop_name: str, shop_slug: str, deliver
                 "title": title,
                 "body": body.format(token=token, shop=shop_name),
                 "url": f"/s/{shop_slug}",
-                "tag": f"printq-{shop_slug}-{token}",
+                "tag": f"varna-{shop_slug}-{token}",
             }),
             vapid_private_key=_b64(_private_number().to_bytes(32, "big")),
             vapid_claims={"sub": _contact()},

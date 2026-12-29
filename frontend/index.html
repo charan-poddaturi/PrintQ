@@ -685,6 +685,23 @@
 </div><!-- /container -->
 
 <!-- ───── SHOP_CONFIG FALLBACK ───── -->
+<script>
+/* One-time move of saved settings from the old product name to Varna (keeps people signed in, keeps drafts). */
+(function () {
+  try {
+    var ls = window.localStorage, keys = [], i;
+    for (i = 0; i < ls.length; i++) keys.push(ls.key(i));
+    keys.forEach(function (k) {
+      var nk = k.indexOf('printq_') === 0 ? 'varna_' + k.slice(7) : (k === 'pq_lang' ? 'varna_lang' : null);
+      if (!nk) return;
+      try {
+        if (ls.getItem(nk) === null) ls.setItem(nk, ls.getItem(k));
+        ls.removeItem(k);
+      } catch (_) {}
+    });
+  } catch (_) {}
+})();
+</script>
 <script src="/static/idcard.js"></script>
 <script src="/static/i18n.js"></script>
 <script>
@@ -727,10 +744,10 @@ if (!window.SHOP_CONFIG) {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
     return 'pq-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
-  function formStorageKey() { return `printq_form_${C.shop_slug}`; }
-  function activeOrderKey() { return `printq_active_order_${C.shop_slug}`; }
-  function chunkCkptKey() { return `printq_chunk_ckpt_${C.shop_slug}`; }
-  function myOrdersKey() { return `printq_my_orders_${C.shop_slug}`; }
+  function formStorageKey() { return `varna_form_${C.shop_slug}`; }
+  function activeOrderKey() { return `varna_active_order_${C.shop_slug}`; }
+  function chunkCkptKey() { return `varna_chunk_ckpt_${C.shop_slug}`; }
+  function myOrdersKey() { return `varna_my_orders_${C.shop_slug}`; }
 
   function saveCustForm() {
     try {

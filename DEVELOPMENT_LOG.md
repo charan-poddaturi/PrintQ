@@ -22,6 +22,7 @@ Foundation: customer page, shop dashboard, shop PC app, idempotent orders, offli
 | 12-26 | Fix: the backup schedule was never installed on a real server (PR #6, "patch 4"). Around these days the owner raised his worry about the domain name and widened the rename to "even the domain and all"; he also proposed the delivery idea. |
 | 12-26 to 12-28 | Delivery stage 1a (patch 5), 1b (patch 6), 1c (patch 7). Gap found and fixed in 1c: the shop PC app auto-collects `ready` orders after 30 minutes and would have mislabelled a delivery order. |
 | 12-28 | Remaining-pending list reviewed with the owner; order agreed: finish pending work, then rename everywhere before real shops. |
+| 12-30 | Server upgraded and rename live. New address `varnaa.duckdns.org` (DuckDNS name with two a's) works with HTTPS after one Caddy restart (Let's Encrypt order had stuck). Old address kept. Delete-shop feature built (patch 10, see D-10). |
 | 12-29 | Rename rebuilt on top of 5, 6, 7 and finished (patch 8): visible names, shop PC app files and start-up entry, internal names with fallbacks, a reasoned allow-list test for the old name. Handoff documents written (patch 9). Backend 467 passed, 21 skipped; agent 106 passed. |
 
 ## Test counts over time (backend suite)

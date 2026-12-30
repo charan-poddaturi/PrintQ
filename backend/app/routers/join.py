@@ -96,7 +96,7 @@ def signup(body: dict, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="Please tick the box to agree to the Terms and Conditions.")
 
     if db.query(User.id).filter(func.lower(User.email) == email).first() or \
-            db.query(Shop.id).filter(func.lower(Shop.owner_email) == email).first():
+            db.query(Shop.id).filter(func.lower(Shop.owner_email) == email, Shop.archived_at.is_(None)).first():
         raise HTTPException(status_code=409, detail="That email is already registered. Sign in at /dashboard instead.")
     if db.query(Shop.id).filter(Shop.onboarding_utr == utr).first():
         raise HTTPException(status_code=409, detail="This payment ID was already used. Check the ID in your UPI app.")

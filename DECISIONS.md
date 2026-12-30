@@ -37,6 +37,9 @@ Customer files are deleted when an order finishes (after 10 minutes); unfinished
 ## D-7 Delivery
 Shops near colleges may deliver; the owner has a switch; the admin approves per shop (off by default). Customer picks the shop, uploads, pays UPI first, the order prints only after that. Own delivery first; freelance riders later (stage 2); area-list shop discovery later (stage 1d). Cash is refused for delivery.
 
+## D-10 Deleting a shop (2026-12-30)
+Admin only (owners cannot delete their shop, so a shop with unpaid commission cannot vanish). Default is **archive**: the shop is switched off and hidden, files and customers' personal details are removed, order and commission records stay for the accounts. **Erase** is offered only for a shop with no money records. Never while an order is open or commission is unpaid. The admin types the shop's name. The database change is saved before any file is removed.
+
 ## D-8 Not doing now
 - No move to AWS Amplify (needs a server, a database and file uploads).
 - No code-signing certificate (cost).

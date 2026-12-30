@@ -290,7 +290,12 @@ async function loadShops() {
           ${s.is_active
             ? `<button type="button" class="btn btn-sm btn-danger" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="0">Disable</button>`
             : `<button type="button" class="btn btn-sm btn-success" data-action="toggle-shop" data-shop-id="${Number(s.id)}" data-active="1">Enable</button>`}
+          <button type="button" class="btn btn-sm btn-danger" data-action="delete-shop" data-shop-id="${Number(s.id)}" data-shop-name="${esc(s.name)}">🗑️ Delete</button>
         </div></td>
+      </tr>
+      <tr class="edit-row" id="del-${Number(s.id)}" style="display:none">
+        <td></td>
+        <td colspan="7"><div id="del-body-${Number(s.id)}"></div></td>
       </tr>
       <tr class="edit-row" id="edit-${Number(s.id)}" style="display:none">
         <td></td>
@@ -379,6 +384,83 @@ async function saveShopDetails(shopId, shopName) {
   await patchShop(shopId, { name, phone, address }, `✅ Saved the details of ${name || shopName}`);
 }
 
+// ---- delete shop ----
+// Click Delete: the server says what is possible (open orders and unpaid commission stop it). Then the admin picks Archive or
+// Erase and types the shop's name. The server checks everything again, so this page only makes it easy to do the right thing.
+function sameName(typed, name) {
+  const squash = t => String(t || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+  return squash(typed) !== '' && squash(typed) === squash(name);
+}
+
+async function openDelete(shopId, shopName) {
+  const row = document.getElementById(`del-${shopId}`);
+  const body = document.getElementById(`del-body-${shopId}`);
+  if (!row || !body) return;
+  if (row.style.display !== 'none') { row.style.display = 'none'; return; }      // a second click closes it
+  row.style.display = '';
+  body.innerHTML = '<div class="hint">Checking this shop…</div>';
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/delete-check`);
+    if (r.status === 401) { logout(); return; }
+    const c = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof c.detail === 'string' ? c.detail : 'Could not check this shop');
+    body.innerHTML = deletePanel(shopId, shopName, c);
+  } catch (e) {
+    body.innerHTML = `<div class="hint" style="color:var(--red)">${esc(e.message)}</div>`;
+  }
+}
+
+function deletePanel(shopId, shopName, c) {
+  const id = Number(shopId);
+  const close = `<button type="button" class="btn btn-sm btn-secondary" style="width:auto" data-action="delete-cancel" data-shop-id="${id}">Close</button>`;
+  if (!c.can_delete) {
+    return `<div style="color:var(--red);font-weight:600">${esc(shopName)} cannot be deleted yet:</div>
+      <ul style="margin:.3rem 0 .6rem 1.1rem">${(c.blockers || []).map(b => `<li>${esc(b)}</li>`).join('')}</ul>${close}`;
+  }
+  const erase = c.can_erase;
+  return `
+    <div style="font-weight:600">Delete ${esc(shopName)}? ${Number(c.orders || 0)} order${Number(c.orders) === 1 ? '' : 's'} so far.</div>
+    <label style="display:flex;gap:.5rem;align-items:flex-start;margin:.5rem 0 .2rem;font-weight:400">
+      <input type="radio" name="del-mode-${id}" value="archive" checked style="width:auto;margin:.25rem 0 0">
+      <span><b>Archive</b> (recommended): the shop, its QR, link, PC and owner login stop working. Customer files, names and phone numbers are removed.
+      Order amounts and commission records are kept for your accounts. The name, address and owner email can be used again.</span>
+    </label>
+    <label style="display:flex;gap:.5rem;align-items:flex-start;margin:.2rem 0;font-weight:400;${erase ? '' : 'opacity:.6'}">
+      <input type="radio" name="del-mode-${id}" value="erase"${erase ? '' : ' disabled'} style="width:auto;margin:.25rem 0 0">
+      <span><b>Erase completely</b>: everything about the shop is removed for good.
+      ${erase ? 'Possible because this shop has no money records.' : esc((c.erase_blockers || []).join(' '))}</span>
+    </label>
+    <div class="edit-grid" style="margin-top:.5rem;grid-template-columns:1fr auto auto">
+      <div><label for="del-name-${id}">Type the shop name to confirm</label>
+        <input id="del-name-${id}" data-action="delete-name" data-shop-id="${id}" data-shop-name="${esc(shopName)}" type="text" autocomplete="off" placeholder="${esc(shopName)}"></div>
+      <button type="button" class="btn btn-sm btn-danger" style="width:auto" id="del-go-${id}" data-action="delete-go" data-shop-id="${id}" data-shop-name="${esc(shopName)}" disabled>Delete shop</button>
+      ${close}
+    </div>`;
+}
+
+async function doDelete(shopId, shopName) {
+  const picked = document.querySelector(`input[name="del-mode-${shopId}"]:checked`);
+  const mode = picked ? picked.value : 'archive';
+  const typed = (document.getElementById(`del-name-${shopId}`) || {}).value || '';
+  if (!sameName(typed, shopName)) return;
+  if (mode === 'erase' && !confirm(`Erase ${shopName} for good?\n\nEvery order, file and record of this shop is removed. This cannot be undone.`)) return;
+  try {
+    const r = await apiFetch(`${API}/api/admin/shops/${shopId}/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm_name: typed, mode }),
+    });
+    if (r.status === 401) { logout(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Delete failed');
+    showBox('shopsMsg', `${shopName} was ${mode === 'erase' ? 'erased' : 'archived'}.`, 6000);
+    loadShops();
+    loadCommission();
+  } catch (e) {
+    alert('Error: ' + e.message);
+  }
+}
+// ---- end of delete shop ----
+
 async function toggleShop(shopId, active) {
   try {
     const r = await apiFetch(`${API}/api/admin/shops/${shopId}`, {
@@ -414,7 +496,7 @@ async function loadCommission() {
       const pend = Math.max(0, (s.commission || 0) - (s.settled || 0));
       return `
       <tr>
-        <td><b>${esc(s.shop_name)}</b></td>
+        <td><b>${esc(s.shop_name)}${s.archived ? ' (archived)' : ''}</b></td>
         <td>${esc(fmt(s.gmv))}</td>
         <td>${esc(fmt(s.commission))}</td>
         <td>${esc(fmt(s.settled || 0))}</td>
@@ -695,8 +777,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn.dataset.action === 'cancel-details') toggleDetails(id, false);
     if (btn.dataset.action === 'save-details') saveShopDetails(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'toggle-shop') toggleShop(id, btn.dataset.active === '1');
+    if (btn.dataset.action === 'delete-shop') openDelete(id, btn.dataset.shopName || '');
+    if (btn.dataset.action === 'delete-cancel') { const row = document.getElementById(`del-${id}`); if (row) row.style.display = 'none'; }
+    if (btn.dataset.action === 'delete-go') doDelete(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'delivery-on') setDeliveryAllowed(id, btn.dataset.shopName || '', true);
     if (btn.dataset.action === 'delivery-off') setDeliveryAllowed(id, btn.dataset.shopName || '', false);
+  });
+  document.getElementById('shopsBody').addEventListener('input', e => {
+    const t = e.target;
+    if (!t.dataset || t.dataset.action !== 'delete-name') return;
+    const go = document.getElementById(`del-go-${Number(t.dataset.shopId)}`);
+    if (go) go.disabled = !sameName(t.value, t.dataset.shopName || '');
   });
   document.getElementById('shopsBody').addEventListener('keydown', e => {
     const act = e.target.dataset && e.target.dataset.action;

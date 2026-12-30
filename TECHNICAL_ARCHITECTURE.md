@@ -24,6 +24,7 @@ The shop PC always calls out to the server; the server never calls the shop. Tha
 - Cleanup (`cleanup.py`, called by the scheduler in `main.py`): delete files of finished orders after `FINISHED_DELETE_MINUTES` (10), of unfinished/failed orders after `AUTO_DELETE_HOURS` (24), half-finished chunked uploads after `ABANDONED_UPLOAD_HOURS`, expire unpaid delivery orders, purge delivery details.
 - Money: `pricing.py`, `commission.py` (ledger row created once, only when an order is `collected`; settled periods are immutable), `payments.py` (matches a credit SMS to an order by the order code like `A-007` and the amount; the text prefix before the code does not matter, so notes from before the rename still match).
 - Alerts (`alerts.py`): Telegram and/or webhook when configured, otherwise log only.
+- Deleting a shop (`shopdelete.py`, routes `GET/POST /api/admin/shops/{id}/delete-check|delete`): `Shop.archived_at` marks an archived shop (hidden, slug and owner emails renamed to free them, keys cleared, files and customer details removed, money records kept); erase removes every row and is allowed only without money records. Both refuse while orders are open or commission is unpaid. See `DECISIONS.md` D-10.
 
 ## 3. Order life cycle (`Job.status`)
 

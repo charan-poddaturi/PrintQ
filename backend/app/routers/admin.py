@@ -23,6 +23,7 @@ from app.auth import (
 from app.ratelimit import check_login_allowed, record_login_failure, clear_login_failures
 from app.schemas import LoginRequest
 from app.config import settings
+from app import shopdelete
 from app.textclean import clean_text, normalize_email, normalize_phone
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -356,7 +357,7 @@ def list_shops(
 ):
     from datetime import datetime
     now = datetime.utcnow()
-    shops = db.query(Shop).filter(Shop.signup_status != "pending").order_by(Shop.created_at.desc()).all()
+    shops = db.query(Shop).filter(Shop.signup_status != "pending", Shop.archived_at.is_(None)).order_by(Shop.created_at.desc()).all()
     result = []
     for shop in shops:
         job_count = db.query(Job).filter(Job.shop_id == shop.id).count()
@@ -392,9 +393,7 @@ def update_shop(
     _: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    shop = db.query(Shop).filter(Shop.id == shop_id).first()
-    if not shop:
-        raise HTTPException(status_code=404, detail="Shop not found")
+    shop = shopdelete.live_shop(db, shop_id)       # a deleted shop can never be switched back on
 
     # Check every value first, then apply, so a bad value never leaves half the changes saved.
     changes: dict = {}
@@ -451,6 +450,45 @@ def update_shop(
         "delivery_allowed": bool(shop.delivery_allowed),
         "delivery_on": bool(shop.delivery_on),
     }
+
+
+# ---------------------------------------------------------------------------
+# Deleting a shop: GET .../delete-check says what is possible, POST .../delete does it (see app/shopdelete.py)
+# ---------------------------------------------------------------------------
+
+@router.get("/shops/{shop_id}/delete-check")
+def shop_delete_check(
+    shop_id: int,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return shopdelete.delete_check(db, shopdelete.live_shop(db, shop_id))
+
+
+@router.post("/shops/{shop_id}/delete")
+def delete_shop(
+    shop_id: int,
+    body: dict,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Archive (default) or erase a shop. The admin must type the shop's name; nothing is deleted while orders are open."""
+    shop = shopdelete.live_shop(db, shop_id)
+    mode = body.get("mode", "archive")
+    if mode not in ("archive", "erase"):
+        raise HTTPException(status_code=422, detail="mode must be 'archive' or 'erase'")
+    if not shopdelete.names_match(body.get("confirm_name"), shop.name):
+        raise HTTPException(status_code=422, detail="Type the shop's name exactly to confirm.")
+    check = shopdelete.delete_check(db, shop)
+    if not check["can_delete"]:
+        raise HTTPException(status_code=409, detail=" ".join(check["blockers"]))
+    if mode == "erase" and not check["can_erase"]:
+        raise HTTPException(status_code=409, detail=" ".join(check["erase_blockers"]))
+    if mode == "archive":
+        removed = shopdelete.archive_shop(db, shop, admin)
+    else:
+        removed = shopdelete.erase_shop(db, shop, admin)
+    return {"ok": True, "mode": mode, "files_removed": removed}
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +582,7 @@ def get_commission(
         per_shop.append({
             "shop_id": shop.id,
             "shop_name": shop.name,
+            "archived": shop.archived_at is not None,
             "gmv": gmv,
             "commission": commission,
             "pending": pending,

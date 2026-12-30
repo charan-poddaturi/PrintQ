@@ -111,8 +111,16 @@ Nothing in the code holds the address: it is two lines in `.env`. Keep the old a
 4. Everyone is logged out once (the login cookie belongs to one address) and customers' phones ask again about notifications. Log in again at `https://new-domain.in/dashboard` (owners) and `/admin`.
 5. In the admin page print the **QR sheets** again: they now carry the new address. Old printed QR sheets keep working because the old address is still served; replace them when you visit each shop.
 6. The shop PC app needs nothing: it talks to the address inside its own `config.ini`, and the old address still answers. A newly downloaded zip carries the new address.
-7. If the new address shows a certificate error after 10 minutes: `docker compose logs caddy --tail 50` tells why (usually the A record is not yet pointing at this server). Setting `SITE_ADDRESS` back to the old name and running `docker compose up -d` undoes everything.
+7. If the new address shows a certificate error after 10 minutes: `docker compose logs caddy --tail 50` tells why (usually the A record is not yet pointing at this server). If the log keeps saying `order pending, authorizations remaining` and retries without ever getting the certificate (this happened on 2026-12-30 with `varnaa.duckdns.org`), one `docker compose restart caddy` starts a fresh attempt and got the certificate within a minute. Do not restart again and again: Let's Encrypt limits failed attempts. Setting `SITE_ADDRESS` back to the old name and running `docker compose up -d` undoes everything.
 8. Only when no QR sheet or shop PC uses the old address any more (months), drop it from `SITE_ADDRESS`.
+
+## 5e. Deleting a shop (platform admin only)
+In `/admin`, press **🗑️ Delete** on the shop's row. The page first checks the shop:
+- It **cannot be deleted** while an order is open (a customer is waiting, or has paid and not collected), while the shop still owes commission (press **Mark Settled** first), or while its sign-up waits for your decision.
+- **Archive** (default): the shop vanishes from the list, its QR, link, shop PC and owner login stop working, customer files are deleted, customers' names, phone numbers and delivery details are blanked, and the shop name, address and owner email can be used again. Order amounts, commission and settlement records stay (the commission table shows the shop as "(archived)").
+- **Erase completely**: removes every row and file of the shop. Offered only when the shop has no money records at all (no commission, no settlement, no paid order, no received setup fee).
+- You must type the shop's name. An archive cannot be undone from the page (the database row stays with `archived_at` set, a developer could restore it).
+- The shop PC of a deleted shop shows "cannot connect": remove the app from that PC.
 
 ## 6. If VPS Disk Alert Fires (> 80%)
 1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`

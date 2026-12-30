@@ -1,6 +1,6 @@
 # Varna: current task
 
-Last updated 2026-12-29.
+Last updated 2026-12-30.
 
 ## Task
 
@@ -16,7 +16,8 @@ Finish the pending work (delivery stages 1a to 1c), then rename the product from
 | Rename: what people see (patch 8, part 1 and 2) | Done and tested. |
 | Rename: internal names (patch 8, part 3) | Done: backend 467 passed, 21 skipped, 0 failed; agent 106 passed; Chromium run proves that saved logins, drafts, orders and the language carry over. Postgres migrations were not touched by the rename, so no Postgres run was needed. |
 | Handoff documents (patch 9) | Written (this set of 8 files). |
-| New domain `varna.duckdns.org` | **Not done, owner's step.** Availability unknown. See `DEPLOYMENT_AND_MIGRATION.md` section 3. |
+| New domain | **Done (owner's step, 2026-12-30):** the owner holds `varnaa.duckdns.org` (two a's); the server `.env` serves it and the old `printq.duckdns.org`, both with HTTPS. Code and documents keep saying `varna.duckdns.org` as the fallback; a paid `.in`/`.com` domain comes after the first real shop (before it installs the shop PC app, if possible). |
+| Delete a shop (patch 10) | Built and tested (see `DECISIONS.md` D-10 and `docs/RUNBOOK.md` 5e). Needs the migration `c4d9e2b7a315` on the server (`./scripts/upgrade.sh` does it). |
 | Repository rename on GitHub | Owner's step; not done. |
 
 ## What the owner has to do now (in this order)

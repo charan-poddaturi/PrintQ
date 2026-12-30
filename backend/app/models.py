@@ -61,6 +61,8 @@ class Shop(Base):
     # Delivery: the platform admin approves a shop for delivery (delivery_allowed); the owner then switches it on and off (delivery_on).
     delivery_allowed = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     delivery_on = Column(Boolean, nullable=False, default=False, server_default=sa.false())
+    # Set when the platform admin deletes (archives) the shop: it is hidden everywhere and can never be switched back on.
+    archived_at = Column(DateTime, nullable=True)
 
 
     @property

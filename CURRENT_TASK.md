@@ -1,6 +1,6 @@
 # Varna: current task
 
-Last updated 2026-12-30.
+Last updated 2026-12-31.
 
 ## Task
 
@@ -18,6 +18,8 @@ Finish the pending work (delivery stages 1a to 1c), then rename the product from
 | Handoff documents (patch 9) | Written (this set of 8 files). |
 | New domain | **Done (owner's step, 2026-12-30):** the owner holds `varnaa.duckdns.org` (two a's); the server `.env` serves it and the old `printq.duckdns.org`, both with HTTPS. Code and documents keep saying `varna.duckdns.org` as the fallback; a paid `.in`/`.com` domain comes after the first real shop (before it installs the shop PC app, if possible). |
 | Delete a shop (patch 10) | Built and tested (see `DECISIONS.md` D-10 and `docs/RUNBOOK.md` 5e). Needs the migration `c4d9e2b7a315` on the server (`./scripts/upgrade.sh` does it). |
+| Freelance riders, patch A (patch 11) | Built and tested (see `DECISIONS.md` D-11, `docs/RUNBOOK.md` 5f). Needs migration `d5a3f7c19e24` (`./scripts/upgrade.sh` does it). Riders cannot earn from real orders until patch B. |
+| Freelance riders, patch B | Not built: claim orders, deliver with the handover code, wallet credit, the shop's bill for the rider share (`NEXT_STEPS.md` P4). |
 | Repository rename on GitHub | Owner's step; not done. |
 
 ## What the owner has to do now (in this order)

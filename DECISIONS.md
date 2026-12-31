@@ -40,6 +40,15 @@ Shops near colleges may deliver; the owner has a switch; the admin approves per 
 ## D-10 Deleting a shop (2026-12-30)
 Admin only (owners cannot delete their shop, so a shop with unpaid commission cannot vanish). Default is **archive**: the shop is switched off and hidden, files and customers' personal details are removed, order and commission records stay for the accounts. **Erase** is offered only for a shop with no money records. Never while an order is open or commission is unpaid. The admin types the shop's name. The database change is saved before any file is removed.
 
+## D-11 Freelance riders and their wallet (2026-12-31)
+Riders are not shop users: own table, own sign-in (phone + password), a token that opens only `/api/rider/*` (and nothing else opens those). Browser only, no app: the page is `/rider`.
+- **Pay:** a rider gets a share of the **delivery fee** (admin setting, default 80%), not a share of the order value (1% of a Rs.40 order is about 40 paise). The **shop pays**: the rider's share is added to the shop's commission bill; the admin pays riders (patch B).
+- **Wallet = ledger** of what Varna owes the rider (earning, withdrawal, reversal, admin adjustment; balance is the sum, never below zero). Varna holds and moves no money: no gateway, no stored value.
+- **Withdraw:** the whole balance at once, from a minimum (admin setting, default Rs.100), one open request per rider (database-enforced). The admin pays by UPI outside the app and must record the UPI reference (UTR); or taps Not paid with a reason and the money goes back to the wallet.
+- **Safety:** sign-up is approved by the admin; suspending a rider ends his session at once; changing the UPI ID needs the password again (a lost phone must not redirect the money); same wrong-password limit as owners; an order pays its rider once (unique job + kind).
+- **Shop with rider earnings** can only be archived, never erased (the earnings are the shop's bill).
+- **Open:** rider terms and conditions wording is not written (needs the owner's, ideally a lawyer's, approval before real riders sign up); whether riders count as "gig workers" under Indian rules is not checked.
+
 ## D-8 Not doing now
 - No move to AWS Amplify (needs a server, a database and file uploads).
 - No code-signing certificate (cost).

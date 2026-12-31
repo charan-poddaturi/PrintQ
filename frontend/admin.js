@@ -95,6 +95,7 @@ function showApp() {
   document.getElementById('app').style.display = 'flex';
   document.getElementById('app').style.flexDirection = 'column';
   loadSignups();
+  loadRiders();
   loadPlatform();
   loadShops();
   loadCommission();
@@ -667,6 +668,135 @@ async function rejectSignup(shopId, shopName) {
   }
 }
 
+// ---- Delivery riders: approve, pay withdrawals by UPI, correct a wallet, set the two money rules ----
+const RIDER_STATUS = { pending: ['badge-grey', 'Waiting for you'], active: ['badge-green', 'Active'], suspended: ['badge-red', 'Suspended'], rejected: ['badge-red', 'Not approved'] };
+
+async function riderCall(path, method, body) {
+  const r = await apiFetch(`${API}${path}`, { method, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) { logout(); throw new Error('Please sign in again.'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Something went wrong. Please try again.');
+  return d;
+}
+
+async function loadRiders() {
+  const list = document.getElementById('riderList');
+  const wds = document.getElementById('riderWithdrawals');
+  try {
+    const [riders, waiting, settings] = await Promise.all([
+      riderCall('/api/admin/riders', 'GET'), riderCall('/api/admin/rider-withdrawals?status=requested', 'GET'), riderCall('/api/admin/rider-settings', 'GET'),
+    ]);
+    document.getElementById('riderMin').value = settings.min_withdrawal;
+    document.getElementById('riderShare').value = settings.fee_share_pct;
+    document.getElementById('riderCount').textContent = riders.filter(r => r.status === 'pending').length + ' waiting';
+    document.getElementById('riderWdCount').textContent = String(waiting.length);
+
+    wds.innerHTML = waiting.length ? waiting.map(w => {
+      const upi = `upi://pay?pa=${encodeURIComponent(w.upi_id)}&pn=${encodeURIComponent(w.rider_name)}&am=${Number(w.amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent('Varna rider earnings')}`;
+      return `
+      <div class="signup">
+        <div class="who">
+          <b>${esc(w.rider_name)}</b> • ${esc(w.phone)}<br>
+          <b>${esc(rupees(w.amount))}</b> to UPI <code>${esc(w.upi_id)}</code> • asked ${esc(fmtDate(w.requested_at))}
+        </div>
+        <div class="acts">
+          <a class="btn btn-sm btn-secondary" href="${esc(upi)}">Pay in UPI app</a>
+          <button type="button" class="btn btn-sm btn-success" data-action="rider-paid" data-id="${Number(w.id)}" data-name="${esc(w.rider_name)}" data-amount="${esc(w.amount)}">Paid</button>
+          <button type="button" class="btn btn-sm btn-danger" data-action="rider-wd-reject" data-id="${Number(w.id)}" data-name="${esc(w.rider_name)}">Not paid</button>
+        </div>
+      </div>`;
+    }).join('') : '<div style="color:#71717A;font-size:.85rem">No withdrawals waiting.</div>';
+
+    list.innerHTML = riders.length ? riders.map(r => {
+      const [cls, label] = RIDER_STATUS[r.status] || ['badge-grey', r.status];
+      const id = Number(r.id), nm = esc(r.name);
+      const btn = (action, text, kind) => `<button type="button" class="btn btn-sm btn-${kind}" data-action="${action}" data-id="${id}" data-name="${nm}">${text}</button>`;
+      const approve = `<button type="button" class="btn btn-sm btn-success" data-action="rider-approve" data-id="${id}" data-name="${nm}">Approve</button>`;
+      const acts = [];
+      if (r.status === 'pending') acts.push(approve, btn('rider-decline', 'Reject', 'danger'));
+      if (r.status === 'rejected') acts.push(approve);
+      if (r.status === 'suspended') acts.push(btn('rider-reactivate', 'Allow again', 'success'));
+      if (r.status === 'active') acts.push(btn('rider-suspend', 'Suspend', 'danger'));
+      acts.push(btn('rider-adjust', 'Adjust wallet', 'secondary'), btn('rider-reset-pw', '🔒 Reset password', 'secondary'));
+      return `
+      <div class="signup">
+        <div class="who">
+          <b>${nm}</b> <span class="badge ${cls}">${esc(label)}</span><br>
+          ${esc(r.phone)} • UPI <code>${esc(r.upi_id)}</code><br>
+          Wallet <b>${esc(rupees(r.balance))}</b>${r.waiting_withdrawal ? ' • withdrawal waiting' : ''} • joined ${esc(fmtDate(r.created_at))}
+        </div>
+        <div class="acts">${acts.join('')}</div>
+      </div>`;
+    }).join('') : '<div style="color:#71717A;font-size:.85rem">No riders yet. Tell them to open <code>/rider</code> on their phone.</div>';
+  } catch (e) {
+    console.error(e);
+    list.innerHTML = '<div style="color:#B91C1C;font-size:.85rem">Could not load riders. Tap Refresh on the shops list to try again.</div>';
+  }
+}
+
+async function riderAction(btn) {
+  const id = Number(btn.dataset.id), name = btn.dataset.name || '';
+  const act = btn.dataset.action;
+  document.getElementById('riderErr').style.display = 'none';
+  try {
+    if (act === 'rider-approve' || act === 'rider-reactivate') {
+      if (act === 'rider-approve' && !confirm(`Approve ${name} as a delivery rider?`)) return;
+      await riderCall(`/api/admin/riders/${id}/status`, 'POST', { status: 'active' });
+      showBox('riderMsg', `${name} can sign in now.`, 5000);
+    } else if (act === 'rider-decline') {
+      if (!confirm(`Reject ${name}? They will see that their sign-up was not approved.`)) return;
+      await riderCall(`/api/admin/riders/${id}/status`, 'POST', { status: 'rejected' });
+      showBox('riderMsg', `Rejected ${name}.`, 4000);
+    } else if (act === 'rider-suspend') {
+      if (!confirm(`Suspend ${name}? They are signed out at once and cannot sign in until you allow them again. Their wallet is kept.`)) return;
+      await riderCall(`/api/admin/riders/${id}/status`, 'POST', { status: 'suspended' });
+      showBox('riderMsg', `${name} is suspended.`, 5000);
+    } else if (act === 'rider-reset-pw') {
+      if (!confirm(`Make a new temporary password for ${name}? Their phone is signed out.`)) return;
+      const d = await riderCall(`/api/admin/riders/${id}/reset-password`, 'POST');
+      const box = document.getElementById('riderMsg');
+      box.innerHTML = `<strong>New password for ${esc(name)}</strong> (shown once): <code style="font-weight:700">${esc(d.temp_password)}</code>
+        <div style="margin-top:.4rem"><a class="btn btn-sm btn-success" href="${esc(waLink(d.phone, `Your Varna rider password is now: ${d.temp_password}\nSign in at ${location.origin}/rider and change it under My account.`))}" target="_blank" rel="noopener">Send on WhatsApp</a></div>`;
+      box.style.display = 'block';
+    } else if (act === 'rider-adjust') {
+      const raw = prompt(`Add or take money from ${name}'s wallet.\nType an amount in rupees: 50 adds, -50 takes away.`);
+      if (raw === null) return;
+      const amount = Number(raw.trim());
+      if (!raw.trim() || !isFinite(amount) || amount === 0) { showBox('riderErr', 'Type an amount like 50 or -50.'); return; }
+      const note = prompt('Why? The rider will see this note in their wallet.');
+      if (note === null) return;
+      const d = await riderCall(`/api/admin/riders/${id}/adjust`, 'POST', { amount, note: note.trim() });
+      showBox('riderMsg', `${name}'s wallet now has ${rupees(d.balance)}.`, 6000);
+    } else if (act === 'rider-paid') {
+      const ref = prompt(`You paid ${name} ${rupees(btn.dataset.amount)}.\nType the UPI reference (UTR) of that payment. It is kept for your accounts.`);
+      if (ref === null) return;
+      await riderCall(`/api/admin/rider-withdrawals/${id}/paid`, 'POST', { reference: ref.trim() });
+      showBox('riderMsg', `Recorded: ${name} was paid.`, 5000);
+    } else if (act === 'rider-wd-reject') {
+      const reason = prompt(`Why can you not pay ${name}? The rider will see this, and the money goes back to their wallet.\n(Example: UPI ID is wrong. Please correct it.)`);
+      if (reason === null) return;
+      await riderCall(`/api/admin/rider-withdrawals/${id}/reject`, 'POST', { reason: reason.trim() });
+      showBox('riderMsg', `Not paid: the money is back in ${name}'s wallet.`, 5000);
+    }
+  } catch (e) {
+    showBox('riderErr', e.message);
+  }
+  loadRiders();
+}
+
+async function saveRiderSettings() {
+  document.getElementById('riderErr').style.display = 'none';
+  try {
+    const d = await riderCall('/api/admin/rider-settings', 'PUT', {
+      min_withdrawal: Number(document.getElementById('riderMin').value),
+      fee_share_pct: Number(document.getElementById('riderShare').value),
+    });
+    showBox('riderMsg', `Saved: riders can withdraw from ${rupees(d.min_withdrawal)}, and get ${d.fee_share_pct}% of each delivery fee.`, 6000);
+  } catch (e) {
+    showBox('riderErr', e.message);
+  }
+}
+
 // ---- Signup link + UPI settings ----
 async function loadPlatform() {
   try {
@@ -746,7 +876,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btnLogout').addEventListener('click', logout);
   document.getElementById('shopName').addEventListener('input', autoSlug);
   document.getElementById('btnCreateShop').addEventListener('click', createShop);
-  document.getElementById('btnRefreshShops').addEventListener('click', () => { loadSignups(); loadShops(); });
+  document.getElementById('btnRefreshShops').addEventListener('click', () => { loadSignups(); loadRiders(); loadShops(); });
   document.getElementById('btnSavePlat').addEventListener('click', savePlatform);
   document.getElementById('btnCopyJoin').addEventListener('click', copyJoinLink);
   document.getElementById('signupList').addEventListener('click', e => {
@@ -756,6 +886,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn.dataset.action === 'approve') approveSignup(id, btn.dataset.shopName || '');
     if (btn.dataset.action === 'reject') rejectSignup(id, btn.dataset.shopName || '');
   });
+  document.getElementById('ridersCard').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-action^="rider-"]');
+    if (btn) riderAction(btn);
+  });
+  document.getElementById('btnSaveRiderSettings').addEventListener('click', saveRiderSettings);
   document.getElementById('btnRefreshComm').addEventListener('click', loadCommission);
   initTermsLink();
   document.getElementById('loginPwd').addEventListener('keydown', e => {

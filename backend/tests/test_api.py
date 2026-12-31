@@ -5729,6 +5729,10 @@ _T2_PUBLIC = {
     ("POST", "/api/jobs/pair"),
 }
 _T2_ADMIN_PREFIX = "/api/admin/"      # platform admin only: every route here is swept with shop credentials
+# Delivery riders have their own table and token. Every route here is swept with shop credentials (and none) below, and
+# must refuse them, except the two a rider uses BEFORE he has a token.
+_T2_RIDER_PREFIX = "/api/rider/"
+_T2_RIDER_PUBLIC = {("POST", "/api/rider/signup"), ("POST", "/api/rider/login")}
 
 
 def _t2_spec_routes() -> set:
@@ -5918,7 +5922,7 @@ def test_t2_every_route_is_part_of_the_isolation_net():
     spec = _t2_spec_routes()
     attacked = {(m, p) for m, p, _b, _s in _T2_ATTACKS}
     known = attacked | _T2_LISTS | _T2_OWN_ACTIONS | _T2_PUBLIC
-    unclassified = sorted(r for r in spec if r not in known and not r[1].startswith(_T2_ADMIN_PREFIX))
+    unclassified = sorted(r for r in spec if r not in known and not r[1].startswith((_T2_ADMIN_PREFIX, _T2_RIDER_PREFIX)))
     assert not unclassified, (
         "New route(s) with no tenant-isolation test: " + ", ".join(f"{m} {p}" for m, p in unclassified)
         + ". If it takes an id or another shop's address, add an attack to _T2_ATTACKS (A's credentials, B's id, must be refused); "
@@ -6019,6 +6023,34 @@ def test_t2_a_shops_own_credentials_open_no_admin_route(t2):
         if r.status_code != 200 or r.json() != {"logged_in": False}:
             problems.append(f"GET /api/admin/session as {name}: {r.status_code} {r.text[:120]}")
     assert not problems, "Admin routes opened for a shop:\n" + "\n".join(problems)
+    changed = _t2_diff(before, _t2_snapshot(t2))
+    assert not changed, "Shop B changed:\n" + "\n".join(changed)
+
+
+def test_t2_a_shops_own_credentials_open_no_rider_route(t2):
+    """A rider's wallet and UPI ID are his own. No shop owner, shop PC or admin cookie may open a rider route; the only
+    public ones are signing up and signing in (they need no token)."""
+    import re
+    spec = _t2_spec_routes()
+    assert _T2_RIDER_PUBLIC <= spec, "a public rider route was renamed or removed: update _T2_RIDER_PUBLIC"
+    riders = sorted(r for r in spec if r[1].startswith(_T2_RIDER_PREFIX) and r not in _T2_RIDER_PUBLIC)
+    assert len(riders) >= 5, riders
+    before = _t2_snapshot(t2)
+    owner_token = t2["a_auth"]["Authorization"].split(" ", 1)[1]
+    who = {
+        "nobody": {},
+        "the owner of shop A": t2["a_auth"],
+        "the shop PC of shop A": {"X-API-Key": t2["A"]["key"]},
+        "the owner of shop A, as the admin cookie": {"Cookie": f"varna_admin_session={owner_token}", "X-Requested-With": "Varna"},
+    }
+    problems = []
+    for method, path in riders:
+        url = BASE + re.sub(r"\{[^}]+\}", "1", path)
+        for name, headers in who.items():
+            r = requests.request(method, url, headers=headers, json=None if method == "GET" else {}, timeout=15)
+            if r.status_code not in (401, 403):
+                problems.append(f"{method} {path} as {name}: {r.status_code} {r.text[:120]}")
+    assert not problems, "Rider routes opened for someone who is not a rider:\n" + "\n".join(problems)
     changed = _t2_diff(before, _t2_snapshot(t2))
     assert not changed, "Shop B changed:\n" + "\n".join(changed)
 

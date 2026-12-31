@@ -122,6 +122,15 @@ In `/admin`, press **🗑️ Delete** on the shop's row. The page first checks t
 - You must type the shop's name. An archive cannot be undone from the page (the database row stays with `archived_at` set, a developer could restore it).
 - The shop PC of a deleted shop shows "cannot connect": remove the app from that PC.
 
+## 5f. Delivery riders: approving, paying, passwords
+Riders sign up on **`/rider`** in their phone browser (nothing to install). In `/admin`, the **Delivery riders** card:
+- **Approve / Reject** a new sign-up. **Suspend** signs the rider out at once (wallet kept); **Allow again** undoes it.
+- **Withdrawals to pay:** press **Pay in UPI app** (opens your UPI app with the rider's UPI ID and amount filled in), pay, then press **Paid** and type the UPI reference (UTR). Press **Not paid** with a reason if you cannot pay; the money returns to the rider's wallet and he sees the reason. A withdrawal can be marked paid once only.
+- **Adjust wallet:** type `50` to add or `-50` to take away, with a note the rider can see. A wallet never goes below zero. Until patch B (riders delivering real orders) this is the only way to put money in a wallet, so you can test the whole flow.
+- **Reset password:** shows a temporary password once; the rider's phone is signed out. He can change it under **My account**.
+- **Rider money rules:** lowest withdrawal (default Rs.100) and the rider's share of the delivery fee (default 80%; used from patch B).
+Accounts: every approval, suspension, payment, rejection, adjustment and setting change is written to the audit log. Keep the UTRs: they are your proof of payment.
+
 ## 6. If VPS Disk Alert Fires (> 80%)
 1. Run manual cleanup: `docker compose exec api python -c "from app.cleanup import cleanup_old_files; cleanup_old_files()"`
 2. Prune unused Docker build cache/images: `docker system prune -f`

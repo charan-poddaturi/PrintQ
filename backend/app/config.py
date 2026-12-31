@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     RATE_LIMIT_PAIR_PER_MIN: int = 20
     RATE_LIMIT_PAIR_SHOP_PER_MIN: int = 10
     RATE_LIMIT_JOIN_PER_HOUR: int = 30
+    RATE_LIMIT_RIDER_SIGNUP_PER_HOUR: int = 10
     AUTO_DELETE_HOURS: int = 24
     # Upload guards (they keep strangers from filling the one shared disk). 0 switches a limit off.
     UPLOAD_DAILY_MB_PER_SHOP: int = 5000     # total received by one shop in a day (UTC day, resets 05:30 IST)

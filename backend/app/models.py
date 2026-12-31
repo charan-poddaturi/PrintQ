@@ -366,3 +366,57 @@ class UploadUsage(Base):
     scope = Column(String(8), primary_key=True)     # "shop" or "ip"
     key = Column(String, primary_key=True)          # the shop id, or the client network
     bytes_used = Column(BigInteger, nullable=False, default=0)
+
+
+class Rider(Base):
+    """A freelance delivery rider. Not a shop user: own table, own sign-in (phone + password), own token."""
+    __tablename__ = "riders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    phone = Column(String, unique=True, index=True, nullable=False)       # 10 digits
+    upi_id = Column(String, nullable=False)                               # where withdrawals are paid
+    hashed_password = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="pending", server_default="pending")   # pending | active | suspended | rejected
+    created_at = Column(DateTime, default=datetime.utcnow)
+    approved_at = Column(DateTime, nullable=True)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class RiderWithdrawal(Base):
+    """A rider asking for the whole wallet to be paid out by UPI. The admin pays it outside Varna and records the reference."""
+    __tablename__ = "rider_withdrawals"
+    __table_args__ = (
+        # At most one open request per rider, enforced by the database itself so two taps at once cannot both succeed.
+        Index("uq_rider_one_open_withdrawal", "rider_id", unique=True,
+              sqlite_where=sa.text("status = 'requested'"), postgresql_where=sa.text("status = 'requested'")),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    rider_id = Column(Integer, ForeignKey("riders.id"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)
+    upi_id = Column(String, nullable=False)                               # the UPI ID at the moment of the request
+    status = Column(String, nullable=False, default="requested", server_default="requested")   # requested | paid | rejected
+    requested_at = Column(DateTime, default=datetime.utcnow)
+    paid_at = Column(DateTime, nullable=True)
+    reference = Column(String, nullable=True)                             # the UPI reference of the payment
+    note = Column(String, nullable=True)                                  # why a request was rejected
+
+
+class RiderWalletEntry(Base):
+    """One line of a rider's wallet. The balance is the sum of the amounts: earnings and corrections add, withdrawals take away."""
+    __tablename__ = "rider_wallet_entries"
+    __table_args__ = (
+        Index("ix_rider_wallet_rider_created", "rider_id", "created_at"),
+        UniqueConstraint("job_id", "kind", name="uq_rider_wallet_job_kind"),   # one earning per delivered order
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    rider_id = Column(Integer, ForeignKey("riders.id"), nullable=False, index=True)
+    kind = Column(String, nullable=False)                                 # earning | withdrawal | withdrawal_reversed | adjustment
+    amount = Column(Float, nullable=False)                                # rupees, + or -
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True, index=True)   # the shop whose delivery fee paid an earning
+    withdrawal_id = Column(Integer, ForeignKey("rider_withdrawals.id"), nullable=True)
+    note = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

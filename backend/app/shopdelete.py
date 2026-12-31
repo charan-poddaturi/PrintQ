@@ -24,7 +24,7 @@ from app import agentkeys
 from app.cleanup import _delete_job_file_artifacts
 from app.models import (
     AgentHeartbeat, AuditLog, BindingOption, CommissionLedger, DeliveryPlace, Job, JobFile, PaperOption, PricingRule,
-    Settlement, Shop, ShopPrinter, ShopTokenCounter, UploadUsage, User,
+    RiderWalletEntry, Settlement, Shop, ShopPrinter, ShopTokenCounter, UploadUsage, User,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,7 @@ def _has_money_records(db: Session, shop: Shop) -> bool:
         or db.query(CommissionLedger.id).filter(CommissionLedger.shop_id == shop.id).first()
         or db.query(Settlement.id).filter(Settlement.shop_id == shop.id).first()
         or db.query(Job.id).filter(Job.shop_id == shop.id, Job.payment_status == "paid").first()
+        or db.query(RiderWalletEntry.id).filter(RiderWalletEntry.shop_id == shop.id).first()      # a rider was paid for this shop's delivery
     )
 
 

@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from app.bodylimit import BodyLimitMiddleware
 from app.config import settings
 from app.alerts import evaluate_health_alerts, send_admin_alert
-from app.routers import shop_public, jobs, dashboard, admin, account, join, agent_app
+from app.routers import shop_public, jobs, dashboard, admin, account, join, agent_app, rider, admin_riders
 from app.routers import payments as payments_router
 from app.routers import qr as qr_router
 
@@ -183,6 +183,8 @@ app.include_router(shop_public.router)
 app.include_router(jobs.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
+app.include_router(admin_riders.router)
+app.include_router(rider.router)
 app.include_router(join.router)
 app.include_router(agent_app.router)
 app.include_router(account.router)
@@ -207,6 +209,18 @@ def _admin_js_hash() -> str:
 async def join_page():
     p = FRONTEND_DIR / "join.html"
     return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
+@app.get("/rider", include_in_schema=False)
+async def rider_page():
+    p = FRONTEND_DIR / "rider.html"
+    return FileResponse(str(p), headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
+
+
+@app.get("/static/rider.js", include_in_schema=False)
+async def rider_js():
+    p = FRONTEND_DIR / "rider.js"
+    return FileResponse(str(p), media_type="application/javascript", headers={"Cache-Control": "no-cache"}) if p.exists() else JSONResponse(status_code=404, content=_NOT_FOUND)
 
 
 @app.get("/terms", include_in_schema=False)

@@ -80,10 +80,12 @@ Today the steps exist but are spread over three screens. Target flow (all pieces
 
 Measure of success: a non-technical owner finishes in under 10 minutes with no terminal. Never tested with a real shop yet.
 
+- Riders (`riders.py`, `routers/rider.py`, `routers/admin_riders.py`, tables `riders`, `rider_wallet_entries`, `rider_withdrawals`, page `frontend/rider.html` + `rider.js`): see `DECISIONS.md` D-11. Rider token has claim `typ: "rider"`, `sub` = rider id, `pwv` = password fingerprint, lifetime 7 days; `auth.get_current_user` refuses it and `riders.get_current_rider` accepts nothing else (Authorization header only, never a cookie). Money rules live in `riders.py` (`credit_earning`, `adjust`, `request_withdrawal`, `mark_paid`, `reject_withdrawal`); settings in `platform_settings` keys `rider_min_withdrawal` and `rider_fee_share_pct`.
+
 ## 9. Planned: delivery and discovery (not built)
 
 - Stage 1d: a customer chooses a shop from a list by area (college/locality), instead of only scanning a QR. Area list maintained by the admin; no GPS in the first version.
-- Stage 2: freelance riders (accounts, assignment, payout) and the commission rules for them. Needs its own design; the data model for stage 1 does not include riders.
+- Stage 2: freelance riders. Wallet, sign-up, approval and payout are built (patch A); picking up and delivering orders and the shop's bill for the rider's share are patch B (`NEXT_STEPS.md` P4).
 - Courier API: an option for shops without own riders; not designed.
 
 ## 10. Where to look when something breaks

@@ -31,9 +31,11 @@ Customers pick a shop from a list by college or locality instead of only scannin
 - Public page `/shops?area=...` shows only shops that are active and have the delivery or pick-up setting the customer wants; no GPS in the first version.
 - Tests: a shop that is not approved or is closed never appears; no shop data other than name, area, open/closed and delivery fee is exposed.
 
-## P4 Planned: delivery stage 2, freelance riders
+## P4 Freelance riders (decided 2026-12-31, see `DECISIONS.md` D-11)
 
-Needs a design first (accounts for riders, how an order is offered or assigned, proof of delivery, payout, commission on riders, safety and privacy of room and phone). Do not start before 1d and a real shop has used stage 1.
+- **Patch A (built, patch 11):** rider sign-up on `/rider`, admin approval, wallet, withdraw queue paid by UPI, admin wallet adjustment (also the only way to test earnings until patch B), two admin settings.
+- **Patch B (not built):** riders see delivery orders and claim them (decide: the shop asks for a rider, or a board), pickup, delivery with the customer's 4-digit handover code, wallet credited with `riders.credit_earning` using the fee share setting, the rider's share added to the shop's commission bill (extra columns on `rider_wallet_entries`, a commission-table column, **Mark Settled** includes it, the archive blocker counts it), notifications, privacy (never show a customer's phone to a rider; room only after the rider has claimed), rider terms wording.
+- Open: rider terms wording; what happens if a rider takes an order and vanishes (timeout and re-offer); Telugu and Hindi for the rider page.
 
 ## P5 Planned: shop PC app, installer and updates
 

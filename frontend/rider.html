@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Varna Rider</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%2318181B'/><text x='32' y='43' font-size='32' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>V</text></svg>" />
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.45}
+  .wrap{max-width:460px;margin:0 auto;padding:18px 16px 48px}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650}
+  .mark{width:32px;height:32px;border-radius:9px;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+  .link{background:none;border:0;color:var(--accent);font:inherit;font-size:.9rem;cursor:pointer;padding:6px 2px}
+  h1{font-size:1.5rem;letter-spacing:-.02em;line-height:1.2;margin-bottom:8px}
+  h2{font-size:1rem;margin-bottom:8px}
+  .lead{color:var(--mute);margin-bottom:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px}
+  .tabs{display:flex;gap:8px;margin-bottom:14px}
+  .tab{flex:1;padding:11px;border-radius:10px;border:1px solid var(--line-strong);background:#fff;font:inherit;font-weight:600;cursor:pointer;color:var(--ink)}
+  .tab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  label{display:block;font-size:.82rem;font-weight:550;color:var(--mute);margin:12px 0 5px}
+  input{width:100%;padding:12px 13px;border:1px solid var(--line-strong);border-radius:10px;font-size:1rem;font-family:inherit;background:#fff;color:var(--ink);outline:none}
+  input:focus{border-color:var(--ink)}
+  .hint{font-size:.78rem;color:var(--mute);margin-top:4px}
+  .check{display:flex;gap:8px;align-items:center;font-weight:400;margin-top:8px}
+  .check input{width:auto}
+  .btn{display:block;width:100%;text-align:center;padding:13px 16px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-size:1rem;font-weight:600;font-family:inherit;cursor:pointer;margin-top:16px}
+  .btn.alt{background:#fff;color:var(--ink);border-color:var(--line-strong)}
+  .btn[disabled]{opacity:.5;cursor:default}
+  .msg{display:none;padding:10px 12px;border-radius:10px;font-size:.88rem;margin-top:12px}
+  .msg.err{background:var(--red-light);border:1px solid #FECACA;color:var(--red)}
+  .msg.ok{background:var(--green-light);border:1px solid #BBF7D0;color:var(--green-dark)}
+  .view{display:none}.view.on{display:block}
+  .bal{font-size:2.6rem;font-weight:750;letter-spacing:-.03em;line-height:1.1}
+  .bar{height:8px;border-radius:99px;background:var(--soft);overflow:hidden;margin:12px 0 4px}
+  .bar i{display:block;height:100%;background:var(--green);border-radius:99px}
+  .note{background:var(--amber-light);border:1px solid #FDE68A;border-radius:12px;padding:12px 14px;font-size:.92rem;margin-bottom:14px}
+  .soon{color:var(--mute);font-size:.92rem}
+  .rows{list-style:none}
+  .rows li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:.92rem}
+  .rows li:first-child{border-top:0}
+  .rows small{display:block;color:var(--faint);font-size:.78rem;word-break:break-word}
+  .plus{color:var(--green-dark);font-weight:650;white-space:nowrap}
+  .minus{color:var(--ink);font-weight:650;white-space:nowrap}
+  .tag{display:inline-block;font-size:.72rem;font-weight:650;padding:2px 8px;border-radius:99px;background:var(--soft);color:var(--mute)}
+  .tag.paid{background:var(--green-light);color:var(--green-dark)}
+  .tag.rejected{background:var(--red-light);color:var(--red)}
+  details summary{cursor:pointer;font-weight:600;padding:2px 0}
+  .small{font-size:.8rem;color:var(--mute);text-align:center;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand"><span class="mark">V</span> Varna Rider</div>
+    <button id="signout" class="link" type="button" hidden>Sign out</button>
+  </div>
+
+  <!-- Not signed in -->
+  <div id="authView" class="view">
+    <h1>Deliver and earn</h1>
+    <p class="lead">Deliver print orders near you. Your earnings add up in a wallet here, and you can withdraw to your UPI.</p>
+    <div class="tabs">
+      <button id="tabIn" class="tab on" type="button">Sign in</button>
+      <button id="tabUp" class="tab" type="button">Sign up</button>
+    </div>
+
+    <div id="inForm" class="card">
+      <label for="inPhone">Phone number</label>
+      <input id="inPhone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10-digit mobile number" maxlength="14">
+      <label for="inPass">Password</label>
+      <input id="inPass" type="password" autocomplete="current-password" maxlength="72">
+      <label class="check"><input id="inShow" type="checkbox"> Show password</label>
+      <div id="inMsg" class="msg err"></div>
+      <button id="inGo" class="btn" type="button">Sign in</button>
+    </div>
+
+    <div id="upForm" class="card" hidden>
+      <label for="upName">Your name</label>
+      <input id="upName" autocomplete="name" maxlength="60">
+      <label for="upPhone">Phone number</label>
+      <input id="upPhone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="10-digit mobile number" maxlength="14">
+      <label for="upUpi">Your UPI ID</label>
+      <input id="upUpi" autocapitalize="none" autocomplete="off" placeholder="yourname@okbank" maxlength="80">
+      <div class="hint">Your earnings are paid to this UPI ID. Check it carefully.</div>
+      <label for="upPass">Choose a password</label>
+      <input id="upPass" type="password" autocomplete="new-password" placeholder="At least 8 characters" maxlength="72">
+      <label class="check"><input id="upShow" type="checkbox"> Show password</label>
+      <div id="upMsg" class="msg err"></div>
+      <button id="upGo" class="btn" type="button">Sign up</button>
+    </div>
+  </div>
+
+  <!-- Signed up, waiting for the admin -->
+  <div id="doneView" class="view">
+    <div class="card">
+      <h1>Thank you!</h1>
+      <p class="lead" id="doneText" style="margin:0"></p>
+      <button id="doneBack" class="btn" type="button">Back to sign in</button>
+    </div>
+  </div>
+
+  <!-- Signed in -->
+  <div id="walletView" class="view">
+    <p class="lead" id="hello" style="margin-bottom:12px"></p>
+
+    <div class="card">
+      <div class="hint" style="margin:0 0 4px">Your wallet</div>
+      <div class="bal" id="bal">₹0</div>
+      <div class="bar" id="barBox" hidden><i id="bar" style="width:0"></i></div>
+      <div class="hint" id="barText"></div>
+      <div id="wdMsg" class="msg"></div>
+      <button id="wdGo" class="btn" type="button" disabled>Withdraw</button>
+    </div>
+
+    <div id="open" class="note" hidden></div>
+
+    <div class="card">
+      <h2>Delivery jobs</h2>
+      <p class="soon">Delivery jobs will show here soon. When you deliver an order, your earning is added to your wallet.</p>
+    </div>
+
+    <div class="card">
+      <h2>Money in and out</h2>
+      <ul id="entries" class="rows"></ul>
+      <p id="noEntries" class="soon">Nothing yet.</p>
+    </div>
+
+    <div class="card" id="wdCard" hidden>
+      <h2>Withdrawals</h2>
+      <ul id="wds" class="rows"></ul>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>My account</summary>
+        <div class="hint" style="margin-top:10px">Phone: <b id="acPhone"></b></div>
+        <label for="acName">Name</label>
+        <input id="acName" maxlength="60">
+        <label for="acUpi">UPI ID</label>
+        <input id="acUpi" autocapitalize="none" autocomplete="off" maxlength="80">
+        <label for="acPass">Current password <span style="font-weight:400">(needed only to change the UPI ID)</span></label>
+        <input id="acPass" type="password" autocomplete="current-password" maxlength="72">
+        <div id="acMsg" class="msg"></div>
+        <button id="acSave" class="btn alt" type="button">Save</button>
+
+        <h2 style="margin-top:22px">Change password</h2>
+        <label for="pwOld">Current password</label>
+        <input id="pwOld" type="password" autocomplete="current-password" maxlength="72">
+        <label for="pwNew">New password</label>
+        <input id="pwNew" type="password" autocomplete="new-password" placeholder="At least 8 characters" maxlength="72">
+        <div id="pwMsg" class="msg"></div>
+        <button id="pwSave" class="btn alt" type="button">Change password</button>
+      </details>
+    </div>
+  </div>
+
+  <p class="small">Need help? Contact Varna.</p>
+</div>
+<script src="/static/rider.js"></script>
+</body>
+</html>

@@ -126,6 +126,34 @@
       <div class="hint">Check the payment in your UPI app first: the amount and the payment ID (UTR) must match. Then tap Approve.</div>
     </div>
 
+    <!-- Delivery riders: approve, pay withdrawals by UPI, set the two money rules -->
+    <div class="card" id="ridersCard">
+      <h2>Delivery riders <span id="riderCount" class="badge badge-grey" style="margin-left:.4rem">0 waiting</span></h2>
+      <div id="riderMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+      <div id="riderErr" class="error" style="display:none"></div>
+
+      <h3 style="font-size:.95rem;margin:.2rem 0 .4rem">Withdrawals to pay <span id="riderWdCount" class="badge badge-grey" style="margin-left:.3rem">0</span></h3>
+      <div id="riderWithdrawals"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+      <div class="hint">Pay the rider in your UPI app, then tap Paid and type the payment reference (UTR). Tap Not paid if you cannot pay: the money goes back to the rider's wallet.</div>
+
+      <h3 style="font-size:.95rem;margin:1.2rem 0 .4rem">Riders</h3>
+      <div id="riderList"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+
+      <h3 style="font-size:.95rem;margin:1.2rem 0 .4rem">Rider money rules</h3>
+      <div class="grid-2">
+        <div class="form-group">
+          <label for="riderMin">Lowest withdrawal (Rs.)</label>
+          <input id="riderMin" type="number" min="1" max="100000" step="1" value="100">
+        </div>
+        <div class="form-group">
+          <label for="riderShare">Rider's share of the delivery fee (%)</label>
+          <input id="riderShare" type="number" min="0" max="100" step="0.5" value="80">
+        </div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="btnSaveRiderSettings" type="button" style="width:auto">Save</button>
+      <div class="hint">Riders open <code>/rider</code> in their phone browser. The share applies to deliveries made after you save.</div>
+    </div>
+
     <!-- Signup link and UPI settings -->
     <div class="card">
       <h2>Let owners sign up themselves</h2>

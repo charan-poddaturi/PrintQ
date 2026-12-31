@@ -23,10 +23,11 @@ Foundation: customer page, shop dashboard, shop PC app, idempotent orders, offli
 | 12-26 to 12-28 | Delivery stage 1a (patch 5), 1b (patch 6), 1c (patch 7). Gap found and fixed in 1c: the shop PC app auto-collects `ready` orders after 30 minutes and would have mislabelled a delivery order. |
 | 12-28 | Remaining-pending list reviewed with the owner; order agreed: finish pending work, then rename everywhere before real shops. |
 | 12-30 | Server upgraded and rename live. New address `varnaa.duckdns.org` (DuckDNS name with two a's) works with HTTPS after one Caddy restart (Let's Encrypt order had stuck). Old address kept. Delete-shop feature built (patch 10, see D-10). |
+| 12-31 | Freelance riders, patch A (patch 11): `/rider` page, admin approval, wallet ledger, withdraw queue paid by UPI, two settings (see D-11). Backend 527 passed, 21 skipped, 0 failed (rider tests 35, one new isolation test). Patch B not built. |
 | 12-29 | Rename rebuilt on top of 5, 6, 7 and finished (patch 8): visible names, shop PC app files and start-up entry, internal names with fallbacks, a reasoned allow-list test for the old name. Handoff documents written (patch 9). Backend 467 passed, 21 skipped; agent 106 passed. |
 
 ## Test counts over time (backend suite)
-96 (early regression sweep) → 401 (T3) → 452 (delivery 1c) → 467 (rename, with new tests for the old-session fallbacks and the repo-wide name check).
+96 (early regression sweep) → 401 (T3) → 452 (delivery 1c) → 467 (rename, with new tests for the old-session fallbacks and the repo-wide name check) → 512 (delete shop: 491 passed + 21 skipped) → 548 (riders patch A: 527 passed + 21 skipped).
 
 ## Known gaps carried forward
 Real printer, real phone, real Docker, real Windows: never run by an AI session. See `NEXT_STEPS.md` P2.

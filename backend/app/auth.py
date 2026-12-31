@@ -90,9 +90,9 @@ def set_admin_cookie(response, request: Request, token: str) -> None:
     response.delete_cookie(key=LEGACY_ADMIN_COOKIE_NAME, path="/")
 
 
-def create_access_token(data: dict) -> str:
+def create_access_token(data: dict, hours: int | None = None) -> str:
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    expire = datetime.now(timezone.utc) + timedelta(hours=hours or ACCESS_TOKEN_EXPIRE_HOURS)
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
@@ -136,6 +136,9 @@ def get_current_user(
                 detail="Missing CSRF protection header",
             )
     payload = decode_access_token(token)
+    if payload.get("typ") == "rider":
+        # A delivery rider's token opens the rider page and nothing else (see app/riders.py).
+        raise credentials_exception
     email: str = payload.get("sub")
     if email is None:
         raise credentials_exception

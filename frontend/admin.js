@@ -90,10 +90,101 @@ async function logout() {
   document.getElementById('loginWrap').style.display = 'flex';
 }
 
+// ---- attention list ----
+// What is waiting for the admin, as plain sentences. Pure functions: a test runs them with node.
+function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+function asCount(n) { n = Number(n); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+function attentionItems(c) {
+  const signups = asCount(c.signups), wd = asCount(c.riderWd), apps = asCount(c.riderApps);
+  const fees = asCount(c.unpaidFees), shops = asCount(c.pendingShops);
+  const items = [];
+  if (signups) items.push({ view: 'signups', text: plural(signups, 'new shop signup', 'new shop signups') + ' to approve' });
+  if (wd) items.push({ view: 'riders', text: plural(wd, 'rider withdrawal', 'rider withdrawals') + ' to pay' });
+  if (apps) items.push({ view: 'riders', text: plural(apps, 'rider', 'riders') + ' waiting for approval' });
+  if (fees) items.push({ view: 'shops', text: fees === 1 ? '1 shop has not paid the setup fee' : fees + ' shops have not paid the setup fee' });
+  if (shops) items.push({ view: 'money', text: '\u20b9' + Number(c.pendingAmount || 0).toFixed(2) + ' commission to collect from ' + plural(shops, 'shop', 'shops') });
+  return items;
+}
+function navBadges(c) {
+  return { signups: asCount(c.signups), riders: asCount(c.riderApps) + asCount(c.riderWd), money: asCount(c.pendingShops) };
+}
+// ---- end of attention list ----
+
+// Numbers the loaders report; the Overview list and the menu badges are drawn from them.
+const counts = { signups: 0, riderApps: 0, riderWd: 0, unpaidFees: 0, pendingShops: 0, pendingAmount: 0 };
+const loadState = {};   // 'ok' or 'fail' per loader, so "nothing waiting" is never shown before the numbers arrive
+
+function reported(name, ok) {
+  loadState[name] = ok ? 'ok' : 'fail';
+  refreshOverview();
+}
+
+function refreshOverview() {
+  const list = document.getElementById('attnList');
+  if (list) {
+    const items = attentionItems(counts);
+    const states = ['signups', 'riders', 'shops', 'money'].map(k => loadState[k]);
+    const failed = states.includes('fail');
+    const pendingLoad = states.includes(undefined);
+    let html = items.map(i =>
+      `<button type="button" class="attn-item" data-go="${esc(i.view)}"><span>${esc(i.text)}</span><span class="go" aria-hidden="true">\u203a</span></button>`).join('');
+    if (!items.length && pendingLoad && !failed) html = '<div style="color:var(--faint);font-size:.85rem">Loading\u2026</div>';
+    else if (!items.length && !failed) html = '<div class="attn-clear"><span aria-hidden="true">\u2713</span> Nothing is waiting for you.</div>';
+    if (failed) html += '<div class="hint">Some numbers could not be loaded. Tap Refresh to try again.</div>';
+    list.innerHTML = html;
+  }
+  const b = navBadges(counts);
+  Object.keys(b).forEach(k => {
+    const el = document.getElementById('badge-' + k);
+    if (!el) return;
+    el.textContent = b[k] > 99 ? '99+' : String(b[k]);
+    el.classList.toggle('on', b[k] > 0);
+  });
+}
+
+// One section at a time, chosen by the address (#shops), so Back, reload and a shared link all land in the right place.
+const VIEWS = ['overview', 'shops', 'signups', 'money', 'riders', 'account'];
+
+function showView(name, opts = {}) {
+  if (!VIEWS.includes(name)) name = 'overview';
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.dataset.view === name));
+  document.querySelectorAll('.nav-item').forEach(a => {
+    if (a.dataset.view === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  if (opts.updateHash !== false && location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+  if (!opts.keepScroll) window.scrollTo(0, 0);
+  const active = document.querySelector('.nav-item[aria-current="page"]');
+  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest', inline: 'center' });
+  document.title = (name === 'overview' ? '' : name.charAt(0).toUpperCase() + name.slice(1) + ' \u2014 ') + 'Varna \u2014 Platform Admin';
+}
+
+function currentViewFromHash() {
+  const h = (location.hash || '').replace('#', '');
+  return VIEWS.includes(h) ? h : 'overview';
+}
+
+function setCreateOpen(open) {
+  const card = document.getElementById('createCard');
+  const btn = document.getElementById('btnToggleCreate');
+  if (!card || !btn) return;
+  card.hidden = !open;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  btn.textContent = open ? 'Close' : '+ New shop';
+  if (open) { const n = document.getElementById('shopName'); if (n) n.focus({ preventScroll: true }); }
+}
+
+function refreshAll() {
+  loadSignups();
+  loadRiders();
+  loadShops();
+  loadCommission();
+}
+
 function showApp() {
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('app').style.display = 'flex';
   document.getElementById('app').style.flexDirection = 'column';
+  showView(currentViewFromHash(), { updateHash: false, keepScroll: true });
   loadSignups();
   loadRiders();
   loadPlatform();
@@ -249,6 +340,11 @@ async function loadShops() {
     const r = await apiFetch(`${API}/api/admin/shops`);
     if (r.status === 401) { logout(); return; }
     const shops = await r.json();
+    const activeShops = shops.filter(s => s.is_active);
+    counts.unpaidFees = activeShops.filter(s => Number(s.onboarding_fee || 0) > 0 && !s.onboarding_paid).length;
+    const sc = document.getElementById('shopCount');
+    if (sc) sc.textContent = String(activeShops.length);
+    reported('shops', true);
     const tbody = document.getElementById('shopsBody');
     if (!shops.length) {
       tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--ghost);padding:2rem">No shops yet.</td></tr>';
@@ -316,6 +412,7 @@ async function loadShops() {
     `).join('');
   } catch (e) {
     console.error(e);
+    reported('shops', false);
   }
 }
 
@@ -478,7 +575,7 @@ async function toggleShop(shopId, active) {
 async function loadCommission() {
   try {
     const r = await apiFetch(`${API}/api/admin/commission`);
-    if (!r.ok) return;
+    if (!r.ok) { reported('money', false); return; }
     const d = await r.json();
     document.getElementById('gmvTotal').textContent = '₹' + (d.total_gmv || 0).toFixed(2);
     document.getElementById('commTotal').textContent = '₹' + (d.total_commission || 0).toFixed(2);
@@ -487,6 +584,9 @@ async function loadCommission() {
     const rows = d.per_shop || [];
     rows.forEach(s => { pending += (s.commission || 0) - (s.settled || 0); });
     document.getElementById('commPending').textContent = '₹' + pending.toFixed(2);
+    counts.pendingShops = rows.filter(s => Math.max(0, (s.commission || 0) - (s.settled || 0)) > 0).length;
+    counts.pendingAmount = counts.pendingShops ? Math.max(0, pending) : 0;
+    reported('money', true);
 
     const tbody = document.getElementById('commBody');
     if (!rows.length) {
@@ -511,6 +611,7 @@ async function loadCommission() {
     }).join('');
   } catch (e) {
     console.error(e);
+    reported('money', false);
   }
 }
 
@@ -596,6 +697,8 @@ async function loadSignups() {
     if (r.status === 401) { logout(); return; }
     const rows = await r.json();
     document.getElementById('signupCount').textContent = String(rows.length);
+    counts.signups = rows.length;
+    reported('signups', true);
     if (!rows.length) {
       list.innerHTML = '<div style="color:#71717A;font-size:.85rem">No new signups waiting.</div>';
       return;
@@ -614,7 +717,8 @@ async function loadSignups() {
       </div>`).join('');
   } catch (e) {
     console.error(e);
-    list.innerHTML = '<div style="color:#B91C1C;font-size:.85rem">Could not load signups. Tap Refresh on the shops list to try again.</div>';
+    list.innerHTML = '<div style="color:#B91C1C;font-size:.85rem">Could not load signups. Tap Refresh on the Overview to try again.</div>';
+    reported('signups', false);
   }
 }
 
@@ -690,6 +794,9 @@ async function loadRiders() {
     document.getElementById('riderShare').value = settings.fee_share_pct;
     document.getElementById('riderCount').textContent = riders.filter(r => r.status === 'pending').length + ' waiting';
     document.getElementById('riderWdCount').textContent = String(waiting.length);
+    counts.riderApps = riders.filter(r => r.status === 'pending').length;
+    counts.riderWd = waiting.length;
+    reported('riders', true);
 
     wds.innerHTML = waiting.length ? waiting.map(w => {
       const upi = `upi://pay?pa=${encodeURIComponent(w.upi_id)}&pn=${encodeURIComponent(w.rider_name)}&am=${Number(w.amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent('Varna rider earnings')}`;
@@ -730,7 +837,8 @@ async function loadRiders() {
     }).join('') : '<div style="color:#71717A;font-size:.85rem">No riders yet. Tell them to open <code>/rider</code> on their phone.</div>';
   } catch (e) {
     console.error(e);
-    list.innerHTML = '<div style="color:#B91C1C;font-size:.85rem">Could not load riders. Tap Refresh on the shops list to try again.</div>';
+    list.innerHTML = '<div style="color:#B91C1C;font-size:.85rem">Could not load riders. Tap Refresh on the Overview to try again.</div>';
+    reported('riders', false);
   }
 }
 
@@ -877,6 +985,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('shopName').addEventListener('input', autoSlug);
   document.getElementById('btnCreateShop').addEventListener('click', createShop);
   document.getElementById('btnRefreshShops').addEventListener('click', () => { loadSignups(); loadRiders(); loadShops(); });
+  document.getElementById('btnRefreshAll').addEventListener('click', refreshAll);
+  document.getElementById('btnToggleCreate').addEventListener('click', () => setCreateOpen(document.getElementById('createCard').hidden));
+  document.querySelectorAll('.nav-item').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    showView(a.dataset.view);
+  }));
+  window.addEventListener('hashchange', () => showView(currentViewFromHash(), { updateHash: false }));
+  // a shortcut (data-go) jumps to a section; data-open="create" also opens the New shop form
+  document.addEventListener('click', e => {
+    const go = e.target.closest('[data-go]');
+    if (!go) return;
+    showView(go.dataset.go);
+    if (go.dataset.open === 'create') setCreateOpen(true);
+  });
   document.getElementById('btnSavePlat').addEventListener('click', savePlatform);
   document.getElementById('btnCopyJoin').addEventListener('click', copyJoinLink);
   document.getElementById('signupList').addEventListener('click', e => {

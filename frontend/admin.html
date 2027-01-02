@@ -38,7 +38,6 @@
   .brand-mark{width:28px;height:28px;border-radius:8px;background:var(--ink);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:14px}
   .topbar .logout{background:#fff;color:var(--mute);border:1px solid var(--line);padding:.38rem .85rem;border-radius:8px;cursor:pointer;font-size:.82rem;font-weight:500}
   .topbar .logout:hover{background:var(--soft);color:var(--ink)}
-  .content{max-width:1080px;margin:1.75rem auto;padding:0 1.25rem;width:100%}
 
   /* Sections */
   .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:1.5rem;margin-bottom:1.25rem}
@@ -91,6 +90,43 @@
   .stat-box{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:1rem 1.15rem;text-align:left}
   .stat-box .num{font-size:1.5rem;font-weight:700;letter-spacing:-0.02em;color:var(--ink);font-variant-numeric:tabular-nums}
   .stat-box .lbl{font-size:.78rem;color:var(--faint);margin-top:.2rem}
+
+  /* Layout: one menu, one section at a time (a top strip on a phone, a side menu on a PC) */
+  .shell{display:block;flex:1;width:100%}
+  /* phone: a tab bar with all six sections in view, each with its icon, so nothing hides off to the side */
+  .nav{position:sticky;top:0;z-index:15;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.15rem;padding:.4rem .5rem;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .nav-item{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.2rem;min-height:52px;padding:.3rem .1rem;border-radius:10px;font-size:.68rem;font-weight:500;color:var(--mute);text-decoration:none;border:1px solid transparent;white-space:nowrap}
+  .nav-item svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .nav-item:hover{background:var(--soft);color:var(--ink)}
+  .nav-item:focus-visible,.attn-item:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+  .nav-item[aria-current="page"]{background:var(--ink);color:#fff}
+  .nav-badge{display:none;position:absolute;top:2px;left:calc(50% + .35rem);min-width:1.15rem;height:1.15rem;padding:0 .3rem;border-radius:999px;background:var(--amber-light);color:var(--amber);border:1px solid #FDE68A;font-size:.66rem;font-weight:700;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+  .nav-badge.on{display:inline-flex}
+  .main{min-width:0;max-width:1080px;margin:0 auto;padding:1.25rem 1rem 3rem;width:100%}
+  .view{display:none}
+  .view.active{display:block}
+  .view-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.1rem}
+  .view-title{font-size:1.35rem;font-weight:700;letter-spacing:-0.02em}
+  .view-sub{font-size:.85rem;color:var(--faint);margin-top:.2rem;max-width:62ch}
+  .view-actions{display:flex;gap:.5rem;flex-wrap:wrap}
+  .view-actions .btn{width:auto}
+  #ridersCard .card h2 .badge{vertical-align:middle}
+
+  /* Overview */
+  .attn{display:flex;flex-direction:column;gap:.5rem}
+  .attn-item{display:flex;align-items:center;justify-content:space-between;gap:1rem;width:100%;text-align:left;min-height:48px;padding:.7rem .95rem;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font:inherit;font-size:.9rem;cursor:pointer}
+  .attn-item:hover{background:var(--bg);border-color:var(--line-strong)}
+  .attn-item .go{color:var(--ghost);font-size:1.1rem}
+  .attn-clear{display:flex;align-items:center;gap:.6rem;color:var(--green-dark);font-size:.9rem;font-weight:500}
+
+  @media (min-width:900px){
+    .shell{display:grid;grid-template-columns:220px minmax(0,1fr);gap:1.75rem;max-width:1280px;margin:0 auto;padding:1.5rem 1.25rem}
+    .nav{top:1.25rem;align-self:start;display:flex;flex-direction:column;padding:.5rem;border:1px solid var(--line);border-radius:14px;background:#fff;backdrop-filter:none;gap:.15rem}
+    .nav-item{flex-direction:row;justify-content:flex-start;gap:.6rem;min-height:42px;padding:0 .8rem;font-size:.85rem}
+    .nav-item .nav-label{flex:1;text-align:left}
+    .nav-badge{position:static;min-width:1.3rem;height:1.3rem;padding:0 .4rem;font-size:.7rem}
+    .main{padding:0 0 3rem;margin:0}
+  }
 </style>
 </head>
 <body>
@@ -115,181 +151,257 @@
       <button class="logout" id="btnLogout" type="button">Sign out</button>
     </div>
   </div>
-  <div class="content">
-
-    <!-- New shop signups (owners who paid by UPI on /join) -->
-    <div class="card" id="signupsCard">
-      <h2>New shop signups <span id="signupCount" class="badge badge-grey" style="margin-left:.4rem">0</span></h2>
-      <div id="signupMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
-      <div id="signupErr" class="error" style="display:none"></div>
-      <div id="signupList"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
-      <div class="hint">Check the payment in your UPI app first: the amount and the payment ID (UTR) must match. Then tap Approve.</div>
-    </div>
-
-    <!-- Delivery riders: approve, pay withdrawals by UPI, set the two money rules -->
-    <div class="card" id="ridersCard">
-      <h2>Delivery riders <span id="riderCount" class="badge badge-grey" style="margin-left:.4rem">0 waiting</span></h2>
-      <div id="riderMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
-      <div id="riderErr" class="error" style="display:none"></div>
-
-      <h3 style="font-size:.95rem;margin:.2rem 0 .4rem">Withdrawals to pay <span id="riderWdCount" class="badge badge-grey" style="margin-left:.3rem">0</span></h3>
-      <div id="riderWithdrawals"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
-      <div class="hint">Pay the rider in your UPI app, then tap Paid and type the payment reference (UTR). Tap Not paid if you cannot pay: the money goes back to the rider's wallet.</div>
-
-      <h3 style="font-size:.95rem;margin:1.2rem 0 .4rem">Riders</h3>
-      <div id="riderList"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
-
-      <h3 style="font-size:.95rem;margin:1.2rem 0 .4rem">Rider money rules</h3>
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="riderMin">Lowest withdrawal (Rs.)</label>
-          <input id="riderMin" type="number" min="1" max="100000" step="1" value="100">
+  <div class="shell">
+    <nav class="nav" aria-label="Admin sections">
+      <a class="nav-item" href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span class="nav-label">Overview</span></a>
+      <a class="nav-item" href="#shops" data-view="shops"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9l2-5h14l2 5"/><path d="M5 9v11h14V9"/><path d="M10 20v-6h4v6"/></svg><span class="nav-label">Shops</span></a>
+      <a class="nav-item" href="#signups" data-view="signups"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0114 0"/><path d="M19 8v6M16 11h6"/></svg><span class="nav-label">Signups</span><span class="nav-badge" id="badge-signups" aria-label="waiting"></span></a>
+      <a class="nav-item" href="#money" data-view="money"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1"/></svg><span class="nav-label">Money</span><span class="nav-badge" id="badge-money" aria-label="waiting"></span></a>
+      <a class="nav-item" href="#riders" data-view="riders"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M6 17h5l3-8h3"/><path d="M14 9l4 8"/></svg><span class="nav-label">Riders</span><span class="nav-badge" id="badge-riders" aria-label="waiting"></span></a>
+      <a class="nav-item" href="#account" data-view="account"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg><span class="nav-label">Account</span></a>
+    </nav>
+    <main class="main">
+    <section class="view" id="view-overview" data-view="overview">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Overview</h2>
+          <p class="view-sub">What needs you today, and how the platform is doing.</p>
         </div>
-        <div class="form-group">
-          <label for="riderShare">Rider's share of the delivery fee (%)</label>
-          <input id="riderShare" type="number" min="0" max="100" step="0.5" value="80">
-        </div>
+        <div class="view-actions"><button type="button" class="btn btn-secondary btn-sm" id="btnRefreshAll">Refresh</button></div>
       </div>
-      <button class="btn btn-primary btn-sm" id="btnSaveRiderSettings" type="button" style="width:auto">Save</button>
-      <div class="hint">Riders open <code>/rider</code> in their phone browser. The share applies to deliveries made after you save.</div>
-    </div>
+      <div class="card">
+        <h2>Needs your attention</h2>
+        <div id="attnList" class="attn"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+      </div>
 
-    <!-- Signup link and UPI settings -->
-    <div class="card">
-      <h2>Let owners sign up themselves</h2>
-      <div id="platErr" class="error" style="display:none"></div>
-      <div id="platMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="platUpi">Your UPI ID <span style="color:var(--ghost);font-weight:400">(setup fees are paid here)</span></label>
-          <input id="platUpi" type="text" placeholder="yourname@okbank" autocapitalize="off" autocomplete="off">
-        </div>
-        <div class="form-group">
-          <label for="platPayee">Name shown in the UPI app</label>
-          <input id="platPayee" type="text" placeholder="Varna" maxlength="40">
-        </div>
-        <div class="form-group">
-          <label for="platFee">Setup fee (Rs.)</label>
-          <input id="platFee" type="number" min="1" max="100000" step="1" value="2000">
-        </div>
-      </div>
-      <button class="btn btn-primary btn-sm" id="btnSavePlat" type="button" style="width:auto">Save</button>
-      <div class="hint">Owners get a 5% commission shop. Signups stay closed until you save a UPI ID.</div>
-      <div style="margin-top:1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
-        <code id="joinLink" style="font-size:.85rem;background:var(--soft);padding:.4rem .6rem;border-radius:8px"></code>
-        <button class="btn btn-sm btn-secondary" id="btnCopyJoin" type="button">Copy link</button>
-        <a class="btn btn-sm btn-secondary" id="btnShareJoin" href="#" target="_blank" rel="noopener">Share on WhatsApp</a>
-        <a class="btn btn-sm btn-secondary" href="/join" target="_blank" rel="noopener">Open the page</a>
-      </div>
-    </div>
-
-    <!-- Create Shop -->
-    <div class="card">
-      <h2>Create Shop</h2>
-      <div id="createErr" class="error" style="display:none"></div>
-      <div class="grid-2">
-        <div class="form-group">
-          <label for="shopName">Shop name</label>
-          <input id="shopName" type="text" maxlength="60" placeholder="e.g. Ravi Xerox Center">
-        </div>
-        <div class="form-group">
-          <label for="shopSlug">Web address <span style="color:var(--ghost);font-weight:400">(auto-filled)</span></label>
-          <input id="shopSlug" type="text" placeholder="ravi-xerox-center">
-        </div>
-        <div class="form-group">
-          <label for="ownerEmail">Owner email <span style="color:var(--ghost);font-weight:400">(their login)</span></label>
-          <input id="ownerEmail" type="email" placeholder="owner@example.com" autocapitalize="off">
-        </div>
-        <div class="form-group">
-          <label for="shopPhone">Owner phone</label>
-          <input id="shopPhone" type="tel" inputmode="numeric" maxlength="16" placeholder="98765 43210">
-        </div>
-        <div class="form-group" style="grid-column:1/-1">
-          <label for="shopAddress">Shop address</label>
-          <input id="shopAddress" type="text" maxlength="200" placeholder="Shop number, street, town">
-        </div>
-        <div class="form-group">
-          <label for="shopFee">Setup fee (Rs.) <span style="color:var(--ghost);font-weight:400">(agreed with the owner, 0 = no fee)</span></label>
-          <input id="shopFee" type="number" min="0" max="100000" step="1" value="2000">
-        </div>
-        <div class="form-group">
-          <label for="shopCommPct">Commission % <span style="color:var(--ghost);font-weight:400">(fixed for this shop)</span></label>
-          <input id="shopCommPct" type="number" min="0" max="50" step="0.25" value="5">
-        </div>
-      </div>
-      <div class="form-group tradeoff">
-        <label for="shopTradeoff">Fee and commission slider <span style="color:var(--ghost);font-weight:400">(a lower setup fee means a higher commission)</span></label>
-        <input id="shopTradeoff" type="range" min="0" max="4000" step="100" value="2000" aria-describedby="tradeoffNow">
-        <div class="tradeoff-ends"><span>Fee &#8377;0 &middot; 10%</span><span>Fee &#8377;4,000 &middot; 0%</span></div>
-        <div id="tradeoffNow" aria-live="polite">&#8377;2,000 setup fee + 5% of each order</div>
-        <label for="shopSpecial" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;color:var(--grey-700);font-weight:400">
-          <input id="shopSpecial" type="checkbox" style="width:auto"> Special deal: I type both numbers myself (for friends)
-        </label>
-      </div>
-      <label for="shopFeePaid" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;margin:.25rem 0 .75rem;color:var(--grey-700);font-weight:400">
-        <input id="shopFeePaid" type="checkbox" style="width:auto"> Setup fee already received
-      </label>
-      <button class="btn btn-primary" id="btnCreateShop" type="button" style="width:auto">Create Shop</button>
-      <div class="hint">You get a temporary password to give the owner. They can change it in their Settings.</div>
-      <div id="createResult" style="display:none" class="success-box">
-        <strong>Shop Created</strong>
-        <div id="createResultBody"></div>
-      </div>
-    </div>
-
-    <!-- Shops List -->
-    <div class="card">
-      <h2>Shops, fees &amp; commission</h2>
-      <div id="shopsMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
-      <div class="table-wrap">
-        <table class="stack">
-          <thead>
-            <tr>
-              <th>#</th><th>Shop</th><th>Link</th><th>Commission %</th><th>Setup fee (Rs.)</th><th>Status</th><th>Created</th><th>Actions</th>
-            </tr>
-          </thead>
-          <tbody id="shopsBody">
-            <tr><td colspan="8" style="text-align:center;color:var(--ghost);padding:2rem">Loading…</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <button class="btn btn-secondary btn-sm" id="btnRefreshShops" type="button" style="margin-top:1rem">Refresh</button>
-    </div>
-
-    <!-- Commission Overview -->
-    <div class="card">
-      <h2>Commission Overview</h2>
       <div class="stat-row" id="commStats">
+        <div class="stat-box"><div class="num" id="shopCount">—</div><div class="lbl">Active shops</div></div>
         <div class="stat-box"><div class="num" id="gmvTotal">—</div><div class="lbl">Total GMV (Rs.)</div></div>
         <div class="stat-box"><div class="num" id="commTotal">—</div><div class="lbl">Commission Earned (Rs.)</div></div>
         <div class="stat-box"><div class="num" id="commPending">—</div><div class="lbl">Pending Collection (Rs.)</div></div>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Shop</th><th>GMV</th><th>Commission</th><th>Settled</th><th>Pending</th><th>Action</th></tr>
-          </thead>
-          <tbody id="commBody">
-            <tr><td colspan="6" style="text-align:center;color:var(--ghost);padding:2rem">Loading…</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <button class="btn btn-secondary btn-sm" id="btnRefreshComm" type="button" style="margin-top:1rem">Refresh</button>
-    </div>
 
-    <!-- Change my password -->
-    <div class="card">
-      <h2>Change my password</h2>
-      <div id="pwMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
-      <div id="pwErr" class="error" style="display:none"></div>
-      <div style="max-width:360px">
-        <div class="form-group" style="margin-bottom:.8rem"><label for="pwCurrent">Current password</label><input id="pwCurrent" type="password" autocomplete="current-password"></div>
-        <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew">New password (at least 8 characters)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
-        <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password"></div>
-        <button class="btn btn-primary btn-sm" id="btnChangePw" type="button">Change password</button>
+      <div class="card">
+        <h2>Quick actions</h2>
+        <div class="view-actions">
+          <button type="button" class="btn btn-primary" data-go="shops" data-open="create">+ New shop</button>
+          <button type="button" class="btn btn-secondary" data-go="signups">Share the sign-up link</button>
+          <button type="button" class="btn btn-secondary" data-go="riders">Pay rider withdrawals</button>
+        </div>
       </div>
-    </div>
+    </section>
 
+    <section class="view" id="view-shops" data-view="shops">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Shops</h2>
+          <p class="view-sub">Add a shop, set its terms, connect its PC.</p>
+        </div>
+        <div class="view-actions"><button type="button" class="btn btn-primary" id="btnToggleCreate" aria-expanded="false" aria-controls="createCard">+ New shop</button></div>
+      </div>
+      <!-- Create Shop -->
+      <div class="card" id="createCard" hidden>
+        <h2>Create Shop</h2>
+        <div id="createErr" class="error" style="display:none"></div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="shopName">Shop name</label>
+            <input id="shopName" type="text" maxlength="60" placeholder="e.g. Ravi Xerox Center">
+          </div>
+          <div class="form-group">
+            <label for="shopSlug">Web address <span style="color:var(--ghost);font-weight:400">(auto-filled)</span></label>
+            <input id="shopSlug" type="text" placeholder="ravi-xerox-center">
+          </div>
+          <div class="form-group">
+            <label for="ownerEmail">Owner email <span style="color:var(--ghost);font-weight:400">(their login)</span></label>
+            <input id="ownerEmail" type="email" placeholder="owner@example.com" autocapitalize="off">
+          </div>
+          <div class="form-group">
+            <label for="shopPhone">Owner phone</label>
+            <input id="shopPhone" type="tel" inputmode="numeric" maxlength="16" placeholder="98765 43210">
+          </div>
+          <div class="form-group" style="grid-column:1/-1">
+            <label for="shopAddress">Shop address</label>
+            <input id="shopAddress" type="text" maxlength="200" placeholder="Shop number, street, town">
+          </div>
+          <div class="form-group">
+            <label for="shopFee">Setup fee (Rs.) <span style="color:var(--ghost);font-weight:400">(agreed with the owner, 0 = no fee)</span></label>
+            <input id="shopFee" type="number" min="0" max="100000" step="1" value="2000">
+          </div>
+          <div class="form-group">
+            <label for="shopCommPct">Commission % <span style="color:var(--ghost);font-weight:400">(fixed for this shop)</span></label>
+            <input id="shopCommPct" type="number" min="0" max="50" step="0.25" value="5">
+          </div>
+        </div>
+        <div class="form-group tradeoff">
+          <label for="shopTradeoff">Fee and commission slider <span style="color:var(--ghost);font-weight:400">(a lower setup fee means a higher commission)</span></label>
+          <input id="shopTradeoff" type="range" min="0" max="4000" step="100" value="2000" aria-describedby="tradeoffNow">
+          <div class="tradeoff-ends"><span>Fee &#8377;0 &middot; 10%</span><span>Fee &#8377;4,000 &middot; 0%</span></div>
+          <div id="tradeoffNow" aria-live="polite">&#8377;2,000 setup fee + 5% of each order</div>
+          <label for="shopSpecial" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;color:var(--grey-700);font-weight:400">
+            <input id="shopSpecial" type="checkbox" style="width:auto"> Special deal: I type both numbers myself (for friends)
+          </label>
+        </div>
+        <label for="shopFeePaid" style="display:flex;gap:.5rem;align-items:center;font-size:.85rem;margin:.25rem 0 .75rem;color:var(--grey-700);font-weight:400">
+          <input id="shopFeePaid" type="checkbox" style="width:auto"> Setup fee already received
+        </label>
+        <button class="btn btn-primary" id="btnCreateShop" type="button" style="width:auto">Create Shop</button>
+        <div class="hint">You get a temporary password to give the owner. They can change it in their Settings.</div>
+        <div id="createResult" style="display:none" class="success-box">
+          <strong>Shop Created</strong>
+          <div id="createResultBody"></div>
+        </div>
+      </div>
+      <!-- Shops List -->
+      <div class="card">
+        <h2>Shops, fees &amp; commission</h2>
+        <div id="shopsMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+        <div class="table-wrap">
+          <table class="stack">
+            <thead>
+              <tr>
+                <th>#</th><th>Shop</th><th>Link</th><th>Commission %</th><th>Setup fee (Rs.)</th><th>Status</th><th>Created</th><th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="shopsBody">
+              <tr><td colspan="8" style="text-align:center;color:var(--ghost);padding:2rem">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="btnRefreshShops" type="button" style="margin-top:1rem">Refresh</button>
+      </div>
+    </section>
+
+    <section class="view" id="view-signups" data-view="signups">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Signups</h2>
+          <p class="view-sub">Approve owners who signed up and paid, and set how they pay.</p>
+        </div>
+      </div>
+      <!-- New shop signups (owners who paid by UPI on /join) -->
+      <div class="card" id="signupsCard">
+        <h2>New shop signups <span id="signupCount" class="badge badge-grey" style="margin-left:.4rem">0</span></h2>
+        <div id="signupMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+        <div id="signupErr" class="error" style="display:none"></div>
+        <div id="signupList"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+        <div class="hint">Check the payment in your UPI app first: the amount and the payment ID (UTR) must match. Then tap Approve.</div>
+      </div>
+      <!-- Signup link and UPI settings -->
+      <div class="card">
+        <h2>Let owners sign up themselves</h2>
+        <div id="platErr" class="error" style="display:none"></div>
+        <div id="platMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label for="platUpi">Your UPI ID <span style="color:var(--ghost);font-weight:400">(setup fees are paid here)</span></label>
+            <input id="platUpi" type="text" placeholder="yourname@okbank" autocapitalize="off" autocomplete="off">
+          </div>
+          <div class="form-group">
+            <label for="platPayee">Name shown in the UPI app</label>
+            <input id="platPayee" type="text" placeholder="Varna" maxlength="40">
+          </div>
+          <div class="form-group">
+            <label for="platFee">Setup fee (Rs.)</label>
+            <input id="platFee" type="number" min="1" max="100000" step="1" value="2000">
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="btnSavePlat" type="button" style="width:auto">Save</button>
+        <div class="hint">Owners get a 5% commission shop. Signups stay closed until you save a UPI ID.</div>
+        <div style="margin-top:1rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+          <code id="joinLink" style="font-size:.85rem;background:var(--soft);padding:.4rem .6rem;border-radius:8px"></code>
+          <button class="btn btn-sm btn-secondary" id="btnCopyJoin" type="button">Copy link</button>
+          <a class="btn btn-sm btn-secondary" id="btnShareJoin" href="#" target="_blank" rel="noopener">Share on WhatsApp</a>
+          <a class="btn btn-sm btn-secondary" href="/join" target="_blank" rel="noopener">Open the page</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-money" data-view="money">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Money</h2>
+          <p class="view-sub">Commission you still need to collect from each shop. Rider payouts are in Riders.</p>
+        </div>
+      </div>
+      <!-- Commission Overview -->
+      <div class="card">
+        <h2>Commission by shop</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Shop</th><th>GMV</th><th>Commission</th><th>Settled</th><th>Pending</th><th>Action</th></tr>
+            </thead>
+            <tbody id="commBody">
+              <tr><td colspan="6" style="text-align:center;color:var(--ghost);padding:2rem">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="btnRefreshComm" type="button" style="margin-top:1rem">Refresh</button>
+      </div>
+    </section>
+
+    <section class="view" id="view-riders" data-view="riders">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Riders</h2>
+          <p class="view-sub">Approve riders, pay their withdrawals, and set the money rules.</p>
+        </div>
+      </div>
+      <div id="ridersCard">
+        <div id="riderMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+        <div id="riderErr" class="error" style="display:none"></div>
+
+        <div class="card">
+          <h2>Withdrawals to pay <span id="riderWdCount" class="badge badge-grey" style="margin-left:.4rem">0</span></h2>
+          <div id="riderWithdrawals"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+          <div class="hint">Pay the rider in your UPI app, then tap Paid and type the payment reference (UTR). Tap Not paid if you cannot pay: the money goes back to the rider's wallet.</div>
+        </div>
+
+        <div class="card">
+          <h2>Riders <span id="riderCount" class="badge badge-grey" style="margin-left:.4rem">0 waiting</span></h2>
+          <div id="riderList"><div style="color:var(--faint);font-size:.85rem">Loading…</div></div>
+        </div>
+
+        <div class="card">
+          <h2>Rider money rules</h2>
+          <div class="grid-2">
+            <div class="form-group">
+              <label for="riderMin">Lowest withdrawal (Rs.)</label>
+              <input id="riderMin" type="number" min="1" max="100000" step="1" value="100">
+            </div>
+            <div class="form-group">
+              <label for="riderShare">Rider's share of the delivery fee (%)</label>
+              <input id="riderShare" type="number" min="0" max="100" step="0.5" value="80">
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" id="btnSaveRiderSettings" type="button" style="width:auto">Save</button>
+          <div class="hint">Riders open <code>/rider</code> in their phone browser. The share applies to deliveries made after you save.</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-account" data-view="account">
+      <div class="view-head">
+        <div>
+          <h2 class="view-title">Account</h2>
+          <p class="view-sub">Your own sign-in.</p>
+        </div>
+      </div>
+      <!-- Change my password -->
+      <div class="card">
+        <h2>Change my password</h2>
+        <div id="pwMsg" class="success-box" style="display:none;margin-top:0;margin-bottom:1rem"></div>
+        <div id="pwErr" class="error" style="display:none"></div>
+        <div style="max-width:360px">
+          <div class="form-group" style="margin-bottom:.8rem"><label for="pwCurrent">Current password</label><input id="pwCurrent" type="password" autocomplete="current-password"></div>
+          <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew">New password (at least 8 characters)</label><input id="pwNew" type="password" autocomplete="new-password"></div>
+          <div class="form-group" style="margin-bottom:.8rem"><label for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password"></div>
+          <button class="btn btn-primary btn-sm" id="btnChangePw" type="button">Change password</button>
+        </div>
+      </div>
+    </section>
+    </main>
   </div>
 </div>
 

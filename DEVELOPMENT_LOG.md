@@ -24,6 +24,7 @@ Foundation: customer page, shop dashboard, shop PC app, idempotent orders, offli
 | 12-28 | Remaining-pending list reviewed with the owner; order agreed: finish pending work, then rename everywhere before real shops. |
 | 12-30 | Server upgraded and rename live. New address `varnaa.duckdns.org` (DuckDNS name with two a's) works with HTTPS after one Caddy restart (Let's Encrypt order had stuck). Old address kept. Delete-shop feature built (patch 10, see D-10). |
 | 12-31 | Freelance riders, patch A (patch 11): `/rider` page, admin approval, wallet ledger, withdraw queue paid by UPI, two settings (see D-11). Backend 527 passed, 21 skipped, 0 failed (rider tests 35, one new isolation test). Patch B not built. |
+| 01-01 | Bug found by the owner on his own PC: the Windows app flashed black console boxes (it ran PowerShell every 5 minutes to list printers, without hiding the window). Every program the app starts now goes through one helper that hides the window; a test reads the source and fails if anything bypasses it. App version 1.4.2 (patch 12). Agent suite 111 passed. Not run on real Windows by an AI session. |
 | 12-29 | Rename rebuilt on top of 5, 6, 7 and finished (patch 8): visible names, shop PC app files and start-up entry, internal names with fallbacks, a reasoned allow-list test for the old name. Handoff documents written (patch 9). Backend 467 passed, 21 skipped; agent 106 passed. |
 
 ## Test counts over time (backend suite)

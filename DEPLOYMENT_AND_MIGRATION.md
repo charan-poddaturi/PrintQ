@@ -15,7 +15,7 @@ Nothing in this file has been done on the live server by an AI session. Every se
 Order: patches 5, 6, 7 (delivery) first, then 8 (rename), then 9 (documents). Do not apply the earlier "Varna patch 1/2 rebuilt" files: they were built without the delivery stages.
 
 1. Apply, push, PR into `main`, merge when 3 checks are green (commands in the chat).
-2. Run **Build shop PC app** (the app is now `Varna.exe`; version 1.4.1).
+2. Run **Build shop PC app** (the app is now `Varna.exe`; version 1.4.2).
 3. On the server: `cd ~/PrintQ && git pull && ./scripts/upgrade.sh`. No database migration comes with the rename. The delivery stage 1c migration `7b1d4e8a2c60` (column `jobs.delivery_code`) comes with patch 7.
 4. What people notice: every page says Varna. Nobody is logged out (the old cookie is read for 24 h; saved settings in browsers are copied to the new names on the first page load). Shop PCs keep working and keep the old start-up entry until they download the new app; the new app removes the old entry.
 5. Rollback: revert the merge on `main` and run the upgrade again. The migration `7b1d4e8a2c60` can be downgraded to `9a8b7c6d5e4f` (tested on Postgres), and it only matters if patch 7 is also rolled back.

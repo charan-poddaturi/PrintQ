@@ -406,7 +406,7 @@ def api_post_or_queue(conn: sqlite3.Connection, path: str, data: dict) -> bool:
 
 # ── Printer discovery & Heartbeat ─────────────────────────────────────────────
 
-AGENT_VERSION = "1.4.1"
+AGENT_VERSION = "1.4.2"
 _last_heartbeat = 0.0
 _cached_printer_info: list[dict] = []
 _last_printer_scan = 0.0
@@ -477,7 +477,7 @@ def _windows_caps(name: str) -> dict:
 
 def _linux_caps(name: str) -> dict:
     try:
-        res = subprocess.run(["lpoptions", "-p", name, "-l"], capture_output=True, text=True, timeout=5)
+        res = _run(["lpoptions", "-p", name, "-l"], capture_output=True, text=True, timeout=5)
         if res.returncode == 0:
             return parse_lpoptions(res.stdout)
     except Exception as e:
@@ -489,14 +489,14 @@ def _scan_printer_names() -> list[str]:
     """Printer names as the operating system lists them ([] when the scan fails)."""
     try:
         if IS_WINDOWS:
-            res = subprocess.run(
+            res = _run(
                 ["powershell", "-NoProfile", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"],
                 capture_output=True, text=True, timeout=8
             )
             if res.returncode == 0:
                 return [line.strip() for line in res.stdout.splitlines() if line.strip()]
         else:
-            res = subprocess.run(["lpstat", "-a"], capture_output=True, text=True, timeout=8)
+            res = _run(["lpstat", "-a"], capture_output=True, text=True, timeout=8)
             if res.returncode == 0:
                 return [line.split()[0] for line in res.stdout.splitlines() if line.strip()]
     except Exception as e:
@@ -1184,6 +1184,18 @@ def page_range_for_sumatra(page_range: Optional[str], total_pages: int) -> Optio
 
 IS_WINDOWS = platform.system() == "Windows"
 
+# Varna.exe has no window of its own, so any program it starts (PowerShell to list the printers, schtasks,
+# SumatraPDF) would flash a black console box on the shop PC unless told not to open one. Start every
+# program through _run(): a test reads this file and fails if anything bypasses it.
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _run(cmd, **kwargs):
+    """subprocess.run that never opens a console window on Windows."""
+    if IS_WINDOWS:
+        kwargs.setdefault("creationflags", CREATE_NO_WINDOW)
+    return subprocess.run(cmd, **kwargs)
+
 # ── Hardware Printer Health & OS Spooler Tracking ───────────────────────────
 
 try:
@@ -1264,7 +1276,7 @@ def get_printer_health(printer_name: str) -> dict:
 
     if not IS_WINDOWS:
         try:
-            res = subprocess.run(["lpstat", "-p", printer_name], capture_output=True, text=True, timeout=5)
+            res = _run(["lpstat", "-p", printer_name], capture_output=True, text=True, timeout=5)
             out = (res.stdout + " " + res.stderr).lower()
             faults = []
             if "disabled" in out or "paused" in out:
@@ -1421,7 +1433,7 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int, printer: Optional[s
             log.info("SumatraPDF: %s", " ".join(cmd))
             prior_ids = snapshot_spooler_job_ids(printer)
             try:
-                result = subprocess.run(cmd, timeout=120, capture_output=True, text=True)
+                result = _run(cmd, timeout=120, capture_output=True, text=True)
                 if result.returncode != 0:
                     log.warning("SumatraPDF exited %d for printer '%s': %s (exit 1 usually means SumatraPDF could not use "
                                 "that printer: wrong name, switched off or removed)", result.returncode, printer, result.stderr)
@@ -1464,7 +1476,7 @@ def print_file(pdf_path: Path, file_opts: dict, copies: int, printer: Optional[s
         args = build_lp_args(file_opts, printer, pdf_path, copies)
         log.info("CUPS: %s", " ".join(args))
         try:
-            result = subprocess.run(args, timeout=120, capture_output=True, text=True)
+            result = _run(args, timeout=120, capture_output=True, text=True)
             if result.returncode == 0:
                 return True
             log.error("lp exited %d: %s", result.returncode, result.stderr)
@@ -1542,13 +1554,13 @@ def print_job_ticket(job: dict):
     if IS_WINDOWS:
         sumatra = find_sumatra()
         if sumatra and bw_printer:
-            subprocess.run(
+            _run(
                 [sumatra, "-print-to", bw_printer, "-silent", tmp_path],
                 timeout=60, capture_output=True
             )
     else:
         if bw_printer:
-            subprocess.run(["lp", "-d", bw_printer, tmp_path], timeout=60, capture_output=True)
+            _run(["lp", "-d", bw_printer, tmp_path], timeout=60, capture_output=True)
 
     try:
         os.unlink(tmp_path)
@@ -1599,13 +1611,13 @@ def print_separator_page(printer: str) -> bool:
     if IS_WINDOWS:
         sumatra = find_sumatra()
         if sumatra:
-            res = subprocess.run(
+            res = _run(
                 [sumatra, "-print-to", printer, "-print-settings", "simplex,monochrome,paper=A4", "-silent", str(sep_pdf)],
                 timeout=60, capture_output=True, text=True
             )
             return res.returncode == 0
         return False
-    res = subprocess.run(
+    res = _run(
         ["lp", str(sep_pdf), "-d", printer, "-o", "sides=one-sided", "-o", "media=a4"],
         timeout=60, capture_output=True, text=True
     )
@@ -2518,7 +2530,7 @@ _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 def _forget_autostart(name: str):
     """Remove one start-up entry (Task Scheduler and the registry Run list). Best effort: a PC that never had it is fine."""
     try:
-        subprocess.run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True, timeout=10)
+        _run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True, timeout=10)
     except Exception:
         pass
     try:
@@ -2554,7 +2566,7 @@ def install_autostart():
         cmd = f'"{runner}" "{script_path}"'
 
     try:
-        res = subprocess.run(
+        res = _run(
             ["schtasks", "/Create", "/F", "/TN", AUTOSTART_NAME, "/SC", "ONLOGON", "/TR", cmd],
             capture_output=True, text=True, timeout=10,
         )

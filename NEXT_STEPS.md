@@ -4,7 +4,7 @@ Order matters. Each item names who acts. "Planned" means not built.
 
 ## M1 Milestone: the first real shop runs a full day on Varna
 
-Done when all of these are true: patches 5 to 9 are merged and deployed; the shop PC app 1.4.1 (`Varna.exe`) is installed on the shop PC; a test print and then at least 10 real customer orders printed on the real printer without the owner touching a file on WhatsApp; the owner's closing report matches his cash and UPI; the next morning's backup exists.
+Done when all of these are true: patches 5 to 9 are merged and deployed; the shop PC app 1.4.2 (`Varna.exe`) is installed on the shop PC; a test print and then at least 10 real customer orders printed on the real printer without the owner touching a file on WhatsApp; the owner's closing report matches his cash and UPI; the next morning's backup exists.
 
 Steps:
 1. (Owner) Apply patches, build the app, upgrade the server (`CURRENT_TASK.md`).

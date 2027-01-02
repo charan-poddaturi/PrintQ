@@ -25,7 +25,7 @@ Finish the pending work (delivery stages 1a to 1c), then rename the product from
 ## What the owner has to do now (in this order)
 
 1. Apply patch 5, 6, 7 if not all applied (they are in one branch `delivery`), then patch 8 and patch 9 on a new branch. PR, 3 green checks, merge.
-2. GitHub, Actions, **Build shop PC app**, Run workflow (app version 1.4.1).
+2. GitHub, Actions, **Build shop PC app**, Run workflow (app version 1.4.2).
 3. Server: `cd ~/PrintQ && git pull && ./scripts/upgrade.sh`.
 4. Register `varna` at duckdns.org (or tell me the name he got) and follow `DEPLOYMENT_AND_MIGRATION.md`.
 5. Report the result of the real-printer test at the shop and check the Sunday backup.
